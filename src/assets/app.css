@@ -1103,3 +1103,123 @@ body.popout-mode .pve-shell { grid-template-rows: 58px 1fr 0 0; }
   .create-btn { padding: 0 12px; }
   .brand-name { font-size: 0.96rem; }
 }
+
+/* ============================================================
+   Shaq Cloud Navbar v4 — one button system everywhere.
+   Single height/radius/icon token for every navbar control;
+   same tokens cascade to wizard/modal/card/table buttons.
+   ============================================================ */
+:root {
+  --btn-h: 40px;          /* every navbar control, exactly */
+  --btn-h-sm: 36px;
+  --btn-h-xs: 28px;
+  --btn-r: var(--r-pill);
+  --btn-icon: 18px;
+  --nav-gap: 8px;
+  --nav-surface: var(--surface-alt);
+  --nav-border: var(--border-soft);
+}
+/* Global button scale: one family, three sizes, one radius. */
+.btn-primary, .btn-secondary, .btn-danger, .icon-btn {
+  min-height: var(--btn-h); height: var(--btn-h);
+  padding: 0 18px; border-radius: var(--btn-r);
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 0.86rem; line-height: 1; white-space: nowrap;
+}
+.btn-sm { min-height: var(--btn-h-sm); height: var(--btn-h-sm); padding: 0 15px; font-size: 0.83rem; }
+.btn-xs { min-height: var(--btn-h-xs); height: var(--btn-h-xs); padding: 0 11px; font-size: 0.75rem; }
+.icon-btn { min-width: var(--btn-h); width: var(--btn-h); padding: 0; }
+.icon-btn.btn-sm { min-width: var(--btn-h-sm); width: var(--btn-h-sm); }
+.btn-primary svg, .btn-secondary svg, .btn-danger svg, .icon-btn svg { width: var(--btn-icon); height: var(--btn-icon); flex: 0 0 auto; }
+.btn-sm svg { width: 16px; height: 16px; }
+.btn-xs svg { width: 14px; height: 14px; }
+/* Split/menu buttons keep the same outer shape. */
+.btn-split > button:first-child { border-radius: var(--btn-r) 0 0 var(--btn-r); }
+.btn-menu > summary { border-radius: 0 var(--btn-r) var(--btn-r) 0; min-height: var(--btn-h-sm); }
+
+/* Navbar: every control 40px tall, pill, same surface/border.
+   Only Create carries the gradient accent. */
+.pve-topbar { gap: var(--nav-gap); }
+.pve-topbar-left, .pve-topbar-right { gap: var(--nav-gap); align-items: center; }
+.brand { height: var(--btn-h); align-items: center; }
+.brand-logo { width: 30px; height: 24px; }
+.brand-name { line-height: 1; display: inline-flex; align-items: baseline; }
+.version-tag { height: 24px; display: inline-flex; align-items: center; }
+#open-tree-btn, #search-toggle-btn, #close-tree-btn {
+  width: var(--btn-h); min-width: var(--btn-h); height: var(--btn-h); min-height: var(--btn-h);
+  padding: 0; border-radius: var(--btn-r);
+  background: var(--nav-surface); border: 1px solid var(--nav-border); color: var(--text);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#open-tree-btn svg, #search-toggle-btn svg, #close-tree-btn svg { width: var(--btn-icon); height: var(--btn-icon); }
+#open-tree-btn:hover, #search-toggle-btn:hover, #close-tree-btn:hover { border-color: var(--accent); color: var(--accent); }
+.pve-search input { height: var(--btn-h); min-height: var(--btn-h); border-radius: var(--btn-r); }
+.create-btn {
+  height: var(--btn-h); min-height: var(--btn-h); padding: 0 16px;
+  border-radius: var(--btn-r); gap: 7px;
+}
+.create-btn svg:first-child { width: 16px; height: 16px; }
+.create-btn .chev, .profile-btn .chev { width: 14px; height: 14px; }
+.profile-btn {
+  height: var(--btn-h); min-height: var(--btn-h);
+  padding: 4px 12px 4px 4px; border-radius: var(--btn-r);
+  background: var(--nav-surface); border: 1px solid var(--nav-border);
+  gap: 7px;
+}
+.avatar { width: 30px; height: 30px; font-size: 0.82rem; }
+.dropdown-item { min-height: var(--btn-h); border-radius: var(--r-sm); }
+.dropdown-item svg { width: 17px; height: 17px; }
+
+/* Drawer (Server View): compact, aligned, no dead space. */
+.pane-header { height: 48px; padding: 0 12px; gap: 8px; }
+.tree-view-select {
+  height: var(--btn-h-sm); min-height: var(--btn-h-sm); padding: 0 30px 0 14px;
+  border-radius: var(--btn-r); background: var(--nav-surface);
+  border: 1px solid var(--nav-border); font-size: 0.84rem;
+}
+.tree-scroll { padding: 8px; gap: 2px; }
+.tree-row, .tree-item, .ctx-row, .ctx-item { min-height: 38px; border-radius: var(--r-sm); }
+.tree-item-btn { min-height: 36px; gap: 8px; font-size: 0.86rem; }
+.tree-caret { width: 28px; min-width: 28px; min-height: 36px; }
+.tree-row.tree-indent-1 { padding-left: 12px; }
+.tree-item.tree-indent-1 { padding-left: 40px; }
+.tree-item.tree-indent-2 { padding-left: 58px; }
+.tree-item .ico, .tree-item-btn .ico, .ctx-item .ico { width: 17px; height: 17px; }
+.context-nav { padding: 8px; gap: 2px; }
+
+/* Wizard/modal/card/table buttons inherit the same tokens;
+   footer buttons equal width on mobile, natural on desktop. */
+.modal-footer .btn-primary, .modal-footer .btn-secondary, .modal-footer .btn-danger { min-height: var(--btn-h); }
+.wiz-tab, .sub-tab, .dock-tab { min-height: var(--btn-h-sm); display: inline-flex; align-items: center; }
+.ctx-menu-item { min-height: var(--btn-h-sm); }
+.action-row { gap: var(--nav-gap); }
+
+@media (max-width: 900px) {
+  .pve-topbar { min-height: 56px; padding: 8px 10px; gap: var(--nav-gap); }
+  .pve-topbar-left, .pve-topbar-right { gap: var(--nav-gap); }
+  .brand-name { font-size: 1.02rem; }
+  .pve-search input { height: var(--btn-h); min-height: var(--btn-h); }
+  .pve-tree-pane { width: min(300px, 86vw); }
+  .modal-footer .btn-primary, .modal-footer .btn-secondary { flex: 1 1 0; }
+}
+@media (max-width: 900px), (pointer: coarse) {
+  /* Touch targets stay 40px — same token, no 44px outliers. */
+  .btn, .btn-primary, .btn-secondary, .btn-danger { min-height: var(--btn-h); padding: 0 16px; }
+  .btn-sm { min-height: var(--btn-h-sm); padding: 0 14px; }
+  .btn-xs { min-height: var(--btn-h-xs); padding: 0 11px; }
+  .tree-row, .tree-item, .tree-item-btn { min-height: 40px; }
+  .tree-caret { min-width: 30px; min-height: 40px; }
+  .ctx-menu-item { min-height: var(--btn-h); }
+  .dropdown-item { min-height: 44px; }
+}
+@media (max-width: 480px) {
+  .create-btn { padding: 0 13px; }
+  .profile-btn { padding: 4px 10px 4px 4px; }
+  .brand-logo { width: 27px; height: 22px; }
+}
+
+/* Inline-styled controls join the same scale. */
+input:not([type="checkbox"]):not([type="radio"]), select {
+  border-radius: var(--r-sm) !important;
+}
+.pve-search input { border-radius: var(--btn-r) !important; }
