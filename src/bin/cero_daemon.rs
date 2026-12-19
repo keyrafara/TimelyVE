@@ -1263,6 +1263,43 @@ impl ConsoleBannerFilter {
     }
 }
 
+
+/// Persistent console sessions keyed by target. The PTY process and a
+/// scrollback ring buffer survive WebSocket disconnects, so reopening a
+/// console replays the last screen (prompt included) instead of a blank
+/// terminal that only wakes up after Enter. Single-operator panel: all
+/// attaches to one target share the session, like Proxmox console.
+struct ConsoleSession {
+    stdin: Mutex<tokio::process::ChildStdin>,
+    buffer: Mutex<String>,
+    subscribers: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<String>>>,
+    child_pid: Option<u32>,
+    alive: std::sync::atomic::AtomicBool,
+}
+
+fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
+    static SESSIONS: std::sync::OnceLock<Mutex<HashMap<String, Arc<ConsoleSession>>>> =
+        std::sync::OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const CONSOLE_BUFFER_CAP: usize = 128 * 1024;
+
+async fn console_session_output(session: &Arc<ConsoleSession>, chunk: String) {
+    if chunk.is_empty() { return; }
+    {
+        let mut buf = session.buffer.lock().await;
+        buf.push_str(&chunk);
+        if buf.len() > CONSOLE_BUFFER_CAP {
+            let cut = buf.len() - CONSOLE_BUFFER_CAP;
+            let cut = (cut..buf.len()).find(|i| buf.is_char_boundary(*i)).unwrap_or(buf.len());
+            buf.drain(..cut);
+        }
+    }
+    let mut subs = session.subscribers.lock().await;
+    subs.retain(|tx| tx.send(chunk.clone()).is_ok());
+}
+
 async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16) {
     if let Some(vid_str) = target.strip_prefix("serial:") {
         let Ok(vid) = vid_str.parse::<u32>() else { return };
@@ -1348,54 +1385,136 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     } else {
         format!("stty cols {cols} rows {rows} 2>/dev/null; exec /bin/bash -l")
     };
-    let mut cmd = tokio::process::Command::new("script");
-    cmd.args(["-qfc", &shell_cmd, "/dev/null"]);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("TERM", "xterm-256color")
-        .env("COLUMNS", cols.to_string())
-        .env("LINES", rows.to_string());
-    let Ok(mut child) = cmd.spawn() else { return };
-    let child_pid = child.id();
-    let Some(mut stdin) = child.stdin.take() else { return };
-    let Some(mut stdout) = child.stdout.take() else { return };
-    let Some(mut stderr) = child.stderr.take() else { return };
+    // Reuse the persistent session for this target when it is alive.
+    let existing = {
+        let map = console_sessions().lock().await;
+        map.get(&target).cloned()
+    };
+    let session = match existing {
+        Some(sess) if sess.alive.load(std::sync::atomic::Ordering::SeqCst) => sess,
+        _ => {
+            let mut cmd = tokio::process::Command::new("script");
+            cmd.args(["-qfc", &shell_cmd, "/dev/null"]);
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("TERM", "xterm-256color")
+                .env("COLUMNS", cols.to_string())
+                .env("LINES", rows.to_string());
+            let Ok(mut child) = cmd.spawn() else { return };
+            let child_pid = child.id();
+            let Some(stdin) = child.stdin.take() else { return };
+            let Some(mut stdout) = child.stdout.take() else { return };
+            let Some(mut stderr) = child.stderr.take() else { return };
+            let sess = Arc::new(ConsoleSession {
+                stdin: Mutex::new(stdin),
+                buffer: Mutex::new(String::new()),
+                subscribers: Mutex::new(Vec::new()),
+                child_pid,
+                alive: std::sync::atomic::AtomicBool::new(true),
+            });
+            console_sessions().lock().await.insert(target.clone(), sess.clone());
+            let strip_banner = target.starts_with("lxc:") || target.contains(":lxc:");
+            {
+                let sess = sess.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut filter = ConsoleBannerFilter::new(strip_banner);
+                    while let Ok(n) = stdout.read(&mut buf).await {
+                        if n == 0 { break; }
+                        let chunk = filter.feed(&String::from_utf8_lossy(&buf[..n]));
+                        console_session_output(&sess, chunk).await;
+                    }
+                });
+            }
+            {
+                let sess = sess.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stderr.read(&mut buf).await {
+                        if n == 0 { break; }
+                        console_session_output(&sess, String::from_utf8_lossy(&buf[..n]).to_string()).await;
+                    }
+                });
+            }
+            {
+                let sess = sess.clone();
+                let target = target.clone();
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                    sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                    console_session_output(&sess, "\r\n\x1b[33m[Session closed - click Reconnect]\x1b[0m\r\n".to_string()).await;
+                    let mut map = console_sessions().lock().await;
+                    if map.get(&target).map(|cur| Arc::ptr_eq(cur, &sess)).unwrap_or(false) {
+                        map.remove(&target);
+                    }
+                });
+            }
+            sess
+        }
+    };
 
-    let (ws_tx, mut ws_rx) = ws.split();
-    let ws_tx = std::sync::Arc::new(tokio::sync::Mutex::new(ws_tx));
-    let ws_tx_err = ws_tx.clone();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Replay scrollback first so the prompt is on screen immediately.
+    let replay = session.buffer.lock().await.clone();
+    let had_replay = !replay.is_empty();
+    if had_replay {
+        if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
+    }
+    session.subscribers.lock().await.push(tx);
+    if let Some(pid) = session.child_pid {
+        resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+    }
+    if !had_replay {
+        // First attach to an already-logged-in TTY: nothing will print
+        // until input arrives. Force a redraw without executing
+        // anything: two-step resize raises SIGWINCH (bash/getty redraw
+        // the prompt); if still silent, one Ctrl+L (redraw in shells
+        // and pagers, ignored at login prompts).
+        let sess = session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            if !sess.buffer.lock().await.is_empty() { return; }
+            if let Some(pid) = sess.child_pid {
+                resize_pty_tree(pid, cols.clamp(40, 300), rows.saturating_sub(1).clamp(10, 120));
+                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+                resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            if sess.buffer.lock().await.is_empty() {
+                let mut stdin = sess.stdin.lock().await;
+                let _ = stdin.write_all(&[0x0c]).await;
+                let _ = stdin.flush().await;
+            }
+        });
+    }
 
-    let strip_banner = target.starts_with("lxc:") || target.contains(":lxc:");
     let mut out_task = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        let mut filter = ConsoleBannerFilter::new(strip_banner);
-        while let Ok(n) = stdout.read(&mut buf).await {
-            if n == 0 { break; }
-            let chunk = filter.feed(&String::from_utf8_lossy(&buf[..n]));
-            if chunk.is_empty() { continue; }
-            if ws_tx.lock().await.send(Message::Text(chunk.into())).await.is_err() { break; }
+        while let Some(chunk) = rx.recv().await {
+            if ws_tx.send(Message::Text(chunk.into())).await.is_err() { break; }
         }
     });
-    let mut err_task = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = stderr.read(&mut buf).await {
-            if n == 0 || ws_tx_err.lock().await.send(Message::Text(String::from_utf8_lossy(&buf[..n]).to_string().into())).await.is_err() { break; }
-        }
-    });
+    let sess_in = session.clone();
     let mut in_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Text(txt) => {
                     if let Some(dim) = txt.strip_prefix("\x1bcero-resize:") {
-                        if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), child_pid) {
+                        if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), sess_in.child_pid) {
                             if let (Ok(c), Ok(r)) = (cs.parse::<u16>(), rs.parse::<u16>()) {
                                 resize_pty_tree(pid, c.clamp(40, 300), r.clamp(10, 120));
                             }
                         }
                         continue;
                     }
+                    let mut stdin = sess_in.stdin.lock().await;
                     if stdin.write_all(txt.as_bytes()).await.is_err() { break; }
+                    let _ = stdin.flush().await;
+                }
+                Message::Binary(b) => {
+                    let mut stdin = sess_in.stdin.lock().await;
+                    if stdin.write_all(&b).await.is_err() { break; }
                     let _ = stdin.flush().await;
                 }
                 Message::Close(_) => break,
@@ -1404,11 +1523,10 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         }
     });
     tokio::select! {
-        _ = &mut out_task => { err_task.abort(); in_task.abort(); },
-        _ = &mut err_task => { out_task.abort(); in_task.abort(); },
-        _ = &mut in_task => { out_task.abort(); err_task.abort(); },
+        _ = &mut out_task => { in_task.abort(); },
+        _ = &mut in_task => { out_task.abort(); },
     }
-    let _ = child.kill().await;
+    // Session intentionally stays alive for the next attach.
 }
 
 async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {

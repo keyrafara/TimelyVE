@@ -1702,3 +1702,158 @@ body.auth-locked .pve-shell { filter: none; }
   .tree-row, .tree-item { min-height: 34px; }
   #main-toolbar-actions > button, #main-toolbar-actions .action-menu > summary { min-height: 36px; }
 }
+
+/* ============================================================
+   Shaq Cloud v9 — consolidation layer (2026-12-20).
+   Root cause of the recurring responsive defects: seven CSS
+   layers (v1-v8) redefining the same properties, with mobile
+   rules sometimes outside their media query. This layer is the
+   single authority for every contested property below: chips,
+   panel heads, action rows, tables, tasks dock, kv values,
+   console + terminal toolbar. Values here win by order at equal
+   specificity; older layers only supply what is not restated.
+   Direction stays DESIGN.md graphite/amber.
+   ============================================================ */
+
+/* Context tab chips: one height everywhere, never giant.
+   The giant chips came from .context-nav{flex:1} + stretch
+   alignment inside the context pane column. */
+.context-nav { align-items: center; align-content: flex-start; }
+.ctx-item, .ctx-row .ctx-item {
+  height: 38px; min-height: 38px; max-height: 38px;
+  padding: 0 14px; font-size: 0.88rem; line-height: 1;
+  display: inline-flex; align-items: center; gap: 7px;
+}
+.ctx-item .ico { width: 16px; height: 16px; flex: 0 0 auto; }
+@media (max-width: 900px) {
+  .pve-context-pane { flex: 0 0 auto; }
+  .context-nav {
+    flex: 0 0 auto; height: 54px; padding: 8px;
+    flex-direction: row; flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden; align-items: center;
+  }
+  .ctx-row { height: 38px; align-items: center; }
+  .ctx-item, .ctx-row .ctx-item { height: 38px; min-height: 38px; }
+  .ctx-item.ctx-child { height: 38px; min-height: 38px; padding-left: 14px; }
+}
+
+/* Panel heads: actions never clipped. Buttons share the row
+   width and shrink with ellipsis instead of scrolling off. */
+.panel-head .action-row { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+@media (max-width: 900px) {
+  .panel-head { flex-direction: column; align-items: stretch; gap: 8px; }
+  .panel-head h2 { white-space: normal; }
+  .panel-head .action-row {
+    flex: 1 1 100%; width: 100%; margin-left: 0;
+    display: flex; flex-wrap: nowrap; gap: 8px;
+  }
+  .panel-head .action-row > button,
+  .panel-head .action-row > details,
+  .panel-head .action-row > .btn-split { flex: 1 1 0; min-width: 0; }
+  .panel-head .action-row > button {
+    height: 44px; min-height: 44px; padding: 0 8px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .console-head { flex-direction: row; align-items: center; }
+  .console-head h2 { flex: 1 1 auto; min-width: 0; }
+  .console-head .action-row { flex: 0 0 auto; width: auto; }
+  .console-head .action-row > button { flex: 0 0 auto; padding: 0 12px; }
+}
+
+/* Tables fit the phone: no forced 520px minimum. Wide tables
+   scroll inside their wrap with an edge fade; the network
+   table fits 390px outright. */
+@media (max-width: 900px) {
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent); }
+  .table-wrap table { min-width: 0; width: 100%; }
+  .net-table { table-layout: fixed; font-size: 0.82rem; }
+  .net-table th, .net-table td { padding: 8px 6px; overflow: hidden; }
+  .net-table code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.78rem; }
+  .net-table .col-name, .net-table .col-rate { display: none; }
+  .net-table th:nth-child(1), .net-table td:nth-child(1) { width: 13%; }
+  .net-table th:nth-child(3), .net-table td:nth-child(3) { width: 20%; }
+  .net-table th:nth-child(4), .net-table td:nth-child(4) { width: 27%; }
+  .net-table th:nth-child(5), .net-table td:nth-child(5) { width: 25%; }
+  .net-table th:nth-child(7), .net-table td:nth-child(7) { width: 15%; }
+  .dock-body { overflow-x: auto; -webkit-overflow-scrolling: touch;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent); }
+  .dock-body table { min-width: 560px; }
+  .dock-body th, .dock-body td { padding: 7px 10px; white-space: nowrap; }
+  .dock-header { min-height: 44px; align-items: center; }
+  .dock-tab, .dock-header button { min-height: 40px; }
+}
+
+/* Settings values are text, not code: mono only for real
+   addresses/paths, normal sans for prose values. */
+.kv-table td { font-size: 0.92rem; }
+.kv-table code { font-size: 0.85rem; letter-spacing: 0; }
+
+/* Console + mobile terminal toolbar */
+.console-panel { display: flex; flex-direction: column; gap: 10px; }
+.console-panel .console-head { margin-bottom: 0; }
+.term-toolbar {
+  display: flex; flex-wrap: nowrap; gap: 6px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+}
+.term-toolbar::-webkit-scrollbar { display: none; }
+.term-toolbar[hidden] { display: none; }
+.term-key {
+  flex: 0 0 auto; height: 40px; min-width: 44px; padding: 0 12px;
+  border-radius: 6px; border: 1px solid var(--border-control);
+  background: var(--surface-alt); color: var(--text);
+  font-family: var(--font-mono); font-size: 0.82rem; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.term-key:active { background: color-mix(in srgb, var(--text) 10%, var(--surface-alt)); }
+.term-key.armed { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
+@media (max-width: 900px) {
+  .xterm-host, .shell-box { height: min(520px, 58dvh); min-height: 240px; }
+  .console-panel.kb-open .xterm-host,
+  .console-panel.kb-open .shell-box {
+    height: calc(var(--vvh, 100dvh) - 300px); min-height: 160px;
+  }
+}
+.console-panel:fullscreen { background: var(--bg); padding: 12px; overflow: auto; }
+.console-panel:fullscreen .xterm-host,
+.console-panel:fullscreen .shell-box { flex: 1 1 auto; height: auto; min-height: 0; }
+
+/* Empty/loading/error states: quiet, consistent */
+.empty-state, .loading-state {
+  padding: 22px 16px; text-align: center; color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+/* v9.1 — fixes from the rendered audit (390px) */
+@media (max-width: 900px) {
+  .net-table td:nth-child(2), .net-table td:nth-child(6) { display: none; }
+  .net-table .status-tag { padding: 2px 7px; font-size: 0.78rem; }
+  .console-head h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .xterm-host, .shell-box { height: min(460px, 46dvh); }
+  .console-panel.kb-open .xterm-host,
+  .console-panel.kb-open .shell-box { height: calc(var(--vvh, 100dvh) - 340px); min-height: 140px; }
+  #main-toolbar-actions > details { min-width: 0; }
+  #main-toolbar-actions .action-menu-pop { right: 0; left: auto; max-width: calc(100vw - 24px); }
+  .panel form.action-row, .drawer-form { flex-wrap: wrap; }
+  .panel form.action-row select, .panel form.action-row input { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+  .panel form.action-row > button { flex: 1 1 auto; min-height: 44px; }
+}
+@media (max-width: 900px) {
+  .panel .action-row { flex-wrap: wrap; }
+  .panel .action-row > button,
+  .panel .action-row > details,
+  .panel .action-row > select,
+  .panel .action-row > input { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+  .panel .action-row > button { min-height: 44px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel select, .panel input { max-width: 100%; }
+  .action-menu-pop { max-width: calc(100vw - 24px); }
+}
+@media (max-width: 900px) {
+  .console-panel .console-head { flex-direction: row; align-items: center; flex-wrap: nowrap; }
+  .console-panel .console-head .action-row { flex-wrap: nowrap; width: auto; flex: 0 0 auto; }
+  .console-panel .console-head .action-row > button { flex: 0 0 auto; padding: 0 10px; }
+}

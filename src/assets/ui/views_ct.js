@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
-import { renderSvgChart } from "./charts.js?v=20261220i";
-import { renderShellPane } from "./console.js?v=20261220i";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220j";
+import { renderSvgChart } from "./charts.js?v=20261220j";
+import { renderShellPane } from "./console.js?v=20261220j";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -40,7 +40,7 @@ export function renderCtView(t, host, toolbar) {
       const ctResEditable = ["ct-mem", "ct-swap", "ct-cores", "ct-rootfs"].includes(state.selectedHwRow);
       html = `<section class="panel"><div class="panel-head"><h2>Container Resources</h2>
         <div class="action-row">
-          <button type="button" class="btn-primary btn-sm" data-edit-selected ${ctResEditable ? "" : "disabled"}>Edit</button>
+          <button type="button" class="btn-secondary btn-sm" data-edit-selected ${ctResEditable ? "" : "disabled"}>Edit</button>
           <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-res">Edit All</button>
           <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-mp">Add Mount Point / GPU</button>
           <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-resize">Resize Disk</button>
@@ -99,9 +99,9 @@ export function renderCtView(t, host, toolbar) {
       }).join("");
       html = `<section class="panel"><div class="panel-head"><h2>Container Network</h2>
         <div class="action-row">
-          <button type="button" class="btn-primary btn-sm" data-edit-selected ${state.selectedHwRow === "ct-net0" ? "" : "disabled"}>Edit</button>
+          <button type="button" class="btn-secondary btn-sm" data-edit-selected ${state.selectedHwRow === "ct-net0" ? "" : "disabled"}>Edit</button>
           <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-net">Edit net0</button>
-          <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-add-nic">Add Network (netN)</button>
+          <button type="button" class="btn-primary btn-sm" data-toggle-drawer="ct-add-nic">Add Network</button>
         </div></div>
         ${state.openDrawer === "ct-add-nic" ? (() => {
           const editRow = state.editingCtNicIdx !== null ? (ct?.extra_nics || []).find((s) => Number(String(s.split("|")[0] || "").replace("net", "")) === state.editingCtNicIdx) : null;
@@ -131,13 +131,13 @@ export function renderCtView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>Rate Limit (MB/s)</label><input name="rate_mbps" type="number" min="0" value="${ct?.rate_mbps || 0}" /></div>
           <button type="submit" class="btn-primary">Save</button>
         </form>` : ""}
-        <div class="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Bridge / VLAN</th><th>MAC</th><th>IPv4 / IPv6</th><th>Rate</th><th>State / Action</th></tr></thead><tbody>
+        <div class="table-wrap net-table-wrap"><table class="net-table"><thead><tr><th>ID</th><th class="col-name">Name</th><th>Bridge</th><th>MAC</th><th>IPv4 / IPv6</th><th class="col-rate">Rate</th><th>State</th></tr></thead><tbody>
           <tr data-hw-row="ct-net0" data-row-edit="ct-net|ct-net0" tabindex="0" class="${state.selectedHwRow === "ct-net0" ? "hw-row-selected" : ""}"><td><code>net0</code></td><td><code>${ct?.net_mode === "none" ? "-" : "eth0"}</code></td><td><code>${ct?.net_mode === "none" ? "none (No NIC)" : ct?.net_mode === "nat" ? "NAT (ceronat0)" : `${esc(ct?.bridge || "vmbr0")}${ct?.vlan ? ` (VLAN ${ct.vlan})` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : esc(ct?.mac_addr || "auto")}</code></td><td><code>${ct?.net_mode === "none" ? "-" : `${esc(ct?.ipv4 || "DHCP")}${ct?.gw4 ? ` gw ${esc(ct.gw4)}` : ""}${ct?.ipv6 && ct.ipv6 !== "-" ? ` · ${esc(ct.ipv6)}` : ""}${ct?.gw6 ? ` gw6 ${esc(ct.gw6)}` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : (ct?.rate_mbps ? `${ct.rate_mbps} MB/s` : "unlimited")}</code></td><td><span class="status-tag status-${ct?.state === "running" && ct?.net_mode !== "none" ? "running" : "stopped"}">${ct?.net_mode === "none" ? "disabled" : (ct?.state === "running" ? "up" : "down")}</span></td></tr>
           ${extraRows}
         </tbody></table></div></section>`;
     } else if (state.tab === "dns") {
       const ctDnsEditable = ["ct-dns-host", "ct-dns-domain", "ct-dns-servers"].includes(state.selectedHwRow);
-      html = `<section class="panel"><div class="panel-head"><h2>DNS &amp; Hostname Settings</h2><div class="action-row"><button type="button" class="btn-primary btn-sm" data-edit-selected ${ctDnsEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-dns">Edit All</button></div></div>
+      html = `<section class="panel"><div class="panel-head"><h2>DNS &amp; Hostname Settings</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" data-edit-selected ${ctDnsEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-dns">Edit All</button></div></div>
         ${state.openDrawer === "ct-dns" ? `<form id="ct-edit-form" class="drawer-form field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>Hostname</label><input name="hostname" value="${esc(ct?.hostname || ct?.name || state.scopeId)}" required /></div>
           <div class="field-group" style="margin:0;"><label>DNS Search Domain</label><input name="searchdomain" value="${esc(ct?.searchdomain || "")}" placeholder="home.arpa" /></div>
@@ -146,12 +146,12 @@ export function renderCtView(t, host, toolbar) {
         </form>` : ""}
         <table class="kv-table"><tbody>
           <tr data-hw-row="ct-dns-host" data-row-edit="ct-dns|ct-dns-host" tabindex="0" class="${state.selectedHwRow === "ct-dns-host" ? "hw-row-selected" : ""}"><td>Hostname</td><td><strong>${esc(ct?.hostname || ct?.name || state.scopeId)}</strong></td></tr>
-          <tr data-hw-row="ct-dns-domain" data-row-edit="ct-dns|ct-dns-domain" tabindex="0" class="${state.selectedHwRow === "ct-dns-domain" ? "hw-row-selected" : ""}"><td>DNS Domain</td><td><code>${esc(ct?.searchdomain || "use host settings")}</code></td></tr>
-          <tr data-hw-row="ct-dns-servers" data-row-edit="ct-dns|ct-dns-servers" tabindex="0" class="${state.selectedHwRow === "ct-dns-servers" ? "hw-row-selected" : ""}"><td>DNS Servers</td><td><code>${esc(ct?.dns || "use host settings")}</code></td></tr>
+          <tr data-hw-row="ct-dns-domain" data-row-edit="ct-dns|ct-dns-domain" tabindex="0" class="${state.selectedHwRow === "ct-dns-domain" ? "hw-row-selected" : ""}"><td>DNS Domain</td><td>${esc(ct?.searchdomain || "use host settings")}</td></tr>
+          <tr data-hw-row="ct-dns-servers" data-row-edit="ct-dns|ct-dns-servers" tabindex="0" class="${state.selectedHwRow === "ct-dns-servers" ? "hw-row-selected" : ""}"><td>DNS Servers</td><td>${esc(ct?.dns || "use host settings")}</td></tr>
         </tbody></table></section>`;
     } else if (state.tab === "options") {
       const ctOptEditable = ["ct-opt-protection", "ct-opt-onboot", "ct-opt-hookscript", "ct-opt-tags", "ct-opt-features", "ct-opt-console", "ct-opt-entry"].includes(state.selectedHwRow);
-      html = `<section class="panel"><div class="panel-head"><h2>Container Options</h2><div class="action-row"><button type="button" class="btn-primary btn-sm" data-edit-selected ${ctOptEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-opt">Edit All</button></div></div>
+      html = `<section class="panel"><div class="panel-head"><h2>Container Options</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" data-edit-selected ${ctOptEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="ct-opt">Edit All</button></div></div>
         ${state.openDrawer === "ct-opt" ? `<form id="ct-edit-form" class="drawer-form field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>Start at Boot</label><select name="onboot"><option value="1" ${ct?.autostart ? "selected" : ""}>Yes</option><option value="0" ${!ct?.autostart ? "selected" : ""}>No</option></select></div>
           <div class="field-group" style="margin:0;"><label>Start Order</label><input name="startup_order" type="number" min="0" value="${ct?.startup_order || 0}" /></div>
