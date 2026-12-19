@@ -1223,3 +1223,64 @@ input:not([type="checkbox"]):not([type="radio"]), select {
   border-radius: var(--r-sm) !important;
 }
 .pve-search input { border-radius: var(--btn-r) !important; }
+
+/* ============================================================
+   Shaq Cloud Navbar v5 — mobile one-row guarantee.
+   Fixes v4 cascade leaks: .version-tag and the ID icon-button
+   rules sat outside any media query and overrode the mobile
+   rules (version tag reappeared and got clipped, search box
+   + icon both showed, search-open wrapped the bar to 2 rows).
+   Mobile search is now an overlay row under the bar, so the
+   bar itself can never wrap at 360-430px.
+   Width budget at 360px: padding 16 + hamburger 40 + gap 6
+   + brand ~113 (logo 24 + gap 5 + name ~84) + gap 6
+   + search 40 + gap 6 + create 54 + gap 6 + profile 60
+   = 347px, 13px slack. Brand shrinks first if tighter.
+   ============================================================ */
+@media (min-width: 901px) {
+  #open-tree-btn, #search-toggle-btn, #close-tree-btn { display: none; }
+}
+@media (max-width: 900px) {
+  .pve-topbar {
+    flex-wrap: nowrap !important;
+    height: 56px; min-height: 56px;
+    padding: 8px; gap: 6px;
+  }
+  .pve-topbar.search-open { flex-wrap: nowrap !important; }
+  .pve-topbar-left {
+    flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; gap: 6px;
+  }
+  .pve-topbar-right {
+    flex: 0 0 auto; margin-left: auto; gap: 6px; flex-wrap: nowrap;
+  }
+  .version-tag { display: none !important; }
+  .brand { flex: 0 1 auto; min-width: 0; gap: 5px; overflow: hidden; }
+  .brand-logo { width: 24px; height: 19px; flex: 0 0 auto; }
+  .brand-name { font-size: 0.92rem; white-space: nowrap; }
+  #open-tree-btn, #search-toggle-btn {
+    width: 40px; min-width: 40px; flex: 0 0 40px;
+  }
+  .create-btn {
+    width: 54px; flex: 0 0 54px; padding: 0 10px; gap: 5px;
+    justify-content: center;
+  }
+  .create-btn .chev { width: 12px; height: 12px; }
+  .profile-btn {
+    width: 60px; flex: 0 0 60px; padding: 4px 8px 4px 4px; gap: 5px;
+    justify-content: center;
+  }
+  .profile-btn .chev { width: 12px; height: 12px; }
+  /* Search: icon only in the bar; expanded = overlay row below. */
+  .pve-search { display: none; }
+  .pve-topbar.search-open .pve-search {
+    display: block; position: absolute;
+    top: calc(100% + 8px); left: 8px; right: 8px;
+    width: auto; max-width: none; z-index: 80;
+  }
+  .pve-topbar.search-open .pve-search input {
+    width: 100%; height: 44px; min-height: 44px;
+    font-size: 16px; box-shadow: var(--shadow-lg);
+    background: var(--surface);
+  }
+  .search-popover { width: 100%; }
+}
