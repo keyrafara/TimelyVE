@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
-import { renderSvgChart } from "./charts.js?v=20261220i";
-import { renderShellPane } from "./console.js?v=20261220i";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220j";
+import { renderSvgChart } from "./charts.js?v=20261220j";
+import { renderShellPane } from "./console.js?v=20261220j";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -122,7 +122,7 @@ export function renderVmView(t, host, toolbar) {
         const vmOptEditable = ["vm-opt-name", "vm-opt-os_type", "vm-opt-protection", "vm-opt-onboot", "vm-opt-startup", "vm-opt-hookscript", "vm-opt-tags", "vm-opt-boot_order", "vm-opt-tablet_rtc", "vm-opt-display", "vm-opt-cpu_type", "vm-opt-agent_rng"].includes(state.selectedHwRow);
         html = `<section class="panel"><div class="panel-head"><h2>VM Options</h2>
           <div class="action-row">
-            <button type="button" class="btn-primary btn-sm" data-edit-selected ${vmOptEditable ? "" : "disabled"}>Edit</button>
+            <button type="button" class="btn-secondary btn-sm" data-edit-selected ${vmOptEditable ? "" : "disabled"}>Edit</button>
             <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="vm-opt">Edit All</button>
           </div></div>
           ${state.openDrawer === "vm-opt" ? `<form id="vm-options-form" class="drawer-form field-row" style="align-items:end;">
@@ -166,7 +166,7 @@ export function renderVmView(t, host, toolbar) {
         const vmHwEditable = ["mem", "cpu", "bios", "iso", "disk0", "net0", "rng0"].includes(state.selectedHwRow);
         html = `<section class="panel"><div class="panel-head"><h2>Hardware</h2>
           <div class="action-row">
-            <button type="button" class="btn-primary btn-sm" data-edit-selected ${vmHwEditable ? "" : "disabled"}>Edit</button>
+            <button type="button" class="btn-secondary btn-sm" data-edit-selected ${vmHwEditable ? "" : "disabled"}>Edit</button>
             <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="vm-hw">Edit All</button>
             <button type="button" class="btn-secondary btn-sm" data-toggle-drawer="vm-cdrom">CD/DVD ISO (Live)</button>
             ${vm.status === "running" ? `<button type="button" class="btn-secondary btn-sm" data-toggle-drawer="vm-hotplug">Live Hotplug</button>` : ""}

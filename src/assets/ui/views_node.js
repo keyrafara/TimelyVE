@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220i";
-import { renderShellPane } from "./console.js?v=20261220i";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220j";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220j";
+import { renderShellPane } from "./console.js?v=20261220j";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -120,7 +120,7 @@ export function renderNodeView(t, host, toolbar) {
       html = renderShellPane("host");
     } else if (state.tab === "options") {
       const nodeOptEditable = ["host-time", "host-dns", "host-hosts"].includes(state.selectedHwRow);
-      html = `<section class="panel"><div class="panel-head"><h2>Node '${esc(host)}' Options</h2><div class="action-row"><button type="button" class="btn-primary btn-sm" data-edit-selected ${nodeOptEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-xs" data-toggle-drawer="host-sys-edit">Edit DNS / Hosts / Timezone</button></div></div>
+      html = `<section class="panel"><div class="panel-head"><h2>Node '${esc(host)}' Options</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" data-edit-selected ${nodeOptEditable ? "" : "disabled"}>Edit</button><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="host-sys-edit">Edit DNS / Hosts / Timezone</button></div></div>
         ${state.openDrawer === "host-sys-edit" ? `<form id="host-sys-form" class="drawer-form">
           <div class="field-group"><label>Timezone (e.g. Asia/Jakarta, UTC)</label><input name="timezone" placeholder="Asia/Jakarta" /></div>
           <div class="field-row">
@@ -140,7 +140,7 @@ export function renderNodeView(t, host, toolbar) {
       html = `<section class="panel"><div class="panel-head"><h2>System Services</h2>${renderTableFilter("tbl-svc", "Filter services...")}</div>
         <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-svc" data-sort-col-idx="0">Service</th><th class="sortable-th" data-sort-tbody="tbl-svc" data-sort-col-idx="1">Status</th><th class="sortable-th" data-sort-tbody="tbl-svc" data-sort-col-idx="2">Boot</th><th>Description</th><th>Actions</th></tr></thead>
         <tbody id="tbl-svc">${state.services.map((s) => `<tr><td><code>${esc(s.name)}</code></td><td><span class="status-tag status-${s.active === "active" ? "running" : "stopped"}">${esc(s.active)}</span></td><td>${esc(s.enabled)}</td><td>${esc(s.description)}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-svc-act="restart" data-svc-name="${esc(s.name)}">Restart</button><button type="button" class="btn-secondary btn-xs" data-svc-act="start" data-svc-name="${esc(s.name)}">Start</button><button type="button" class="btn-danger btn-xs" data-svc-act="stop" data-svc-name="${esc(s.name)}">Stop</button></div></td></tr>`).join("") || `<tr><td colspan="5">No services reported.</td></tr>`}</tbody></table></div></section>
-        <section class="panel"><div class="panel-head"><h2>Host Time, DNS &amp; Hosts</h2><div class="action-row"><span class="helper-text" style="margin:0;"><code>${esc(state.sysInfo?.time || "")}</code></span><button type="button" class="btn-secondary btn-xs" data-toggle-drawer="host-sys-edit">Edit DNS / Hosts / Timezone</button></div></div>
+        <section class="panel"><div class="panel-head"><h2>Host Time, DNS &amp; Hosts</h2><div class="action-row"><span class="helper-text" style="margin:0;"><code>${esc(state.sysInfo?.time || "")}</code></span><button type="button" class="btn-secondary btn-sm" data-toggle-drawer="host-sys-edit">Edit DNS / Hosts / Timezone</button></div></div>
         ${state.openDrawer === "host-sys-edit" ? `<form id="host-sys-form" class="drawer-form">
           <div class="field-group"><label>Timezone (e.g. Asia/Jakarta, UTC)</label><input name="timezone" placeholder="Asia/Jakarta" /></div>
           <div class="field-row">

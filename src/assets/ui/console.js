@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261220i";
+import { $, api, esc, state } from "./core.js?v=20261220j";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -36,17 +36,30 @@ export function closeActiveConsoles() {
   if (activeRfb) { try { activeRfb.disconnect(); } catch {} activeRfb = null; }
 }
 
+const TERM_KEYS = [
+  ["esc", "Esc"], ["tab", "Tab"], ["ctrl", "Ctrl"], ["alt", "Alt"],
+  ["up", "\u2191"], ["down", "\u2193"], ["left", "\u2190"], ["right", "\u2192"],
+  ["home", "Home"], ["end", "End"], ["pgup", "PgUp"], ["pgdn", "PgDn"],
+  ["ctrl-c", "^C"], ["ctrl-d", "^D"], ["ctrl-z", "^Z"], ["ctrl-l", "^L"],
+  ["paste", "Paste"],
+];
+
 export function renderShellPane(target) {
   state.shellTarget = target;
   return `
-    <section class="panel console-panel">
+    <section class="panel console-panel" id="console-panel">
       <div class="panel-head console-head">
         <h2>Console <span class="console-target">${esc(target)}</span></h2>
         <div class="action-row">
+          <button type="button" class="btn-secondary btn-sm" id="shell-keys-btn" aria-pressed="true">Keys</button>
+          <button type="button" class="btn-secondary btn-sm" id="shell-full-btn">Full</button>
           <button type="button" class="btn-secondary btn-sm" id="shell-connect-btn">Reconnect</button>
         </div>
       </div>
       <div id="shell-output-box" class="shell-box">${esc(state.shellOutput || "Connecting to terminal...")}</div>
+      <div class="term-toolbar" id="term-toolbar" role="toolbar" aria-label="Terminal keys">
+        ${TERM_KEYS.map(([k, label]) => `<button type="button" class="term-key" data-term-key="${k}" ${k === "ctrl" || k === "alt" ? 'aria-pressed="false"' : ""}>${label}</button>`).join("")}
+      </div>
       <form id="shell-input-form" class="action-row" hidden>
         <input id="shell-cmd-input" type="text" placeholder="Offline fallback: type command and press Enter..." style="flex:1;min-height:34px;padding:4px 10px;font-family:var(--font-mono);" />
         <button type="submit" class="btn-primary btn-sm">Send</button>
@@ -135,7 +148,6 @@ export async function connectShell(target) {
   const ws = new WebSocket(`${proto}://${window.location.host}/api/v1/shell/ws?target=${encodeURIComponent(target)}&cols=${fitCols}&rows=${fitRows}`);
   shellWs = ws;
   if (usingXterm && term) {
-    term.onData((d) => { if (ws === shellWs && ws.readyState === WebSocket.OPEN) ws.send(d); });
     if (typeof ResizeObserver !== "undefined") {
       let rTimer = null;
       shellResizeObs = new ResizeObserver(() => {
@@ -151,6 +163,88 @@ export async function connectShell(target) {
       });
       shellResizeObs.observe(box);
     }
+  }
+
+
+  // Mobile terminal toolbar + keyboard-aware sizing.
+  let ctrlArmed = false;
+  let altArmed = false;
+  const sendRaw = (d) => { if (ws === shellWs && ws.readyState === WebSocket.OPEN) ws.send(d); };
+  const setArmed = (kind, on) => {
+    if (kind === "ctrl") ctrlArmed = on; else altArmed = on;
+    const btn = document.querySelector(`[data-term-key="${kind}"]`);
+    if (btn) { btn.classList.toggle("armed", on); btn.setAttribute("aria-pressed", String(on)); }
+  };
+  const appCursor = () => Boolean(term && term.modes && term.modes.applicationCursorKeysMode);
+  const keySeq = {
+    esc: "\x1b", tab: "\t",
+    up: () => appCursor() ? "\x1bOA" : "\x1b[A",
+    down: () => appCursor() ? "\x1bOB" : "\x1b[B",
+    right: () => appCursor() ? "\x1bOC" : "\x1b[C",
+    left: () => appCursor() ? "\x1bOD" : "\x1b[D",
+    home: "\x1b[H", end: "\x1b[F", pgup: "\x1b[5~", pgdn: "\x1b[6~",
+    "ctrl-c": "\x03", "ctrl-d": "\x04", "ctrl-z": "\x1a", "ctrl-l": "\x0c",
+  };
+  const toolbar = document.getElementById("term-toolbar");
+  if (toolbar) {
+    toolbar.querySelectorAll("[data-term-key]").forEach((btn) => {
+      btn.addEventListener("pointerdown", (ev) => ev.preventDefault());
+      btn.addEventListener("click", async () => {
+        const k = btn.dataset.termKey;
+        if (k === "ctrl" || k === "alt") { setArmed(k, k === "ctrl" ? !ctrlArmed : !altArmed); }
+        else if (k === "paste") {
+          try {
+            const text = await navigator.clipboard.readText();
+            if (text) { if (term && term.paste) term.paste(text); else sendRaw(text); }
+          } catch { if (term) term.focus(); }
+        } else {
+          const seq = typeof keySeq[k] === "function" ? keySeq[k]() : keySeq[k];
+          if (seq) sendRaw(seq);
+        }
+        if (term) term.focus();
+      });
+    });
+  }
+  const keysBtn = document.getElementById("shell-keys-btn");
+  if (keysBtn && toolbar) {
+    keysBtn.addEventListener("click", () => {
+      const show = toolbar.hidden;
+      toolbar.hidden = !show;
+      keysBtn.setAttribute("aria-pressed", String(show));
+      if (term) term.focus();
+    });
+  }
+  const fullBtn = document.getElementById("shell-full-btn");
+  const panel = document.getElementById("console-panel");
+  if (fullBtn && panel) {
+    fullBtn.addEventListener("click", () => {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else if (panel.requestFullscreen) panel.requestFullscreen().catch(() => {});
+      setTimeout(() => { if (term) term.focus(); }, 250);
+    });
+  }
+  // Keep the prompt above the phone keyboard: size the pane from the
+  // visual viewport and let the ResizeObserver refit the TTY.
+  if (window.visualViewport && panel) {
+    const onVv = () => {
+      if (ws !== shellWs) { window.visualViewport.removeEventListener("resize", onVv); return; }
+      const vv = window.visualViewport;
+      panel.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+      panel.classList.toggle("kb-open", vv.height < window.innerHeight * 0.82);
+    };
+    window.visualViewport.addEventListener("resize", onVv);
+    onVv();
+  }
+  if (usingXterm && term) {
+    term.onData((d) => {
+      if (ctrlArmed && d.length === 1) {
+        const code = d.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) { sendRaw(String.fromCharCode(code - 64)); setArmed("ctrl", false); return; }
+        setArmed("ctrl", false);
+      }
+      if (altArmed && d.length === 1) { sendRaw("\x1b" + d); setArmed("alt", false); return; }
+      sendRaw(d);
+    });
   }
 
   ws.onopen = () => {
