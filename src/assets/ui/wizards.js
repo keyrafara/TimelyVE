@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261219c";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261219c";
 
 export function bindWizards(ctx) {
   const { refreshAll, renderMain } = ctx;
