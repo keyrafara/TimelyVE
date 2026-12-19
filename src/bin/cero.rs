@@ -417,13 +417,23 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Default guest bridge: vmbr1 (isolated guest network) when it exists,
+/// otherwise vmbr0. `--bridge` still overrides.
+fn default_guest_bridge() -> String {
+    if std::path::Path::new("/sys/class/net/vmbr1").exists() {
+        "vmbr1".into()
+    } else {
+        "vmbr0".into()
+    }
+}
+
 fn ct_create(args: &[String]) -> Result<(), String> {
     // cero ct create <name> [--dist debian] [--release trixie] [--disk 8]
-    //   [--cores 1] [--mem 512] [--swap 512] [--bridge vmbr0] [--mac MAC]
+    //   [--cores 1] [--mem 512] [--swap 512] [--bridge vmbr1|vmbr0] [--mac MAC]
     //   [--ssh-key-file ~/.ssh/id_ed25519.pub] [--password PW] [--ctid N]
     //   [--storage local] [--unprivileged] [--nesting] [--onboot] [--start]
     let name = args.first().ok_or(
-        "Usage: cero ct create <name> [--dist debian] [--release trixie] [--disk GB] [--cores N] [--mem MiB] [--bridge vmbr0] [--mac MAC] [--ssh-key-file PATH] [--password PW] [--ctid N] [--storage POOL] [--unprivileged] [--nesting] [--onboot] [--start]",
+        "Usage: cero ct create <name> [--dist debian] [--release trixie] [--disk GB] [--cores N] [--mem MiB] [--bridge vmbr1|vmbr0] [--mac MAC] [--ssh-key-file PATH] [--password PW] [--ctid N] [--storage POOL] [--unprivileged] [--nesting] [--onboot] [--start]",
     )?;
     let mut req = CreateContainerRequest {
         ctid: None,
@@ -438,7 +448,7 @@ fn ct_create(args: &[String]) -> Result<(), String> {
         cores: Some(1),
         memory_mb: Some(512),
         swap_mb: Some(512),
-        bridge: Some("vmbr0".into()),
+        bridge: Some(default_guest_bridge()),
         net_mode: None,
         ip_cidr: None,
         gateway: None,

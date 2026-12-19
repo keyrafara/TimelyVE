@@ -1,5 +1,12 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261219f";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261219f";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261220g";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261220g";
+
+// Default guest bridge: vmbr1 (isolated guest network) when present,
+// otherwise the first bridge (vmbr0 on a plain install).
+export function defaultBridge(bridges) {
+  if (!bridges || !bridges.length) return "vmbr0";
+  return bridges.includes("vmbr1") ? "vmbr1" : bridges[0];
+}
 
 export function bindWizards(ctx) {
   const { refreshAll, renderMain } = ctx;
@@ -229,7 +236,7 @@ export function bindWizards(ctx) {
     const peer = isPeer ? (state.clusterPeers || []).find((p) => p.name === targetNode) : null;
     const bridges = peer?.telemetry?.bridges?.length ? peer.telemetry.bridges : (state.telemetry?.bridges || ["vmbr0"]);
     const pools = peer?.pools?.length ? peer.pools : (state.pools.length ? state.pools : [{ id: "local" }]);
-    if ($("#vm-bridge")) $("#vm-bridge").innerHTML = bridges.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join("");
+    if ($("#vm-bridge")) $("#vm-bridge").innerHTML = bridges.map((b) => `<option value="${esc(b)}" ${b === defaultBridge(bridges) ? "selected" : ""}>${esc(b)}</option>`).join("");
     const poolOpts = pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)}${p.kind ? ` (${esc(p.kind)})` : ""}</option>`).join("");
     if ($("#vm-iso-storage")) $("#vm-iso-storage").innerHTML = poolOpts;
     if ($("#vm-disk-storage")) $("#vm-disk-storage").innerHTML = poolOpts;
@@ -248,7 +255,7 @@ export function bindWizards(ctx) {
     const peer = isPeer ? (state.clusterPeers || []).find((p) => p.name === targetNode) : null;
     const bridges = peer?.telemetry?.bridges?.length ? peer.telemetry.bridges : (state.telemetry?.bridges || ["vmbr0"]);
     const pools = peer?.pools?.length ? peer.pools : (state.pools.length ? state.pools : [{ id: "local" }]);
-    if ($("#ct-bridge")) $("#ct-bridge").innerHTML = bridges.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join("");
+    if ($("#ct-bridge")) $("#ct-bridge").innerHTML = bridges.map((b) => `<option value="${esc(b)}" ${b === defaultBridge(bridges) ? "selected" : ""}>${esc(b)}</option>`).join("");
     const poolOpts = pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)}</option>`).join("");
     if ($("#ct-tpl-storage")) $("#ct-tpl-storage").innerHTML = poolOpts;
     if ($("#ct-disk-storage")) $("#ct-disk-storage").innerHTML = poolOpts;
