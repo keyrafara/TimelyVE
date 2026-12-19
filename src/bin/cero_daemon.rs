@@ -1218,9 +1218,19 @@ impl ConsoleBannerFilter {
             return chunk.to_string();
         }
         self.pending.push_str(chunk);
-        // Wait until we can judge the first lines (or enough bytes pass).
+        // Hold only while the partial line could still become a banner
+        // line. A login prompt ("tester login: ") has no newline; holding
+        // it left the console blank until the user pressed Enter.
         if !self.pending.contains('\n') && self.pending.len() < 512 {
-            return String::new();
+            let partial = self.pending.trim_start_matches(['\r', '\n']);
+            let could_be_banner = ["Connected to tty", "Type <Ctrl+a q> to exit", "to enter Ctrl+a itself"]
+                .iter()
+                .any(|b| b.starts_with(partial) || partial.starts_with(b));
+            if could_be_banner {
+                return String::new();
+            }
+            self.active = false;
+            return std::mem::take(&mut self.pending);
         }
         let mut rest = std::mem::take(&mut self.pending);
         loop {
@@ -4884,6 +4894,19 @@ mod console_banner_tests {
         let mut f = ConsoleBannerFilter::new(true);
         assert_eq!(f.feed("Connected to tty 0\r\n"), "");
         assert_eq!(f.feed("Type <Ctrl+a q> to exit the console\r\nlogin: "), "login: ");
+    }
+
+    #[test]
+    fn prompt_after_banner_in_own_chunk_is_not_held() {
+        let mut f = ConsoleBannerFilter::new(true);
+        assert_eq!(f.feed("Connected to tty 0\r\nType <Ctrl+a q> to exit the console, <Ctrl+a Ctrl+a> to enter Ctrl+a itself\r\n"), "");
+        assert_eq!(f.feed("tester login: "), "tester login: ");
+    }
+
+    #[test]
+    fn partial_prompt_without_banner_is_not_held() {
+        let mut f = ConsoleBannerFilter::new(true);
+        assert_eq!(f.feed("yardanshaq login: "), "yardanshaq login: ");
     }
 
     #[test]

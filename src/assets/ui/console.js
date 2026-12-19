@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261220h";
+import { $, api, esc, state } from "./core.js?v=20261220i";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -119,7 +119,7 @@ export async function connectShell(target) {
         scrollback: 4000,
         cols: fitCols,
         rows: fitRows,
-        theme: { background: "#060911", foreground: "#f5f7fa", cursor: "#17e8c4" },
+        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458" },
       });
       xtermTerm = term;
       term.open(box);
@@ -156,6 +156,11 @@ export async function connectShell(target) {
   ws.onopen = () => {
     if (ws !== shellWs) return;
     if (!usingXterm) appendShell(`[Connected to ${target}]\n`);
+    // Nudge the PTY size once so the guest redraws its login prompt /
+    // shell prompt immediately instead of a blank console until Enter.
+    const { cols: c, rows: r } = fitDims();
+    try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
+    if (usingXterm && term) { try { term.resize(c, r); term.focus(); } catch {} }
   };
   ws.onmessage = (ev) => {
     if (ws !== shellWs) return;
