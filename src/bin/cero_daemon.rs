@@ -1199,6 +1199,60 @@ fn resize_pty_tree(root_pid: u32, cols: u16, rows: u16) {
     }
 }
 
+/// Drops the lxc-console banner ("Connected to tty N" / "Type <Ctrl+a q>
+/// to exit...") from the head of a CT console stream. Stateful across
+/// chunks; once the banner window passes, output flows untouched, so a
+/// guest printing the same words later is never filtered.
+struct ConsoleBannerFilter {
+    active: bool,
+    pending: String,
+}
+
+impl ConsoleBannerFilter {
+    fn new(active: bool) -> Self {
+        Self { active, pending: String::new() }
+    }
+
+    fn feed(&mut self, chunk: &str) -> String {
+        if !self.active {
+            return chunk.to_string();
+        }
+        self.pending.push_str(chunk);
+        // Wait until we can judge the first lines (or enough bytes pass).
+        if !self.pending.contains('\n') && self.pending.len() < 512 {
+            return String::new();
+        }
+        let mut rest = std::mem::take(&mut self.pending);
+        loop {
+            let trimmed = rest.trim_start_matches(['\r', '\n']);
+            let line_end = trimmed.find('\n');
+            let line = match line_end {
+                Some(i) => &trimmed[..i],
+                None => trimmed,
+            };
+            let clean = line.trim_end_matches('\r');
+            let is_banner = clean.starts_with("Connected to tty")
+                || clean.starts_with("Type <Ctrl+a q> to exit")
+                || clean.trim() == "to enter Ctrl+a itself";
+            if is_banner {
+                rest = match line_end {
+                    Some(i) => trimmed[i + 1..].to_string(),
+                    None => String::new(),
+                };
+                if rest.is_empty() {
+                    // Banner consumed; stay armed in case the second
+                    // banner line arrives in the next chunk.
+                    return String::new();
+                }
+                continue;
+            }
+            break;
+        }
+        self.active = false;
+        rest
+    }
+}
+
 async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16) {
     if let Some(vid_str) = target.strip_prefix("serial:") {
         let Ok(vid) = vid_str.parse::<u32>() else { return };
@@ -1302,10 +1356,15 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     let ws_tx = std::sync::Arc::new(tokio::sync::Mutex::new(ws_tx));
     let ws_tx_err = ws_tx.clone();
 
+    let strip_banner = target.starts_with("lxc:") || target.contains(":lxc:");
     let mut out_task = tokio::spawn(async move {
         let mut buf = [0u8; 4096];
+        let mut filter = ConsoleBannerFilter::new(strip_banner);
         while let Ok(n) = stdout.read(&mut buf).await {
-            if n == 0 || ws_tx.lock().await.send(Message::Text(String::from_utf8_lossy(&buf[..n]).to_string().into())).await.is_err() { break; }
+            if n == 0 { break; }
+            let chunk = filter.feed(&String::from_utf8_lossy(&buf[..n]));
+            if chunk.is_empty() { continue; }
+            if ws_tx.lock().await.send(Message::Text(chunk.into())).await.is_err() { break; }
         }
     });
     let mut err_task = tokio::spawn(async move {
@@ -4806,5 +4865,37 @@ async fn api_dump_vm_cloudinit(
     match dump_cloudinit_config(id) {
         Ok(val) => Json(json!({ "data": val })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod console_banner_tests {
+    use super::ConsoleBannerFilter;
+
+    #[test]
+    fn strips_lxc_console_banner() {
+        let mut f = ConsoleBannerFilter::new(true);
+        let out = f.feed("Connected to tty 0\r\nType <Ctrl+a q> to exit the console, <Ctrl+a Ctrl+a> to enter Ctrl+a itself\r\n\r\ntester login: ");
+        assert_eq!(out, "\r\ntester login: ");
+    }
+
+    #[test]
+    fn strips_banner_split_across_chunks() {
+        let mut f = ConsoleBannerFilter::new(true);
+        assert_eq!(f.feed("Connected to tty 0\r\n"), "");
+        assert_eq!(f.feed("Type <Ctrl+a q> to exit the console\r\nlogin: "), "login: ");
+    }
+
+    #[test]
+    fn later_output_is_untouched() {
+        let mut f = ConsoleBannerFilter::new(true);
+        assert_eq!(f.feed("login: root\r\n"), "login: root\r\n");
+        assert_eq!(f.feed("Connected to tty 0\r\n"), "Connected to tty 0\r\n");
+    }
+
+    #[test]
+    fn inactive_filter_passes_everything() {
+        let mut f = ConsoleBannerFilter::new(false);
+        assert_eq!(f.feed("Connected to tty 0\r\n"), "Connected to tty 0\r\n");
     }
 }

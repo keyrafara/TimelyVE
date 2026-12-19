@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261219f";
-import { renderSvgChart } from "./charts.js?v=20261219f";
-import { renderShellPane } from "./console.js?v=20261219f";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220g";
+import { renderSvgChart } from "./charts.js?v=20261220g";
+import { renderShellPane } from "./console.js?v=20261220g";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -19,11 +19,15 @@ export function renderVmView(t, host, toolbar) {
       const isRunning = vm.status === "running";
       const isPaused = vm.status === "paused";
       const isHibernated = vm.status === "hibernated";
+      const moreMenu = (items) => `<details class="btn-menu action-menu">
+           <summary class="btn-secondary btn-sm" aria-label="More actions">More \u25be</summary>
+           <div class="btn-menu-pop action-menu-pop">${items}</div>
+         </details>`;
       toolbar.innerHTML = (isRunning || isPaused)
         ? `<span class="btn-split">
              <button type="button" class="btn-primary btn-sm" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">Console</button>
              <details class="btn-menu">
-               <summary class="btn-primary btn-sm btn-menu-caret" aria-label="Console options">▾</summary>
+               <summary class="btn-primary btn-sm btn-menu-caret" aria-label="Console options">\u25be</summary>
                <div class="btn-menu-pop">
                  <button type="button" class="ctx-menu-item" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">noVNC</button>
                  <button type="button" class="ctx-menu-item" data-vm-serial="${vm.id}">xterm.js (Serial0)</button>
@@ -31,19 +35,23 @@ export function renderVmView(t, host, toolbar) {
                </div>
              </details>
            </span>
-           <button type="button" class="btn-secondary btn-sm" data-edit-tags="vm|${vm.id}">Tags</button>
            ${isPaused ? `<button type="button" class="btn-primary btn-sm" data-vm-act="resume" data-vm-id="${vm.id}">Resume</button>` : `<button type="button" class="btn-secondary btn-sm" data-vm-act="pause" data-vm-id="${vm.id}">Pause</button>`}
-           <button type="button" class="btn-secondary btn-sm" data-vm-act="reset" data-vm-id="${vm.id}">Reset</button>
-           <button type="button" class="btn-secondary btn-sm" data-vm-act="hibernate" data-vm-id="${vm.id}">Hibernate</button>
-           <button type="button" class="btn-secondary btn-sm" data-vm-migrate="${vm.id}" data-vm-online="1">Migrate</button>
            <button type="button" class="btn-danger btn-sm" data-vm-act="shutdown" data-vm-id="${vm.id}">Shutdown</button>
-           <button type="button" class="btn-danger btn-sm" data-vm-act="stop" data-vm-id="${vm.id}">Stop</button>`
-        : `${vm.is_template ? "" : `<button type="button" class="btn-primary btn-sm" data-vm-act="start" data-vm-id="${vm.id}">${isHibernated ? "Resume" : "Start"}</button>`}
-           <button type="button" class="btn-secondary btn-sm" data-edit-tags="vm|${vm.id}">Tags</button>
-           <button type="button" class="btn-secondary btn-sm" data-vm-clone="${vm.id}">Clone</button>
-           ${vm.is_template ? `<span class="status-tag status-running">Template</span>` : `<button type="button" class="btn-secondary btn-sm" data-vm-tpl="${vm.id}">Convert to Template</button>`}
-           <button type="button" class="btn-secondary btn-sm" data-vm-migrate="${vm.id}" data-vm-online="0">Migrate</button>
-           ${vm.protection ? `<span class="tag-pill" title="Protected against removal">${ico("lock", "ico-sm")} Protected</span>` : `<button type="button" class="btn-danger btn-sm" data-vm-del="${vm.id}">Remove</button>`}`;
+           ${moreMenu(`
+             <button type="button" class="ctx-menu-item" data-edit-tags="vm|${vm.id}">Tags</button>
+             <button type="button" class="ctx-menu-item" data-vm-act="reset" data-vm-id="${vm.id}">Reset</button>
+             <button type="button" class="ctx-menu-item" data-vm-act="hibernate" data-vm-id="${vm.id}">Hibernate</button>
+             <button type="button" class="ctx-menu-item" data-vm-migrate="${vm.id}" data-vm-online="1">Migrate</button>
+             <div class="ctx-menu-sep"></div>
+             <button type="button" class="ctx-menu-item danger" data-vm-act="stop" data-vm-id="${vm.id}">Stop (force)</button>`)}`
+        : `${vm.is_template ? `<span class="status-tag status-running">Template</span>` : `<button type="button" class="btn-primary btn-sm" data-vm-act="start" data-vm-id="${vm.id}">${isHibernated ? "Resume" : "Start"}</button>`}
+           ${moreMenu(`
+             <button type="button" class="ctx-menu-item" data-edit-tags="vm|${vm.id}">Tags</button>
+             <button type="button" class="ctx-menu-item" data-vm-clone="${vm.id}">Clone</button>
+             ${vm.is_template ? "" : `<button type="button" class="ctx-menu-item" data-vm-tpl="${vm.id}">Convert to Template</button>`}
+             <button type="button" class="ctx-menu-item" data-vm-migrate="${vm.id}" data-vm-online="0">Migrate</button>
+             <div class="ctx-menu-sep"></div>
+             ${vm.protection ? `<span class="ctx-menu-item muted" title="Protected against removal">${ico("lock", "ico-sm")} Protected</span>` : `<button type="button" class="ctx-menu-item danger" data-vm-del="${vm.id}">Remove</button>`}`)}`;
 
       if (state.tab === "summary") {
         const vmStore = vm.storage || "local";
@@ -97,12 +105,18 @@ export function renderVmView(t, host, toolbar) {
               <option value="ctrl-alt-bs">Ctrl+Alt+Backspace</option>
               <option value="printscreen">PrintScreen</option>
             </select>
-            <button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button>
-            <button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button>
-            <button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button>
-            <button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button>
-            <button type="button" class="btn-secondary btn-sm" data-popout-vnc="${vm.id}">Pop-out Window</button>
-            <button type="button" class="btn-secondary btn-sm" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">Pop-out Modal</button>
+            <details class="btn-menu action-menu">
+              <summary class="btn-secondary btn-sm" aria-label="More console actions">More \u25be</summary>
+              <div class="btn-menu-pop action-menu-pop">
+                <button type="button" class="ctx-menu-item" id="inline-vnc-cad">Ctrl+Alt+Del</button>
+                <button type="button" class="ctx-menu-item" id="inline-vnc-clip">Clipboard</button>
+                <button type="button" class="ctx-menu-item" id="inline-vnc-scale">Scale</button>
+                <button type="button" class="ctx-menu-item" id="inline-vnc-fs">Fullscreen</button>
+                <div class="ctx-menu-sep"></div>
+                <button type="button" class="ctx-menu-item" data-popout-vnc="${vm.id}">Pop-out Window</button>
+                <button type="button" class="ctx-menu-item" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">Pop-out Modal</button>
+              </div>
+            </details>
           </div></div>
           ${state.shellTarget === `serial:${vm.id}` ? renderShellPane(`serial:${vm.id}`) : `<div id="inline-vnc-screen" class="vnc-screen" style="height:460px;"></div>`}
           <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${vm.status === "running" ? `Ready on VNC port ${vm.vnc_port} &amp; Serial0 socket. Click 'Connect noVNC' or 'Serial0 (xterm.js)'.` : `Start VM ${vm.id} first to open console.`}</p></section>`;

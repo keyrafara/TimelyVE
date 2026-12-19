@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261219f";
+import { $, api, esc, state } from "./core.js?v=20261220g";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -39,11 +39,10 @@ export function closeActiveConsoles() {
 export function renderShellPane(target) {
   state.shellTarget = target;
   return `
-    <section class="panel" style="padding:10px 12px;">
-      <div class="panel-head" style="margin-bottom:8px;">
-        <h2>Shell (${esc(target)})</h2>
+    <section class="panel console-panel">
+      <div class="panel-head console-head">
+        <h2>Console <span class="console-target">${esc(target)}</span></h2>
         <div class="action-row">
-          <button type="button" class="btn-secondary btn-sm" data-popout-shell="${esc(target)}">Pop-out</button>
           <button type="button" class="btn-secondary btn-sm" id="shell-connect-btn">Reconnect</button>
         </div>
       </div>
@@ -63,8 +62,16 @@ export async function connectShell(target) {
   const fallbackForm = $("#shell-input-form");
   if (!box) return;
 
-  const fitCols = Math.max(52, Math.floor(((box.clientWidth || 720) - 24) / 8.2));
-  const fitRows = Math.max(18, Math.floor(((box.clientHeight || 420) - 16) / 17.5));
+  // Fit the terminal to the pane: smaller font on phones so columns
+  // never overflow the right edge (was fixed 52+ cols at 13px).
+  const termFont = (box.clientWidth || 720) < 520 ? 12 : 13;
+  const charW = termFont * 0.62;
+  const lineH = termFont * 1.3;
+  const fitDims = () => ({
+    cols: Math.max(36, Math.floor(((box.clientWidth || 720) - 18) / charW)),
+    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 14) / lineH)),
+  });
+  const { cols: fitCols, rows: fitRows } = fitDims();
 
   // Load offline Debian libjs-xterm (/xterm/*) or CDN before connecting WebSocket so early output renders cleanly
   let usingXterm = false;
@@ -107,7 +114,9 @@ export async function connectShell(target) {
       term = new TermCtor({
         cursorBlink: true,
         fontFamily: "IBM Plex Mono, monospace",
-        fontSize: 13,
+        fontSize: termFont,
+        lineHeight: 1.3,
+        scrollback: 4000,
         cols: fitCols,
         rows: fitRows,
         theme: { background: "#060911", foreground: "#f5f7fa", cursor: "#17e8c4" },
@@ -133,8 +142,7 @@ export async function connectShell(target) {
         if (ws !== shellWs || term !== xtermTerm) return;
         clearTimeout(rTimer);
         rTimer = setTimeout(() => {
-          const c = Math.max(52, Math.floor(((box.clientWidth || 720) - 24) / 8.2));
-          const r = Math.max(18, Math.floor(((box.clientHeight || 420) - 16) / 17.5));
+          const { cols: c, rows: r } = fitDims();
           try { term.resize(c, r); } catch {}
           if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
             ws.send(`\x1bcero-resize:${c}x${r}`);

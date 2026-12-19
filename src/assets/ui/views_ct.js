@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261219f";
-import { renderSvgChart } from "./charts.js?v=20261219f";
-import { renderShellPane } from "./console.js?v=20261219f";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220g";
+import { renderSvgChart } from "./charts.js?v=20261220g";
+import { renderShellPane } from "./console.js?v=20261220g";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -8,21 +8,30 @@ export function renderCtView(t, host, toolbar) {
     const ct = state.containers.find((c) => c.name === state.scopeId);
     heading = `CT ${ct?.ctid || 100} (${state.scopeId}) - ${formatTabTitle(state.tab)}`;
     if (ct) {
+      const moreMenu = (items) => `<details class="btn-menu action-menu">
+           <summary class="btn-secondary btn-sm" aria-label="More actions">More \u25be</summary>
+           <div class="btn-menu-pop action-menu-pop">${items}</div>
+         </details>`;
       toolbar.innerHTML = ct.state === "running"
         ? `<button type="button" class="btn-secondary btn-sm" id="open-ct-console-btn">Console</button>
-           <button type="button" class="btn-secondary btn-sm" data-popout-shell="lxc:${esc(ct.name)}">Pop-out Console</button>
-           <button type="button" class="btn-secondary btn-sm" data-edit-tags="ct|${esc(ct.name)}">Tags</button>
            <button type="button" class="btn-secondary btn-sm" data-ct-act="reboot" data-ct-name="${esc(ct.name)}">Reboot</button>
-           <button type="button" class="btn-secondary btn-sm" data-ct-migrate="${esc(ct.name)}">Migrate</button>
            <button type="button" class="btn-danger btn-sm" data-ct-act="stop" data-ct-name="${esc(ct.name)}">Shutdown</button>
-           <button type="button" class="btn-danger btn-sm" data-ct-act="kill" data-ct-name="${esc(ct.name)}">Stop</button>`
-        : `${ct.is_template ? "" : `<button type="button" class="btn-primary btn-sm" data-ct-act="start" data-ct-name="${esc(ct.name)}">Start</button>`}
-           <button type="button" class="btn-secondary btn-sm" data-edit-tags="ct|${esc(ct.name)}">Tags</button>
-           <button type="button" class="btn-secondary btn-sm" data-ct-clone="${esc(ct.name)}">Clone</button>
-           <button type="button" class="btn-secondary btn-sm" data-ct-migrate="${esc(ct.name)}">Migrate</button>
-           ${ct.is_template ? `<span class="status-tag status-running">Template</span>` : `<button type="button" class="btn-secondary btn-sm" data-ct-tpl="${esc(ct.name)}">Convert to Template</button>`}
+           ${moreMenu(`
+             <button type="button" class="ctx-menu-item" data-popout-shell="lxc:${esc(ct.name)}">Pop-out Console</button>
+             <button type="button" class="ctx-menu-item" data-edit-tags="ct|${esc(ct.name)}">Tags</button>
+             <button type="button" class="ctx-menu-item" data-ct-migrate="${esc(ct.name)}">Migrate</button>
+             <div class="ctx-menu-sep"></div>
+             <button type="button" class="ctx-menu-item danger" data-ct-act="kill" data-ct-name="${esc(ct.name)}">Stop (force)</button>`)}`
+        : `${ct.is_template ? `<span class="status-tag status-running">Template</span>` : `<button type="button" class="btn-primary btn-sm" data-ct-act="start" data-ct-name="${esc(ct.name)}">Start</button>`}
            <button type="button" class="btn-secondary btn-sm" id="open-ct-console-btn">Console</button>
-           ${ct.protection ? `<span class="tag-pill" title="Protected against removal">${ico("lock", "ico-sm")} Protected</span>` : `<button type="button" class="btn-danger btn-sm" data-ct-act="destroy" data-ct-name="${esc(ct.name)}">Remove</button>`}`;
+           ${moreMenu(`
+             <button type="button" class="ctx-menu-item" data-popout-shell="lxc:${esc(ct.name)}">Pop-out Console</button>
+             <button type="button" class="ctx-menu-item" data-edit-tags="ct|${esc(ct.name)}">Tags</button>
+             <button type="button" class="ctx-menu-item" data-ct-clone="${esc(ct.name)}">Clone</button>
+             <button type="button" class="ctx-menu-item" data-ct-migrate="${esc(ct.name)}">Migrate</button>
+             ${ct.is_template ? "" : `<button type="button" class="ctx-menu-item" data-ct-tpl="${esc(ct.name)}">Convert to Template</button>`}
+             <div class="ctx-menu-sep"></div>
+             ${ct.protection ? `<span class="ctx-menu-item muted" title="Protected against removal">${ico("lock", "ico-sm")} Protected</span>` : `<button type="button" class="ctx-menu-item danger" data-ct-act="destroy" data-ct-name="${esc(ct.name)}">Remove</button>`}`)}`;
     }
     if (state.tab === "shell") {
       html = renderShellPane(`lxc:${state.scopeId}`);
