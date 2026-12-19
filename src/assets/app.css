@@ -972,3 +972,134 @@ dialog.modal[open] .modal-card { animation: sc-pop 0.22s var(--ease); }
   .login-card { border-radius: var(--r-lg); }
   .toast-slot { bottom: 16px; }
 }
+
+/* ============================================================
+   Shaq Cloud Navbar v3 — one-row professional top bar,
+   profile dropdown, create dropdown, structural wizard.
+   ============================================================ */
+.pve-shell { grid-template-rows: 58px 1fr 4px var(--dock-h); }
+.pve-shell.dock-collapsed { grid-template-rows: 58px 1fr 0px 30px; }
+body.popout-mode .pve-shell { grid-template-rows: 58px 1fr 0 0; }
+.pve-topbar { flex-wrap: nowrap; gap: 14px; padding: 0 16px; position: relative; z-index: 70; }
+.pve-topbar-left { flex: 1 1 auto; min-width: 0; gap: 14px; }
+.pve-topbar-right { flex: 0 0 auto; gap: 10px; }
+.brand { flex: 0 0 auto; }
+.version-tag { flex: 0 0 auto; }
+.pve-search { flex: 1 1 auto; max-width: 440px; min-width: 0; }
+.pve-search input { width: 100%; }
+
+.menu-wrap { position: relative; flex: 0 0 auto; }
+.create-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 650; }
+.create-btn .chev, .profile-btn .chev { transition: transform 0.18s var(--ease); opacity: 0.85; }
+.create-btn[aria-expanded="true"] .chev, .profile-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.profile-btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: 40px; padding: 4px 11px 4px 4px;
+  border-radius: var(--r-pill); border: 1px solid var(--border-soft);
+  background: var(--surface-alt); color: var(--text);
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.14s var(--ease);
+}
+.profile-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+.avatar {
+  width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--grad-accent); color: #06231d;
+  font-weight: 800; font-size: 0.86rem; line-height: 1;
+  box-shadow: var(--glow-accent);
+}
+[data-theme="light"] .avatar { color: #ffffff; }
+.avatar-lg { width: 42px; height: 42px; font-size: 1.05rem; }
+
+.dropdown-menu {
+  position: absolute; top: calc(100% + 10px); right: 0; z-index: 120;
+  min-width: 232px; padding: 8px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--border-soft); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex; flex-direction: column; gap: 2px;
+  transform-origin: top right;
+  animation: sc-menu 0.18s var(--ease);
+}
+@keyframes sc-menu { from { opacity: 0; transform: translateY(-6px) scale(0.97); } to { opacity: 1; transform: none; } }
+.profile-menu { min-width: 264px; }
+.profile-head { display: flex; align-items: center; gap: 12px; padding: 10px 10px 12px; }
+.profile-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.profile-meta strong { font-size: 0.92rem; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-meta span { font-size: 0.78rem; color: var(--text-muted); }
+.dropdown-sep { height: 1px; background: var(--border-soft); margin: 6px 4px; }
+.dropdown-item {
+  display: flex; align-items: center; gap: 11px; width: 100%;
+  min-height: 42px; padding: 9px 12px; text-align: left;
+  background: transparent; border: none; border-radius: var(--r-sm);
+  font-size: 0.88rem; font-weight: 550; color: var(--text);
+  transition: background 0.13s var(--ease), color 0.13s var(--ease);
+}
+.dropdown-item svg { flex: 0 0 auto; opacity: 0.85; }
+.dropdown-item:hover, .dropdown-item:focus-visible { background: color-mix(in srgb, var(--accent) 10%, var(--surface-alt)); color: var(--text); }
+.dropdown-label { flex: 1 1 auto; min-width: 0; }
+.dropdown-item.danger { color: var(--danger); }
+.dropdown-item.danger:hover, .dropdown-item.danger:focus-visible { background: var(--danger-bg); color: var(--danger); }
+.switch {
+  flex: 0 0 auto; width: 40px; height: 23px; border-radius: var(--r-pill);
+  background: var(--surface-alt); border: 1px solid var(--border-soft);
+  display: inline-flex; align-items: center; padding: 2px;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+.switch-knob {
+  width: 17px; height: 17px; border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.2s var(--ease), background 0.18s var(--ease);
+}
+#toggle-theme-btn[aria-checked="true"] .switch { background: color-mix(in srgb, var(--accent) 32%, var(--surface-alt)); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+#toggle-theme-btn[aria-checked="true"] .switch-knob { transform: translateX(17px); background: var(--accent); }
+
+/* Wizard: header + tabs + footer fixed, form panel scrolls.
+   Footer can never overlap fields again. */
+.modal-wizard .modal-card { overflow: hidden; }
+.modal-wizard .modal-header, .modal-wizard .wizard-tabs,
+.modal-wizard .modal-footer, .modal-wizard .error-inline { flex: 0 0 auto; }
+.modal-wizard .wiz-panel {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; padding: 2px 4px 10px 2px;
+}
+.modal-wizard .modal-footer {
+  position: static; margin: 0; padding: 14px 2px 0;
+  background: transparent; backdrop-filter: none;
+  border-top: 1px solid var(--border-soft); border-radius: 0;
+}
+.wizard-tabs {
+  flex-wrap: nowrap;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+.wiz-tab { flex: 0 0 auto; }
+
+/* Mobile: still one row. Search expands to a slim second row. */
+@media (max-width: 900px) {
+  .pve-shell { grid-template-rows: auto 1fr auto; }
+  .pve-shell.dock-collapsed { grid-template-rows: auto 1fr 30px; }
+  .pve-topbar { flex-wrap: nowrap; height: auto; min-height: 56px; padding: 8px 10px; gap: 8px; }
+  .pve-topbar.search-open { flex-wrap: wrap; }
+  .pve-topbar-left { flex: 1 1 auto; flex-wrap: nowrap; gap: 8px; }
+  .pve-topbar-left .brand { order: 1; min-width: 0; }
+  .brand-name { font-size: 1rem; }
+  .version-tag { display: none; }
+  .pve-search { display: none; order: 3; flex: 1 1 100%; max-width: none; width: 100%; }
+  .pve-topbar.search-open .pve-search { display: block; }
+  .pve-search input { min-height: 42px; }
+  .pve-topbar-right {
+    order: 2; flex: 0 0 auto; width: auto;
+    display: flex; gap: 8px; align-items: center;
+  }
+  .pve-topbar-right .btn-sm { padding: 0 13px; }
+  #search-toggle-btn { min-width: 40px; min-height: 40px; border-radius: var(--r-pill); }
+  .dropdown-menu { width: min(284px, calc(100vw - 20px)); }
+  .modal-wizard .modal-card { max-height: 94dvh; }
+  .modal-wizard .modal-footer { margin: 0; padding: 12px 2px 0; }
+}
+@media (max-width: 480px) {
+  .create-btn [data-i18n="create"] { display: none; }
+  .create-btn { padding: 0 12px; }
+  .brand-name { font-size: 0.96rem; }
+}
