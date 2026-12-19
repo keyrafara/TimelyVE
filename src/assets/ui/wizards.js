@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261219c";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261219c";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261219d";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261219d";
 
 export function bindWizards(ctx) {
   const { refreshAll, renderMain } = ctx;
@@ -162,7 +162,8 @@ export function bindWizards(ctx) {
     const next = cur === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem("cero-native-theme", next);
-    $("#toggle-theme-btn").textContent = next === "dark" ? "Light" : "Dark";
+    const tbtn = $("#toggle-theme-btn");
+    if (tbtn) tbtn.setAttribute("aria-checked", next === "dark" ? "true" : "false");
   });
 
   $("#open-tree-btn").addEventListener("click", () => { $("#pve-tree-pane").classList.add("open"); $("#tree-backdrop").hidden = false; });
@@ -324,6 +325,7 @@ export function bindWizards(ctx) {
     if (nextStep > (state.ctWizStep || 0) && !validateWizardStep(`[data-ctwiz-panel="${state.ctWizStep || 0}"]`)) return;
     state.ctWizStep = nextStep;
     document.querySelectorAll("[data-ctwiz-step]").forEach((b) => b.classList.toggle("active", Number(b.dataset.ctwizStep) === state.ctWizStep));
+    document.querySelector("[data-ctwiz-step].active")?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
     document.querySelectorAll("[data-ctwiz-panel]").forEach((p) => { p.hidden = Number(p.dataset.ctwizPanel) !== state.ctWizStep; });
     $("#ctwiz-back-btn").disabled = state.ctWizStep === 0;
     $("#ctwiz-next-btn").hidden = state.ctWizStep === 7;
@@ -367,6 +369,7 @@ export function bindWizards(ctx) {
     if (nextStep > (state.wizStep || 0) && !validateWizardStep(`[data-wiz-panel="${state.wizStep || 0}"]`)) return;
     state.wizStep = nextStep;
     document.querySelectorAll("[data-wiz-step]").forEach((b) => b.classList.toggle("active", Number(b.dataset.wizStep) === state.wizStep));
+    document.querySelector("[data-wiz-step].active")?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
     document.querySelectorAll("[data-wiz-panel]").forEach((p) => { p.hidden = Number(p.dataset.wizPanel) !== state.wizStep; });
     $("#wiz-back-btn").disabled = state.wizStep === 0;
     $("#wiz-next-btn").hidden = state.wizStep === 7;

@@ -1,16 +1,16 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261219c";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261219c";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261219c";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261219c";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261219c";
-import { renderVmView } from "./ui/views_vm.js?v=20261219c";
-import { renderCtView } from "./ui/views_ct.js?v=20261219c";
-import { renderStorageView } from "./ui/views_storage.js?v=20261219c";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261219c";
-import { bindWizards } from "./ui/wizards.js?v=20261219c";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261219c";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261219c";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261219c";
+import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261219d";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261219d";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261219d";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261219d";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261219d";
+import { renderVmView } from "./ui/views_vm.js?v=20261219d";
+import { renderCtView } from "./ui/views_ct.js?v=20261219d";
+import { renderStorageView } from "./ui/views_storage.js?v=20261219d";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261219d";
+import { bindWizards } from "./ui/wizards.js?v=20261219d";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261219d";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261219d";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261219d";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -371,13 +371,18 @@ function renderAuth() {
     shell.inert = !state.authed;
   }
   document.body.classList.toggle("auth-locked", showLogin);
-  if ($("#logout-btn")) $("#logout-btn").hidden = !state.authed;
-  const pill = $("#user-pill");
-  if (pill) {
-    const host = state.telemetry?.hostname || "cerove";
-    pill.textContent = state.authed
-      ? `${state.currentUser || "root"}@${host} (${state.currentRole || "Administrator"})`
-      : "Not logged in";
+  const profileWrap = $("#profile-menu-wrap");
+  if (profileWrap) profileWrap.hidden = !state.authed;
+  const createWrap = $("#create-menu-wrap");
+  if (createWrap) createWrap.hidden = !state.authed;
+  if (state.authed) {
+    const user = state.currentUser || "root";
+    const host = state.telemetry?.hostname || "shaqcloud";
+    const initial = user.replace(/^[^a-zA-Z0-9]+/, "").charAt(0).toUpperCase() || "R";
+    const av = $("#profile-avatar"); if (av) av.textContent = initial;
+    const avLg = $("#profile-avatar-lg"); if (avLg) avLg.textContent = initial;
+    const nm = $("#profile-name"); if (nm) nm.textContent = `${user}@${host}`;
+    const sub = $("#profile-sub"); if (sub) sub.textContent = state.currentRole || "Administrator";
   }
   const role = state.currentRole || "Administrator";
   const canCreate = state.authed && role !== "PVEAuditor";
@@ -385,6 +390,7 @@ function renderAuth() {
   document.body.classList.toggle("role-pveadmin", state.authed && role === "PVEAdmin");
   document.body.classList.toggle("role-vmuser", state.authed && role === "PVEVMUser");
   document.body.classList.toggle("role-auditor", state.authed && !canCreate);
+  if (createWrap) createWrap.hidden = !canCreate || role === "PVEVMUser";
   if ($("#open-vm-modal-btn")) $("#open-vm-modal-btn").hidden = !canCreate || role === "PVEVMUser";
   if ($("#open-ct-modal-btn")) $("#open-ct-modal-btn").hidden = !canCreate || role === "PVEVMUser";
 }
@@ -524,7 +530,64 @@ async function openTaskViewer(taskId, taskNode = "") {
   await renderTaskBody();
 }
 
+
+function syncThemeToggle(theme) {
+  const dark = theme === "dark";
+  const btn = $("#toggle-theme-btn");
+  if (btn) btn.setAttribute("aria-checked", dark ? "true" : "false");
+  const lbl = $("#theme-toggle-label");
+  if (lbl) lbl.textContent = state.uiLang === "id" ? "Mode gelap" : "Dark mode";
+}
+
+function closeTopbarMenus(except) {
+  for (const [btnSel, menuSel] of [["#create-menu-btn", "#create-menu"], ["#profile-btn", "#profile-menu"]]) {
+    if (menuSel === except) continue;
+    const menu = $(menuSel); const btn = $(btnSel);
+    if (menu && !menu.hidden) { menu.hidden = true; btn?.setAttribute("aria-expanded", "false"); }
+  }
+}
+
+function bindTopbarMenus() {
+  for (const [btnSel, menuSel] of [["#create-menu-btn", "#create-menu"], ["#profile-btn", "#profile-menu"]]) {
+    const btn = $(btnSel); const menu = $(menuSel);
+    if (!btn || !menu) continue;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      closeTopbarMenus(menuSel);
+      menu.hidden = !willOpen;
+      btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen) menu.querySelector(".dropdown-item:not([hidden])")?.focus({ preventScroll: true });
+    });
+    menu.addEventListener("click", (e) => {
+      if (e.target.closest(".dropdown-item") && !e.target.closest("#toggle-theme-btn")) {
+        menu.hidden = true;
+        btn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".menu-wrap")) closeTopbarMenus();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const open = document.querySelector(".dropdown-menu:not([hidden])");
+    if (!open) return;
+    closeTopbarMenus();
+    const btn = open.id === "profile-menu" ? $("#profile-btn") : $("#create-menu-btn");
+    btn?.focus({ preventScroll: true });
+  });
+  const searchBtn = $("#search-toggle-btn");
+  searchBtn?.addEventListener("click", () => {
+    const bar = document.querySelector(".pve-topbar");
+    const open = bar?.classList.toggle("search-open");
+    searchBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) $("#tree-search")?.focus();
+  });
+}
+
 function bindEvents() {
+  bindTopbarMenus();
   $("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -590,6 +653,7 @@ function bindEvents() {
       const tag = e.target?.tagName || "";
       if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag) && !e.target?.closest?.("[contenteditable], .xterm") && !document.querySelector("dialog[open]")) {
         e.preventDefault();
+        document.querySelector(".pve-topbar")?.classList.add("search-open");
         $("#tree-search")?.focus();
         $("#tree-search")?.select();
         return;
@@ -954,7 +1018,7 @@ function bindEvents() {
       searchPop.hidden = true;
     }
 
-    if (e.target.id === "open-settings-btn") {
+    if (e.target.closest?.("#open-settings-btn")) {
       const modal = $("#user-settings-modal");
       if ($("#usm-theme")) $("#usm-theme").value = document.documentElement.getAttribute("data-theme") || "light";
       if ($("#usm-console")) $("#usm-console").value = state.prefConsole || "novnc";
@@ -969,7 +1033,7 @@ function bindEvents() {
       document.documentElement.setAttribute("data-theme", th);
       try { localStorage.setItem("cero-native-theme", th); localStorage.setItem("cero-pref-console", pcon); } catch {}
       state.prefConsole = pcon;
-      if ($("#toggle-theme-btn")) $("#toggle-theme-btn").textContent = th === "dark" ? "Light" : "Dark";
+      syncThemeToggle(th);
       applyUiLang(lang);
       $("#user-settings-modal")?.close();
       flash("Settings saved.");
@@ -1381,7 +1445,7 @@ function maybeEnterPopoutMode() {
 async function boot() {
   const saved = localStorage.getItem("cero-native-theme") || "light";
   document.documentElement.setAttribute("data-theme", saved);
-  $("#toggle-theme-btn").textContent = saved === "dark" ? "Light" : "Dark";
+  syncThemeToggle(saved);
   const savedUser = localStorage.getItem("cero-saved-user");
   if (savedUser && $("#login-user")) $("#login-user").value = savedUser;
   try {

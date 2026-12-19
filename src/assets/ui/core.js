@@ -206,8 +206,13 @@ export function applyUiLang(lang) {
     : { "open-vm-modal-btn": "Create VM", "open-ct-modal-btn": "Create CT", "open-settings-btn": "Settings", "logout-btn": "Logout" };
   for (const [id, txt] of Object.entries(map)) {
     const el = document.getElementById(id);
-    if (el) el.textContent = txt;
+    const lbl = el?.querySelector(".dropdown-label") || el;
+    if (lbl) lbl.textContent = txt;
   }
+  const createLbl = document.querySelector('[data-i18n="create"]');
+  if (createLbl) createLbl.textContent = state.uiLang === "id" ? "Buat" : "Create";
+  const themeLbl = document.getElementById("theme-toggle-label");
+  if (themeLbl) themeLbl.textContent = state.uiLang === "id" ? "Mode gelap" : "Dark mode";
 }
 
 export function renderTaskFilterBar() {
