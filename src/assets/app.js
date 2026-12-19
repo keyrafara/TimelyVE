@@ -1365,12 +1365,12 @@ function maybeEnterPopoutMode() {
   $("#split-dock")?.setAttribute("hidden", "");
   $("#main-toolbar")?.setAttribute("hidden", "");
   if (popVnc) {
-    document.title = `Cero VE noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
+    document.title = `Shaq Cloud noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
     $("#main-content").innerHTML = `<section class="panel" style="padding:10px 12px;"><div class="panel-head" style="margin-bottom:8px;"><h2>VM ${esc(popVnc)} noVNC Console${popNode ? ` (${esc(popNode)})` : ""}</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button></div></div><div id="inline-vnc-screen" class="vnc-screen" style="height:calc(100vh - 140px);"></div><p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">Connecting to noVNC...</p></section>`;
     connectInlineVnc(Number(popVnc), popNode);
     return true;
   }
-  document.title = `Cero VE Console (${popTarget})`;
+  document.title = `Shaq Cloud Console (${popTarget})`;
   $("#main-content").innerHTML = renderShellPane(popTarget);
   const box = $("#shell-output-box");
   if (box) box.style.height = "calc(100vh - 130px)";
