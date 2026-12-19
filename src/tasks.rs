@@ -73,7 +73,11 @@ impl TaskStore {
         let _ = fs::create_dir_all(TASKS_DIR);
         let vec: Vec<&TaskEntry> = guard.iter().collect();
         if let Ok(json) = serde_json::to_string(&vec) {
-            let _ = fs::write(TASKS_INDEX, json);
+            // Atomic replace: a crash mid-write must not corrupt the index.
+            let tmp = format!("{TASKS_INDEX}.tmp");
+            if fs::write(&tmp, json).is_ok() {
+                let _ = fs::rename(&tmp, TASKS_INDEX);
+            }
         }
     }
 
@@ -110,7 +114,13 @@ impl TaskStore {
             pid: None,
         };
         if guard.len() >= 200 {
-            guard.pop_back();
+            // Evict the oldest finished entry (and its log); never drop a
+            // task that is still running.
+            if let Some(pos) = guard.iter().rposition(|e| e.status != "running") {
+                if let Some(old) = guard.remove(pos) {
+                    let _ = fs::remove_file(Self::log_path(&old.id));
+                }
+            }
         }
         guard.push_front(entry);
         self.persist_snapshot(&guard);

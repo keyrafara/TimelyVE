@@ -1368,7 +1368,13 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = writeln!(stdin, "root:{pw}");
             }
-            let _ = child.wait();
+            match child.wait() {
+                Ok(st) if st.success() => {}
+                _ => {
+                    let _ = fs::remove_dir_all(&ct_dir);
+                    return Err("Failed to set root password in container (chpasswd)".into());
+                }
+            }
         }
     }
     if let Some(ssh_k) = req.ssh_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !k.contains('\n')) {
@@ -1540,9 +1546,17 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
             if let Some(gw6) = req.ipv6_gateway.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
                 cfg.push_str(&format!("lxc.net.0.ipv6.gateway = {gw6}\n"));
             }
-            if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| m.len() == 17 && m.chars().all(|c| c.is_ascii_hexdigit() || c == ':')) {
-                cfg.push_str(&format!("lxc.net.0.hwaddr = {mac}\n"));
-            }
+            // Always pin a MAC: without hwaddr LXC randomizes it on every
+            // start, so DHCP/SLAAC addresses rotate. Default is derived
+            // deterministically from the guest ID, same as VMs.
+            let mac = req
+                .mac_addr
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| crate::kvm::valid_mac(m))
+                .map(|m| m.to_uppercase())
+                .unwrap_or_else(|| crate::kvm::default_mac_for_id(assigned_id, 0));
+            cfg.push_str(&format!("lxc.net.0.hwaddr = {mac}\n"));
             if let Some(v) = req.vlan.filter(|v| (1..=4094).contains(v)) {
                 cfg.push_str(&format!("# cero-vlan: {v}\n"));
             }
@@ -1790,7 +1804,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
                 updates.push(("lxc.net.0.ipv6.gateway", validate_ip_addr(gw6, true)?));
             }
         }
-        if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| m.len() == 17 && m.chars().all(|c| c.is_ascii_hexdigit() || c == ':')) {
+        if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| crate::kvm::valid_mac(m)) {
             updates.push(("lxc.net.0.hwaddr", mac.to_string()));
         }
     }
@@ -1883,7 +1897,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         if let Some(gw6) = nic.ipv6_gateway.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             lines.push(format!("lxc.net.{idx}.ipv6.gateway = {gw6}"));
         }
-        if let Some(mac) = nic.mac_addr.as_deref().map(str::trim).filter(|m| m.len() == 17 && m.chars().all(|c| c.is_ascii_hexdigit() || c == ':')) {
+        if let Some(mac) = nic.mac_addr.as_deref().map(str::trim).filter(|m| crate::kvm::valid_mac(m)) {
             lines.push(format!("lxc.net.{idx}.hwaddr = {mac}"));
         }
         if let Some(v) = nic.vlan.filter(|v| (1..=4094).contains(v)) {
@@ -2462,9 +2476,9 @@ pub fn copy_rootfs_tree(src: &str, dst: &str) -> Result<(), String> {
         return Err("Invalid rootfs path".into());
     }
     let pipe = format!(
-        "tar --numeric-owner --xattrs -C '{src}' -cf - . | tar --numeric-owner --xattrs -C '{dst}' -xf -"
+        "set -o pipefail; tar --numeric-owner --xattrs -C '{src}' -cf - . | tar --numeric-owner --xattrs -C '{dst}' -xf -"
     );
-    let tar_out = Command::new("sh").args(["-c", &pipe]).output();
+    let tar_out = Command::new("bash").args(["-c", &pipe]).output();
     if let Ok(o) = tar_out {
         if o.status.success() {
             return Ok(());
@@ -2977,6 +2991,9 @@ pub fn clone_container_opts(
         lines.push(format!("lxc.rootfs.path = loop:{dst_raw_str}"));
         lines.push(format!("# cero-ctid: {new_id}"));
         lines.push(format!("lxc.net.0.veth.pair = veth{new_id}i0"));
+        if lines.iter().any(|l| l.trim().starts_with("lxc.net.0.type")) {
+            lines.push(format!("lxc.net.0.hwaddr = {}", crate::kvm::default_mac_for_id(new_id, 0)));
+        }
         fs::write(format!("{dst_dir}/config"), format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
         sync_ct_network_to_rootfs(&d);
         return Ok(format!("Cloned .raw CT '{s}' to '{d}' (ID {new_id})"));
@@ -3009,6 +3026,9 @@ pub fn clone_container_opts(
             .collect();
         cleaned.push(format!("# cero-ctid: {new_id}"));
         cleaned.push(format!("lxc.net.0.veth.pair = veth{new_id}i0"));
+        if cleaned.iter().any(|l| l.trim().starts_with("lxc.net.0.type")) {
+            cleaned.push(format!("lxc.net.0.hwaddr = {}", crate::kvm::default_mac_for_id(new_id, 0)));
+        }
         for idx in 1..=7usize {
             if cleaned.iter().any(|l| l.trim().starts_with(&format!("lxc.net.{idx}.type"))) {
                 cleaned.push(format!("lxc.net.{idx}.veth.pair = veth{new_id}i{idx}"));

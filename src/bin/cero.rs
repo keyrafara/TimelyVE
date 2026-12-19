@@ -10,8 +10,9 @@ use cero_core::kvm::{
     start_vm_with_incoming, stop_vm,
 };
 use cero_core::lxc::{
-    clone_container, container_action, create_ct_snapshot_named, delete_ct_snapshot,
-    list_containers, list_ct_snapshots, resize_ct_disk,
+    clone_container, container_action, create_container, create_ct_snapshot_named,
+    delete_ct_snapshot, list_containers, list_ct_snapshots, resize_ct_disk,
+    CreateContainerRequest,
 };
 use cero_core::raid::list_disks_detailed;
 use cero_core::storage_pools::{ensure_remote_pools_mounted, list_pools};
@@ -235,9 +236,113 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(act @ ("start" | "stop" | "reboot" | "kill" | "destroy" | "delete")) => {
+        Some("create") => ct_create(&args[1..]),
+        Some("info") => {
+            let name = args.get(1).ok_or("Usage: cero ct info <name>")?;
+            let c = list_containers()?
+                .into_iter()
+                .find(|c| &c.name == name)
+                .ok_or_else(|| format!("CT '{name}' not found"))?;
+            println!("name:      {}", c.name);
+            println!("ctid:      {}", c.ctid);
+            println!("state:     {}", c.state);
+            println!("hostname:  {}", c.hostname);
+            println!("ipv4:      {}", if c.ipv4.is_empty() { "-" } else { &c.ipv4 });
+            println!("ipv6:      {}", if c.ipv6.is_empty() { "-" } else { &c.ipv6 });
+            println!("mac:       {}", if c.mac_addr.is_empty() { "-" } else { &c.mac_addr });
+            println!("bridge:    {} ({})", c.bridge, c.net_mode);
+            println!("cores:     {}", c.cores);
+            println!("memory:    {} MiB max, {} MiB used", c.memory_max_mb, c.memory_used_bytes / 1_048_576);
+            println!("disk:      {} GiB ({} MiB used)", c.disk_gb, c.disk_used_bytes / 1_048_576);
+            println!("rootfs:    {}", c.rootfs_path);
+            println!("autostart: {}", c.autostart);
+            Ok(())
+        }
+        Some("ssh") => {
+            let name = args.get(1).ok_or("Usage: cero ct ssh <name> [user]")?;
+            let user = args.get(2).map(String::as_str).unwrap_or("root");
+            let c = list_containers()?
+                .into_iter()
+                .find(|c| &c.name == name)
+                .ok_or_else(|| format!("CT '{name}' not found"))?;
+            // Prefer the public IPv6; fall back to LAN IPv4.
+            let pick = |raw: &str| -> Option<String> {
+                raw.split(',')
+                    .map(|a| a.trim().split('/').next().unwrap_or("").trim())
+                    .find(|a| !a.is_empty() && *a != "-" && !a.starts_with("fe80:"))
+                    .map(String::from)
+            };
+            let addr = if let Some(a) = pick(&c.ipv6) {
+                a
+            } else if let Some(a) = pick(&c.ipv4) {
+                a
+            } else {
+                return Err(format!("CT '{name}' has no IP address yet (state: {})", c.state));
+            };
+            println!("ssh {user}@{addr}");
+            let st = Command::new("ssh")
+                .arg(format!("{user}@{addr}"))
+                .status()
+                .map_err(|e| format!("ssh failed: {e}"))?;
+            if st.success() { Ok(()) } else { Err("ssh exited with error".into()) }
+        }
+        Some("console") => {
+            let name = args.get(1).ok_or("Usage: cero ct console <name>")?;
+            let st = Command::new("lxc-console")
+                .args(["-n", name, "-t", "0"])
+                .status()
+                .map_err(|e| format!("lxc-console failed: {e}"))?;
+            if st.success() { Ok(()) } else { Err("lxc-console exited with error".into()) }
+        }
+        Some("reset-password") => {
+            let name = args.get(1).ok_or("Usage: cero ct reset-password <name>")?;
+            // Interactive passwd inside the CT; password never touches argv.
+            let st = Command::new("lxc-attach")
+                .args(["-n", name, "--", "passwd", "root"])
+                .status()
+                .map_err(|e| format!("lxc-attach failed: {e}"))?;
+            if st.success() {
+                println!("Root password updated on CT '{name}'");
+                Ok(())
+            } else {
+                Err("passwd failed (is the CT running?)".into())
+            }
+        }
+        Some("set-mac") => {
+            let name = args.get(1).ok_or("Usage: cero ct set-mac <name> [mac]")?;
+            let c = list_containers()?
+                .into_iter()
+                .find(|c| &c.name == name)
+                .ok_or_else(|| format!("CT '{name}' not found"))?;
+            let mac = match args.get(2) {
+                Some(m) => {
+                    let m = m.trim().to_uppercase();
+                    if !cero_core::kvm::valid_mac(&m) {
+                        return Err(format!("Invalid MAC address '{m}'"));
+                    }
+                    m
+                }
+                None => cero_core::kvm::default_mac_for_id(c.ctid, 0),
+            };
+            let cfg_path = format!("/var/lib/lxc/{name}/config");
+            let raw = std::fs::read_to_string(&cfg_path)
+                .map_err(|e| format!("read {cfg_path} failed: {e}"))?;
+            let mut lines: Vec<String> = raw
+                .lines()
+                .filter(|l| !l.trim().starts_with("lxc.net.0.hwaddr"))
+                .map(String::from)
+                .collect();
+            lines.push(format!("lxc.net.0.hwaddr = {mac}"));
+            let tmp_path = format!("{cfg_path}.tmp");
+            std::fs::write(&tmp_path, format!("{}\n", lines.join("\n")))
+                .and_then(|()| std::fs::rename(&tmp_path, &cfg_path))
+                .map_err(|e| format!("write {cfg_path} failed: {e}"))?;
+            println!("CT '{name}' MAC pinned to {mac} (applies on next start)");
+            Ok(())
+        }
+        Some(act @ ("start" | "stop" | "reboot" | "restart" | "kill" | "destroy" | "delete")) => {
             let name = args.get(1).ok_or("Missing container name")?;
-            let real_act = if act == "delete" { "destroy" } else { act };
+            let real_act = match act { "delete" => "destroy", "restart" => "reboot", a => a };
             container_action(name, real_act)?;
             println!("CT '{name}' {real_act} ok");
             Ok(())
@@ -308,8 +413,93 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
             println!("Created CT backup: {f}");
             Ok(())
         }
-        _ => Err("Usage: cero ct [list|start|stop|reboot|enter|resize|clone|backup|destroy]".into()),
+        _ => Err("Usage: cero ct [list|create|info|start|stop|reboot|restart|enter|console|ssh|reset-password|set-mac|resize|clone|snapshot|migrate|backup|delete]".into()),
     }
+}
+
+fn ct_create(args: &[String]) -> Result<(), String> {
+    // cero ct create <name> [--dist debian] [--release trixie] [--disk 8]
+    //   [--cores 1] [--mem 512] [--swap 512] [--bridge vmbr0] [--mac MAC]
+    //   [--ssh-key-file ~/.ssh/id_ed25519.pub] [--password PW] [--ctid N]
+    //   [--storage local] [--unprivileged] [--nesting] [--onboot] [--start]
+    let name = args.first().ok_or(
+        "Usage: cero ct create <name> [--dist debian] [--release trixie] [--disk GB] [--cores N] [--mem MiB] [--bridge vmbr0] [--mac MAC] [--ssh-key-file PATH] [--password PW] [--ctid N] [--storage POOL] [--unprivileged] [--nesting] [--onboot] [--start]",
+    )?;
+    let mut req = CreateContainerRequest {
+        ctid: None,
+        name: name.clone(),
+        dist: "debian".into(),
+        release: "trixie".into(),
+        arch: None,
+        storage: None,
+        local_template: None,
+        tpl_storage: None,
+        disk_gb: Some(8),
+        cores: Some(1),
+        memory_mb: Some(512),
+        swap_mb: Some(512),
+        bridge: Some("vmbr0".into()),
+        net_mode: None,
+        ip_cidr: None,
+        gateway: None,
+        ipv6_cidr: None,
+        ipv6_gateway: None,
+        vlan: None,
+        mac_addr: None,
+        rate_mbps: None,
+        dns: None,
+        password: None,
+        onboot: Some(false),
+        unprivileged: Some(false),
+        nesting: Some(false),
+        tags: None,
+        startup_order: None,
+        ssh_key: None,
+        searchdomain: None,
+        cpu_limit: None,
+        cpu_units: None,
+    };
+    let mut start_after = false;
+    let mut i = 1;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let mut val = || -> Result<String, String> {
+            i += 1;
+            args.get(i).cloned().ok_or_else(|| format!("Missing value for {flag}"))
+        };
+        match flag {
+            "--dist" => req.dist = val()?,
+            "--release" => req.release = val()?,
+            "--disk" => req.disk_gb = Some(val()?.parse().map_err(|_| "Invalid --disk")?),
+            "--cores" => req.cores = Some(val()?.parse().map_err(|_| "Invalid --cores")?),
+            "--mem" => req.memory_mb = Some(val()?.parse().map_err(|_| "Invalid --mem")?),
+            "--swap" => req.swap_mb = Some(val()?.parse().map_err(|_| "Invalid --swap")?),
+            "--bridge" => req.bridge = Some(val()?),
+            "--mac" => req.mac_addr = Some(val()?),
+            "--password" => req.password = Some(val()?),
+            "--ctid" => req.ctid = Some(val()?.parse().map_err(|_| "Invalid --ctid")?),
+            "--storage" => req.storage = Some(val()?),
+            "--ssh-key-file" => {
+                let path = val()?;
+                let key = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("read SSH key {path} failed: {e}"))?;
+                req.ssh_key = Some(key.trim().to_string());
+            }
+            "--unprivileged" => req.unprivileged = Some(true),
+            "--nesting" => req.nesting = Some(true),
+            "--onboot" => req.onboot = Some(true),
+            "--start" => start_after = true,
+            other => return Err(format!("Unknown flag '{other}'")),
+        }
+        i += 1;
+    }
+    create_container(req)?;
+    println!("Created CT '{name}' (MAC pinned from guest ID; see 'cero ct info {name}')");
+    if start_after {
+        container_action(name, "start")?;
+        println!("Started CT '{name}'");
+    }
+    Ok(())
 }
 
 fn handle_storage(args: &[String]) -> Result<(), String> {
@@ -370,7 +560,7 @@ fn print_help() {
          Commands:\n\
          \x20 cero status\n\
          \x20 cero vm [list|start|stop|shutdown|pause|resume|reset|hibernate|move-disk|delete|snapshot|clone|migrate|backup] ...\n\
-         \x20 cero ct [list|start|stop|reboot|enter|resize|clone|snapshot|migrate|backup|delete] ...\n\
+         \x20 cero ct [list|create|info|start|stop|reboot|restart|enter|console|ssh|reset-password|set-mac|resize|clone|snapshot|migrate|backup|delete] ...\n\
          \x20 cero storage [list|disks|sync-mounts]\n\
          \x20 cero backup [list|restore <archive>]\n\
          \x20 cero cluster [status|apply-synced]\n\

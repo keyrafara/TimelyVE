@@ -159,8 +159,8 @@ impl InstallerApp {
     }
 
     fn validate_config(&mut self) -> bool {
-        if self.password.len() < 5 {
-            self.validation_error = Some("Root password must be at least 5 characters.".into());
+        if self.password.len() < 8 || self.password.chars().any(|c| c.is_ascii_control()) {
+            self.validation_error = Some("Root password must be at least 8 characters.".into());
             return false;
         }
         if self.password != self.confirm_password {
@@ -518,10 +518,26 @@ async fn web_api_install(
     State(state): State<WebInstallerState>,
     Json(req): Json<WebInstallRequest>,
 ) -> impl IntoResponse {
-    if req.password.len() < 5 {
+    // Reject control characters everywhere: these values are written into
+    // /etc/network/interfaces, resolv.conf and chpasswd input, where a
+    // newline means root command execution / extra accounts.
+    let fields = [
+        req.password.as_str(),
+        req.static_ip.as_deref().unwrap_or(""),
+        req.gateway.as_deref().unwrap_or(""),
+        req.dns.as_deref().unwrap_or(""),
+        req.disk.as_str(),
+    ];
+    if fields.iter().any(|f| f.chars().any(|c| c.is_ascii_control())) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Root password must be at least 5 characters." })),
+            Json(json!({ "error": "Fields must not contain control characters." })),
+        );
+    }
+    if req.password.len() < 8 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Root password must be at least 8 characters." })),
         );
     }
     let static_mode = req.net_mode == "static";
@@ -546,6 +562,12 @@ async fn web_api_install(
 
     {
         let mut p = state.progress.lock().unwrap();
+        if p.status == "running" {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "An installation is already running." })),
+            );
+        }
         p.status = "running".into();
         p.pct = 2;
         p.msg = "Initializing installer...".into();

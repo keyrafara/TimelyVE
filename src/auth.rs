@@ -766,7 +766,20 @@ pub fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), St
     }
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("secret");
     let tmp = path.with_file_name(format!("{fname}.tmp.{}", random_hex(6)));
-    if let Err(e) = fs::write(&tmp, content) {
+    // Create the tmp file 0600 from the start; never world-readable, even briefly.
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(content.as_bytes())
+    })();
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
     }
@@ -1262,17 +1275,9 @@ pub fn verify_password(plain: &str, stored: &str) -> bool {
 
 fn random_bytes(len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
-    if let Ok(mut f) = File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = ((nanos >> ((i % 16) * 4)) & 0xff) as u8;
-        }
-    }
+    // Fail closed: predictable session/API tokens are worse than a crash.
+    let mut f = File::open("/dev/urandom").expect("/dev/urandom unavailable");
+    f.read_exact(&mut buf).expect("/dev/urandom read failed");
     buf
 }
 

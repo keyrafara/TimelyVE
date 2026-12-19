@@ -393,17 +393,19 @@ export function openCeroDialog({ title = "Confirm", message = "", mode = "confir
   });
 }
 
-export function uiAlert(message, title = "Notice") {
-  return openCeroDialog({ title, message: String(message ?? ""), mode: "alert" });
+// Call sites pass (title, message) — keep this order.
+export function uiAlert(title, message = "") {
+  return openCeroDialog({ title: String(title ?? "Notice"), message: String(message ?? ""), mode: "alert" });
 }
-export function uiConfirm(message, title = "Confirm Action") {
-  return openCeroDialog({ title, message: String(message ?? ""), mode: "confirm" });
+export function uiConfirm(title, message = "") {
+  return openCeroDialog({ title: String(title ?? "Confirm Action"), message: String(message ?? ""), mode: "confirm" });
 }
 export function uiConfirmId(message, expectedId, title = "Confirm Destruction", actionLabel = "Remove") {
   return openCeroDialog({ title, message: String(message ?? ""), mode: "confirm-id", expectedId: String(expectedId ?? ""), actionLabel });
 }
-export function uiPrompt(message, defaultValue = "", title = "Input Required") {
-  return openCeroDialog({ title, message: String(message ?? ""), mode: "prompt", defaultValue });
+// Call sites pass (title, message, defaultValue) — keep this order.
+export function uiPrompt(title, message = "", defaultValue = "") {
+  return openCeroDialog({ title: String(title ?? "Input Required"), message: String(message ?? ""), mode: "prompt", defaultValue });
 }
 
 export function flash(msg, isErr = false) {
@@ -437,8 +439,15 @@ export async function api(path, method = "GET", body = null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const longOp = /\/(backup|restore|clone|migrate|upgrade|install)/.test(path);
-  const timeoutMs = longOp ? 180000 : 30000;
+  // Classify by the real operation; peer calls hide it in the proxy body path.
+  const effectivePath = path === "/cluster/proxy" && body && typeof body.path === "string"
+    ? body.path.replace(/^\/api\/v1/, "")
+    : path;
+  const effectiveMethod = path === "/cluster/proxy" && body && typeof body.method === "string" ? body.method : method;
+  const cleanPath = effectivePath.split("?")[0];
+  const longOp = effectiveMethod !== "GET" && /(\/(backup|restore|clone|migrate|upgrade|install|download|resize|move-disk|move-volume|import-disk|snapshot|rollback|template)(\/|$)|acme\/renew|updates\/refresh|ceph\/bootstrap|raid\/create|disks\/(format|wipe|init-gpt)|cluster\/(bulk|join|create))/.test(cleanPath)
+    || (effectiveMethod === "POST" && /^\/(containers|vms)$/.test(cleanPath));
+  const timeoutMs = longOp ? 600000 : 30000;
   let ctrl = null;
   let timer = null;
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {

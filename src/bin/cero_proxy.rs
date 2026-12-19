@@ -16,8 +16,12 @@ const DEFAULT_KEY: &str = "/etc/cero-ve/tls/key.pem";
 
 #[tokio::main]
 async fn main() {
-    let bind_addr: SocketAddr = env::var("CERO_PROXY_BIND")
-        .unwrap_or_else(|_| "0.0.0.0:8006".into())
+    // Default dual-stack so the panel answers on IPv6 too (IPv4-mapped
+    // clients still work); fall back to IPv4-only if the host has no IPv6.
+    let bind_env = env::var("CERO_PROXY_BIND").ok();
+    let bind_addr: SocketAddr = bind_env
+        .as_deref()
+        .unwrap_or("[::]:8006")
         .parse()
         .expect("CERO_PROXY_BIND must be host:port");
 
@@ -27,15 +31,30 @@ async fn main() {
     let cert_path = env::var("CERO_TLS_CERT").unwrap_or_else(|_| DEFAULT_CERT.into());
     let key_path = env::var("CERO_TLS_KEY").unwrap_or_else(|_| DEFAULT_KEY.into());
 
-    let tls_acceptor = if tls_enabled && Path::new(&cert_path).exists() && Path::new(&key_path).exists() {
-        load_tls_acceptor(&cert_path, &key_path).ok()
+    let tls_acceptor = if tls_enabled {
+        match load_tls_acceptor(&cert_path, &key_path) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                // Fail closed: never silently serve the panel over plain
+                // HTTP on the LAN because the cert is missing/broken.
+                eprintln!("cero-proxy: TLS enabled but cert/key unusable ({e}); plain HTTP limited to loopback");
+                None
+            }
+        }
     } else {
         None
     };
 
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .expect("cero-proxy failed to bind");
+    let listener = match TcpListener::bind(bind_addr).await {
+        Ok(l) => l,
+        Err(e) if bind_addr.is_ipv6() && bind_addr.ip().is_unspecified() => {
+            eprintln!("cero-proxy: dual-stack bind failed ({e}), falling back to 0.0.0.0:8006");
+            TcpListener::bind("0.0.0.0:8006")
+                .await
+                .expect("cero-proxy failed to bind")
+        }
+        Err(e) => panic!("cero-proxy failed to bind {bind_addr}: {e}"),
+    };
 
     let scheme = if tls_acceptor.is_some() { "https" } else { "http" };
     println!(
@@ -49,6 +68,15 @@ async fn main() {
         };
         let target = daemon_addr.clone();
         let acceptor = tls_acceptor.clone();
+        // Normalize IPv4-mapped clients (::ffff:127.0.0.1) so loopback
+        // checks and X-Forwarded-For see the real IPv4 address.
+        let peer_addr = match peer_addr.ip() {
+            std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => SocketAddr::new(std::net::IpAddr::V4(v4), peer_addr.port()),
+                None => peer_addr,
+            },
+            _ => peer_addr,
+        };
         tokio::spawn(async move {
             if let Some(acc) = acceptor {
                 // Auto-detect TLS ClientHello (0x16) vs plain HTTP on same port 8006
@@ -69,7 +97,7 @@ async fn main() {
                 handle_stream(stream, &target, peer_addr, false, !allow_http && !peer_addr.ip().is_loopback()).await;
                 return;
             }
-            handle_stream(stream, &target, peer_addr, false, false).await;
+            handle_stream(stream, &target, peer_addr, false, tls_enabled && !allow_http && !peer_addr.ip().is_loopback()).await;
         });
     }
 }
@@ -128,6 +156,11 @@ where
             let _ = client.shutdown().await;
             return;
         }
+        // No usable Host header: refuse rather than forward plain HTTP.
+        let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = client.write_all(resp.as_bytes()).await;
+        let _ = client.shutdown().await;
+        return;
     }
 
     // Serve embedded static UI directly from non-root cero-proxy (no-cache for HTML/CSS/JS; cache immutable media/fonts)
@@ -171,15 +204,40 @@ where
 }
 
 fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
-    if let Some(pos) = raw.windows(2).position(|w| w == b"\r\n") {
-        let mut out = Vec::with_capacity(raw.len() + 64);
-        out.extend_from_slice(&raw[..pos]);
-        out.extend_from_slice(format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}").as_bytes());
-        out.extend_from_slice(&raw[pos..]);
-        out
-    } else {
-        raw.to_vec()
+    // Strip any client-supplied X-Forwarded-* so rate limiting / auth
+    // decisions downstream cannot be spoofed from the LAN. Operate on raw
+    // bytes and only within the header block so binary bodies (uploads)
+    // in the same read are never corrupted.
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .unwrap_or(raw.len());
+    let (head, body) = raw.split_at(header_end);
+    let mut out = Vec::with_capacity(raw.len() + 64);
+    let mut first = true;
+    for line in head.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if first {
+            out.extend_from_slice(line);
+            out.extend_from_slice(
+                format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}").as_bytes(),
+            );
+            first = false;
+            continue;
+        }
+        let lower: Vec<u8> = line.iter().map(|b| b.to_ascii_lowercase()).collect();
+        if lower.starts_with(b"x-forwarded-for:")
+            || lower.starts_with(b"x-forwarded-proto:")
+            || lower.starts_with(b"x-real-ip:")
+        {
+            continue;
+        }
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(line);
     }
+    out.extend_from_slice(body);
+    out
 }
 
 fn match_static_asset(first_line: &str) -> Option<(&'static str, &'static [u8])> {
@@ -191,4 +249,20 @@ fn match_static_asset(first_line: &str) -> Option<(&'static str, &'static [u8])>
     }
     let path = uri.split('?').next().unwrap_or(uri);
     cero_core::web_assets::lookup(path).map(|(ct, body, _)| (ct, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inject_forwarded_headers;
+
+    #[test]
+    fn strips_spoofed_forwarded_headers_and_keeps_body() {
+        let raw = b"POST /api/v1/auth/login HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: 4\r\n\r\n\x00\xff\xfe\x01";
+        let out = inject_forwarded_headers(raw, "192.168.18.9", "https");
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("X-Forwarded-For: 192.168.18.9"));
+        assert!(!text.contains("1.2.3.4"));
+        assert!(out.ends_with(&[0x00, 0xff, 0xfe, 0x01]));
+        assert!(text.contains("Host: x\r\n"));
+    }
 }

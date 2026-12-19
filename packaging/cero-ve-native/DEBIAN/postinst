@@ -35,13 +35,48 @@ chmod 0644 /etc/qemu/bridge.conf
 if [ -d /etc/apt/sources.list.d ]; then
   echo "deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./" > /etc/apt/sources.list.d/cero-ve.list
 fi
-if [ -f /etc/apt/sources.list ] && ! grep -q 'trixie-security' /etc/apt/sources.list 2>/dev/null; then
+# Never overwrite an existing sources.list on a running system; only seed
+# Debian defaults when the file is missing or empty (fresh ISO installs).
+if [ ! -s /etc/apt/sources.list ] && [ ! -e /etc/apt/sources.list.d/debian.sources ]; then
   cat <<'APT_EOF' > /etc/apt/sources.list
 deb https://deb.debian.org/debian trixie main contrib non-free-firmware
 deb https://deb.debian.org/debian trixie-updates main contrib non-free-firmware
 deb https://security.debian.org/debian-security trixie-security main contrib non-free-firmware
 APT_EOF
 fi
+
+# Panel login: without admin.conf nobody can log in after a .deb install on
+# an existing Debian system. Generate a one-time root password, store it
+# mode 0600, and print it once so the admin can change it after first login.
+if [ ! -f /etc/cero-ve/admin.conf ]; then
+  ADMIN_PW=$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+  ( umask 077; printf 'user=root\npass=%s\n' "$ADMIN_PW" > /etc/cero-ve/admin.conf )
+  chmod 0600 /etc/cero-ve/admin.conf
+  echo "============================================================"
+  echo "Cero VE panel login created: user 'root', password: $ADMIN_PW"
+  echo "Change it after first login (Datacenter > Permissions > Users)."
+  echo "============================================================"
+fi
+
+# Guest networking on a host bridge: bridged frames must not be pushed
+# through iptables FORWARD DROP, and multicast snooping must not eat
+# DHCP/Router Advertisements destined for guests.
+mkdir -p /etc/sysctl.d 2>/dev/null || true
+cat > /etc/sysctl.d/99-cero-bridge.conf <<'SYSCTL_EOF' || true
+net.bridge.bridge-nf-call-iptables=0
+net.bridge.bridge-nf-call-ip6tables=0
+SYSCTL_EOF
+sysctl -p /etc/sysctl.d/99-cero-bridge.conf >/dev/null 2>&1 || true
+if [ -d /etc/NetworkManager/dispatcher.d ]; then
+  cat > /etc/NetworkManager/dispatcher.d/99-cero-bridge <<'DISP_EOF' || true
+#!/bin/sh
+if [ "$1" = "vmbr0" ]; then
+  echo 0 > /sys/class/net/vmbr0/bridge/multicast_snooping 2>/dev/null
+fi
+DISP_EOF
+  chmod 0755 /etc/NetworkManager/dispatcher.d/99-cero-bridge
+fi
+[ -e /sys/class/net/vmbr0/bridge/multicast_snooping ] && echo 0 > /sys/class/net/vmbr0/bridge/multicast_snooping 2>/dev/null || true
 
 chmod 0755 /usr/sbin/cero-banner /etc/network/if-up.d/cero-banner 2>/dev/null || true
 sysctl -p /etc/sysctl.d/99-cero-console.conf >/dev/null 2>&1 || true

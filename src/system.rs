@@ -215,7 +215,7 @@ pub async fn upgrade_apt_packages() -> Result<String, String> {
     let unit = format!("cero-apt-upgrade-{ts}");
     // Run inside an independent transient systemd unit so restarting cero-daemon during
     // self-upgrade does not kill apt-get/dpkg inside cero-daemon.service's cgroup.
-    let cmd = "dpkg --configure -a; DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade --with-new-pkgs -y";
+    let cmd = "DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a; DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold upgrade --with-new-pkgs -y";
     let out = tokio::process::Command::new("systemd-run")
         .args(["--quiet", "--no-block", "--unit", &unit, "/bin/sh", "-c", cmd])
         .output()

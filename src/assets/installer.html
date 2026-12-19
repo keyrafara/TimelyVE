@@ -367,7 +367,7 @@
           const p2 = $("#root-pass2").value;
           const err = $("#cfg-err");
           err.hidden = true;
-          if (p1.length < 5) { err.textContent = "Root password must be at least 5 characters."; err.hidden = false; return; }
+          if (p1.length < 8) { err.textContent = "Root password must be at least 8 characters."; err.hidden = false; return; }
           if (p1 !== p2) { err.textContent = "Password confirmation does not match."; err.hidden = false; return; }
           if (state.netMode === "static" && !$("#static-ip").value.includes("/")) {
             err.textContent = "Static IP must include CIDR prefix (e.g. 192.168.1.50/24).";

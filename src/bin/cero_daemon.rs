@@ -1274,9 +1274,11 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 "stty cols {cols} rows {rows} 2>/dev/null; exec lxc-attach -n {clean} -- /bin/sh -c 'export TERM=xterm-256color; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'"
             )
         } else {
-            // Allocate an in-container PTY via script so /bin/login displays the TTY login prompt immediately
+            // Use the container's real console TTY. Nesting script(1) inside
+            // lxc-attach under the outer script(1) double-echoes and mangles
+            // keystrokes at the login prompt ("rLogin", failed logins).
             format!(
-                "stty cols {cols} rows {rows} 2>/dev/null; exec lxc-attach -n {clean} -- /bin/sh -c 'export TERM=xterm-256color; if [ -x /usr/bin/script ] && [ -x /bin/login ]; then exec /usr/bin/script -qfc /bin/login /dev/null; elif [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'"
+                "stty cols {cols} rows {rows} 2>/dev/null; if command -v lxc-console >/dev/null 2>&1; then exec lxc-console -n {clean} -t 0; else exec lxc-attach -n {clean} -- /bin/sh -c 'export TERM=xterm-256color; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'; fi"
             )
         }
     } else {

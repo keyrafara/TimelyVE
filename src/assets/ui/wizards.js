@@ -403,7 +403,11 @@ export function bindWizards(ctx) {
 
   $("#create-vm-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const finishBtn = $("#wiz-finish-btn");
+    if (finishBtn?.disabled) return;
     const fd = new FormData(e.target);
+    $("#vm-error").hidden = true;
+    if (finishBtn) { finishBtn.disabled = true; finishBtn.textContent = "Creating..."; }
     try {
       const localHost = state.telemetry?.hostname || "cerove";
       const targetNode = String(fd.get("node") || localHost).trim();
@@ -414,7 +418,7 @@ export function bindWizards(ctx) {
       const rpoolId = String(fd.get("resource_pool") || "").trim();
       const payload = {
         id: idRaw ? Number(idRaw) : null,
-        name: String(fd.get("name")), sockets: Number(fd.get("sockets")), cores: Number(fd.get("cores")),
+        name: String(fd.get("name") || "").trim(), sockets: Number(fd.get("sockets")), cores: Number(fd.get("cores")),
         cpu_type: String(fd.get("cpu_type")),
         cpu_limit: Number(fd.get("cpu_limit") || 0),
         cpu_units: Number(fd.get("cpu_units") || 1024),
@@ -463,6 +467,9 @@ export function bindWizards(ctx) {
       flash(`Created VM ${newId}${isPeer ? ` on ${targetNode}` : ""}`);
       await refreshAll();
     } catch (err) { $("#vm-error").textContent = err.message; $("#vm-error").hidden = false; }
+    finally {
+      if (finishBtn) { finishBtn.disabled = false; finishBtn.textContent = "Finish"; }
+    }
   });
 
   $("#create-ct-form").addEventListener("submit", async (e) => {
@@ -476,7 +483,7 @@ export function bindWizards(ctx) {
       const localHost = state.telemetry?.hostname || "cerove";
       const targetNode = String(fd.get("node") || localHost).trim();
       const isPeer = targetNode && targetNode !== localHost;
-      const name = String(fd.get("name"));
+      const name = String(fd.get("name") || "").trim();
       const ctidRaw = String(fd.get("ctid") || "").trim();
       const tags = String(fd.get("tags") || "").split(",").map((s) => s.trim()).filter(Boolean);
       const rpoolId = String(fd.get("resource_pool") || "").trim();
