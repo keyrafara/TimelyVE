@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220h";
-import { renderSvgChart } from "./charts.js?v=20261220h";
-import { renderShellPane } from "./console.js?v=20261220h";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
+import { renderSvgChart } from "./charts.js?v=20261220i";
+import { renderShellPane } from "./console.js?v=20261220i";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -13,8 +13,7 @@ export function renderCtView(t, host, toolbar) {
            <div class="btn-menu-pop action-menu-pop">${items}</div>
          </details>`;
       toolbar.innerHTML = ct.state === "running"
-        ? `<button type="button" class="btn-secondary btn-sm" id="open-ct-console-btn">Console</button>
-           <button type="button" class="btn-secondary btn-sm" data-ct-act="reboot" data-ct-name="${esc(ct.name)}">Reboot</button>
+        ? `<button type="button" class="btn-secondary btn-sm" data-ct-act="reboot" data-ct-name="${esc(ct.name)}">Reboot</button>
            <button type="button" class="btn-danger btn-sm" data-ct-act="stop" data-ct-name="${esc(ct.name)}">Shutdown</button>
            ${moreMenu(`
              <button type="button" class="ctx-menu-item" data-popout-shell="lxc:${esc(ct.name)}">Pop-out Console</button>
@@ -23,7 +22,6 @@ export function renderCtView(t, host, toolbar) {
              <div class="ctx-menu-sep"></div>
              <button type="button" class="ctx-menu-item danger" data-ct-act="kill" data-ct-name="${esc(ct.name)}">Stop (force)</button>`)}`
         : `${ct.is_template ? `<span class="status-tag status-running">Template</span>` : `<button type="button" class="btn-primary btn-sm" data-ct-act="start" data-ct-name="${esc(ct.name)}">Start</button>`}
-           <button type="button" class="btn-secondary btn-sm" id="open-ct-console-btn">Console</button>
            ${moreMenu(`
              <button type="button" class="ctx-menu-item" data-popout-shell="lxc:${esc(ct.name)}">Pop-out Console</button>
              <button type="button" class="ctx-menu-item" data-edit-tags="ct|${esc(ct.name)}">Tags</button>
@@ -261,7 +259,6 @@ export function renderCtView(t, host, toolbar) {
       html = `<div class="spec-grid" style="margin-bottom:12px;">
         <section class="panel"><div class="panel-head"><h2>Status</h2><span class="status-tag status-${running ? "running" : "stopped"}">${esc(ct?.state || "stopped")}</span></div>
           <table class="kv-table"><tbody>
-            <tr><td>Status</td><td><strong>${esc(ct?.state || "stopped")}</strong></td></tr>
             <tr><td>HA State</td><td>${esc(ctHaLabel)}</td></tr>
             <tr><td>Node</td><td><code>${esc(t?.hostname || "cerove")}</code></td></tr>
             <tr><td>Uptime</td><td>${running ? formatUptime(ct?.uptime_secs || 0) : "-"}</td></tr>

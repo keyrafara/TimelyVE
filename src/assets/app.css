@@ -1588,3 +1588,117 @@ body.auth-locked .pve-shell { filter: none; }
   .create-btn, .profile-btn { height: 44px; min-height: 44px; }
   .pve-topbar { height: 60px; min-height: 60px; }
 }
+
+/* ============================================================
+   Shaq Cloud v8 — responsive repair + breathing room.
+   Audit 2026-12-20 (rendered 360/390/430/768/1280): drawer
+   header hidden under topbar and drawer never looked closed,
+   status tag stretched full-width, More summary shorter than
+   sibling buttons, panel heads stacking everything, cramped
+   rhythm. Direction stays DESIGN.md graphite/amber; this layer
+   only fixes layout, sizing parity, spacing and state life.
+   ============================================================ */
+
+/* Rhythm: panels breathe, headings have hierarchy */
+.main-scroll { gap: 14px; }
+.panel { padding: 16px 18px; }
+.panel-head { margin-bottom: 12px; }
+.panel-head h2 { font-size: 0.98rem; font-weight: 650; }
+.main-heading { font-size: 1.06rem; font-weight: 650; }
+.ctx-item, .tree-row, .tree-item { transition: background 0.12s ease, color 0.12s ease; }
+.btn-primary, .btn-secondary, .btn-danger, .icon-btn, .profile-btn, .create-btn,
+.action-menu > summary, .dropdown-item, .ctx-menu-item, .wiz-tab, .sub-tab, .dock-tab {
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.kv-table td { padding: 7px 10px 7px 0; vertical-align: top; }
+.kv-table td:first-child { color: var(--text-muted); width: 38%; }
+.kv-table code { overflow-wrap: anywhere; }
+.status-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; font-weight: 600; white-space: nowrap; }
+.status-tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+.gauge-card, .metric-block { padding: 14px 16px; }
+.dropdown-menu { min-width: 240px; max-width: calc(100vw - 16px); }
+.profile-menu { width: min(300px, calc(100vw - 16px)); }
+
+/* Button parity everywhere: summary counts as a button */
+.action-menu > summary.btn-sm, .btn-menu > summary.btn-sm {
+  min-height: 36px; padding: 0 12px; align-items: center; justify-content: center;
+}
+#main-toolbar-actions > details { display: inline-flex; }
+#main-toolbar-actions .action-menu > summary { height: 100%; }
+.btn-xs { min-height: 30px; padding: 0 10px; }
+.modal-footer { gap: 10px; }
+.modal-footer > button { min-height: 40px; }
+
+/* Drawer/sidebar: header visible, below the top bar on mobile */
+@media (max-width: 900px) {
+  .pve-tree-pane {
+    top: 60px; bottom: 0; height: auto;
+    width: min(320px, 88vw);
+    display: flex; flex-direction: column;
+  }
+  .pve-tree-pane .pane-header {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    height: 52px; padding: 0 10px;
+  }
+  .pve-tree-pane .tree-view-select { flex: 1 1 auto; min-width: 0; height: 40px; font-size: 0.92rem; }
+  .pve-tree-pane #close-tree-btn { flex: 0 0 40px; width: 40px; height: 40px; min-height: 40px; display: inline-flex; }
+  .pve-tree-pane .tree-scroll { flex: 1 1 auto; overflow-y: auto; padding: 8px; }
+  .tree-backdrop { top: 60px; }
+  .tree-row, .tree-item, .tree-item-btn { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
+  .tree-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Panel head: title + status tag on one row, actions below */
+  .panel-head { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .panel-head h2 { flex: 1 1 auto; }
+  .panel-head .status-tag { flex: 0 0 auto; margin-left: auto; }
+  .panel-head .action-row { flex: 0 1 auto; margin-left: auto; max-width: 100%; }
+  .panel-head .action-row:has(> :nth-child(3)) { flex: 1 1 100%; margin-left: 0; }
+  .panel-head .helper-text { flex: 1 1 100%; }
+  .console-head { flex-wrap: nowrap; }
+  .console-head .action-row { flex: 0 0 auto; }
+
+  /* Header actions: equal height, More shares width like siblings */
+  #main-toolbar-actions { gap: 8px; }
+  #main-toolbar-actions > button,
+  #main-toolbar-actions > details,
+  #main-toolbar-actions > .btn-split { flex: 1 1 0; min-width: 0; }
+  #main-toolbar-actions > details > summary {
+    width: 100%; min-height: 44px; height: 44px; padding: 0 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  #main-toolbar-actions > button { min-height: 44px; height: 44px; white-space: nowrap; }
+  .action-menu-pop { right: 0; left: auto; }
+
+  /* Context chips: comfortable, clear active state */
+  .context-nav { padding: 8px; gap: 6px; }
+  .ctx-row .ctx-item, .ctx-item { min-height: 40px; padding: 8px 14px; font-size: 0.9rem; }
+
+  /* Content rhythm on phones */
+  .main-scroll { padding: 12px; gap: 12px; }
+  .panel { padding: 14px; }
+  .spec-grid { grid-template-columns: 1fr; gap: 12px; }
+  .metric-grid, .gauge-grid { grid-template-columns: 1fr; }
+  .gauge-card, .metric-block { padding: 12px 14px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .table-wrap table { min-width: 520px; }
+  .kv-table { min-width: 0; width: 100%; }
+  .dock-body { overflow-x: auto; }
+  .dock-body table { min-width: 640px; }
+  .modal { width: calc(100vw - 16px); max-width: calc(100vw - 16px); }
+  .modal-card { max-height: 92dvh; }
+  .modal-footer > button { flex: 1 1 0; min-height: 44px; }
+  .wizard-tabs { overflow-x: auto; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+  .wiz-tab { min-height: 42px; padding: 8px 14px; }
+  .xterm-host, .shell-box { height: min(520px, 64dvh); min-height: 280px; }
+  .login-card { width: min(420px, calc(100vw - 24px)); }
+  .dropdown-item, .ctx-menu-item { min-height: 44px; }
+  .btn-xs { min-height: 36px; }
+}
+@media (min-width: 901px) {
+  .pve-tree-pane .pane-header { display: flex; align-items: center; gap: 8px; }
+  .pve-tree-pane .tree-view-select { flex: 1 1 auto; min-width: 0; height: 36px; }
+  .tree-row, .tree-item { min-height: 34px; }
+  #main-toolbar-actions > button, #main-toolbar-actions .action-menu > summary { min-height: 36px; }
+}

@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220h";
-import { renderSvgChart } from "./charts.js?v=20261220h";
-import { renderShellPane } from "./console.js?v=20261220h";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
+import { renderSvgChart } from "./charts.js?v=20261220i";
+import { renderShellPane } from "./console.js?v=20261220i";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -24,20 +24,11 @@ export function renderVmView(t, host, toolbar) {
            <div class="btn-menu-pop action-menu-pop">${items}</div>
          </details>`;
       toolbar.innerHTML = (isRunning || isPaused)
-        ? `<span class="btn-split">
-             <button type="button" class="btn-primary btn-sm" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">Console</button>
-             <details class="btn-menu">
-               <summary class="btn-primary btn-sm btn-menu-caret" aria-label="Console options">\u25be</summary>
-               <div class="btn-menu-pop">
-                 <button type="button" class="ctx-menu-item" data-vm-vnc="${vm.id}" data-vm-name="${esc(vm.name)}">noVNC</button>
-                 <button type="button" class="ctx-menu-item" data-vm-serial="${vm.id}">xterm.js (Serial0)</button>
-                 <button type="button" class="ctx-menu-item" data-popout-vnc="${vm.id}">Pop-out noVNC</button>
-               </div>
-             </details>
-           </span>
-           ${isPaused ? `<button type="button" class="btn-primary btn-sm" data-vm-act="resume" data-vm-id="${vm.id}">Resume</button>` : `<button type="button" class="btn-secondary btn-sm" data-vm-act="pause" data-vm-id="${vm.id}">Pause</button>`}
+        ? `${isPaused ? `<button type="button" class="btn-primary btn-sm" data-vm-act="resume" data-vm-id="${vm.id}">Resume</button>` : `<button type="button" class="btn-secondary btn-sm" data-vm-act="pause" data-vm-id="${vm.id}">Pause</button>`}
            <button type="button" class="btn-danger btn-sm" data-vm-act="shutdown" data-vm-id="${vm.id}">Shutdown</button>
            ${moreMenu(`
+             <button type="button" class="ctx-menu-item" data-popout-vnc="${vm.id}">Pop-out Console</button>
+             <button type="button" class="ctx-menu-item" data-vm-serial="${vm.id}">Serial0 Console</button>
              <button type="button" class="ctx-menu-item" data-edit-tags="vm|${vm.id}">Tags</button>
              <button type="button" class="ctx-menu-item" data-vm-act="reset" data-vm-id="${vm.id}">Reset</button>
              <button type="button" class="ctx-menu-item" data-vm-act="hibernate" data-vm-id="${vm.id}">Hibernate</button>
@@ -69,7 +60,6 @@ export function renderVmView(t, host, toolbar) {
         html = `<div class="spec-grid" style="margin-bottom:12px;">
           <section class="panel"><div class="panel-head"><h2>Status</h2><span class="status-tag status-${esc(vm.status)}">${esc(vm.status[0].toUpperCase() + vm.status.slice(1))}</span></div>
             <table class="kv-table"><tbody>
-              <tr><td>Status</td><td><strong>${esc(vm.status)}</strong></td></tr>
               <tr><td>HA State</td><td>${esc(haLabel)}</td></tr>
               <tr><td>Node</td><td><code>${esc(t?.hostname || "cerove")}</code></td></tr>
               <tr><td>Uptime</td><td>${running ? formatUptime(vm.uptime_secs || 0) : "-"}</td></tr>

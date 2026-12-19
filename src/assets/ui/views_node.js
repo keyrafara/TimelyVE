@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220h";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220h";
-import { renderShellPane } from "./console.js?v=20261220h";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220i";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220i";
+import { renderShellPane } from "./console.js?v=20261220i";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -22,7 +22,6 @@ export function renderNodeView(t, host, toolbar) {
   }
     heading = `Node '${host}' - ${formatTabTitle(state.tab)}`;
     toolbar.innerHTML = `<button type="button" class="btn-secondary btn-sm" data-open-bulk="1">Bulk Actions</button>
-      <button type="button" class="btn-secondary btn-sm" data-node-shell="1">Shell</button>
       <button type="button" class="btn-secondary btn-sm" data-node-power="reboot">Reboot</button>
       <button type="button" class="btn-danger btn-sm" data-node-power="shutdown">Shutdown</button>`;
     if (state.tab === "summary") {
@@ -351,7 +350,7 @@ export function renderPeerView(t, host, toolbar) {
       const peer = (state.clusterPeers || []).find((p) => p.name === state.scopeId) || { name: state.scopeId, online: false, vms: [], containers: [] };
       const pt = peer.telemetry || {};
       const pd = state.peerDetail;
-      toolbar.innerHTML = `<button type="button" class="btn-secondary btn-sm" data-peer-shell="${esc(peer.name)}:host">Shell</button>`;
+      toolbar.innerHTML = "";
       heading = `Peer Node '${peer.name}' - ${formatTabTitle(state.tab)}`;
       if (state.tab === "shell") {
         html = renderShellPane(`peer:${peer.name}:host`);
