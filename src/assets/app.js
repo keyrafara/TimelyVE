@@ -512,8 +512,13 @@ async function openTaskViewer(taskId, taskNode = "") {
         state.taskPollTimer = null;
       }
     } catch (err) {
-      body.innerHTML = `<div class="error-inline">${esc(err.message)}</div>`;
-      state.taskPollTimer = null;
+      // Transient fetch failure: keep the log, retry with backoff.
+      if (modal.open && state.activeTaskId === taskId) {
+        state.taskPollTimer = setTimeout(renderTaskBody, 3000);
+      } else {
+        body.innerHTML = `<div class="error-inline">${esc(err.message)}</div>`;
+        state.taskPollTimer = null;
+      }
     }
   };
   await renderTaskBody();

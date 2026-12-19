@@ -36,7 +36,7 @@ export function renderNodeView(t, host, toolbar) {
           <div class="gauge-grid" style="margin-bottom:12px;">
             ${renderRingGauge("CPU Usage", t?.cpu_usage_pct || 0, `${t?.cpu_cores || 0} Cores · IOwait ${(t?.cpu_iowait_pct || 0).toFixed(1)}%`, "var(--accent)")}
             ${renderRingGauge("RAM Usage", memPct, `${formatBytes(t?.mem_used_bytes)} / ${formatBytes(t?.mem_total_bytes)}`, "var(--indigo)")}
-            ${renderRingGauge("HD Space", diskPct, `${formatBytes(t?.disk_used_bytes)} / ${formatBytes(t?.disk_total_bytes)}`, "var(--accent)")}
+            ${renderRingGauge("HD Space (root)", diskPct, `${formatBytes(t?.disk_used_bytes)} / ${formatBytes(t?.disk_total_bytes)}`, "var(--accent)")}
             ${renderPowerCard(t, host)}
           </div>
           <div class="spec-grid">

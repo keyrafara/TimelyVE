@@ -2117,7 +2117,7 @@ pub fn create_vm(req: CreateVmRequest) -> Result<VmView, String> {
         .mac_addr
         .as_deref()
         .map(str::trim)
-        .filter(|m| m.len() == 17 && m.chars().all(|c| c.is_ascii_hexdigit() || c == ':'))
+        .filter(|m| valid_mac(m))
         .map(|m| m.to_uppercase())
         .unwrap_or_else(|| default_mac_for_id(id, 0));
     let cfg = VmConfig {
@@ -3353,10 +3353,33 @@ pub fn delete_snapshot(id: u32, name: &str) -> Result<(), String> {
 
 pub fn sanitize_tag(raw: &str) -> Result<String, String> {
     let s = raw.trim();
-    if s.is_empty() || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err("Name must only contain letters, digits, '-' or '_'".into());
+    if s.is_empty()
+        || s.len() > 63
+        || !s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Name must be 1-63 chars, start with a letter/digit, and contain only letters, digits, '-' or '_'".into());
     }
     Ok(s.to_string())
+}
+
+/// Strict MAC validation: six hex octets, unicast, not broadcast.
+pub fn valid_mac(m: &str) -> bool {
+    let parts: Vec<&str> = m.split(':').collect();
+    if parts.len() != 6 {
+        return false;
+    }
+    let mut octets = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        if part.len() != 2 {
+            return false;
+        }
+        match u8::from_str_radix(part, 16) {
+            Ok(v) => octets[i] = v,
+            Err(_) => return false,
+        }
+    }
+    octets[0] & 1 == 0 && octets != [0xff; 6] && octets != [0; 6]
 }
 
 /// Validates a Cloud-Init `cicustom` snippet filename so only single-component filenames under `snippets_dir` are permitted.
@@ -4293,5 +4316,31 @@ mod tests {
             comment: "".into(),
         });
         assert!(err.is_err());
+    }
+    #[test]
+    fn valid_mac_rejects_multicast_broadcast_and_garbage() {
+        assert!(valid_mac("52:54:00:00:00:64"));
+        assert!(valid_mac("02:59:53:43:00:64"));
+        assert!(!valid_mac("ff:ff:ff:ff:ff:ff"));
+        assert!(!valid_mac("01:00:5e:00:00:01"));
+        assert!(!valid_mac("00:00:00:00:00:00"));
+        assert!(!valid_mac(":::::::::::::::::"));
+        assert!(!valid_mac("52:54:00:00:64"));
+        assert!(!valid_mac("zz:54:00:00:00:64"));
+    }
+
+    #[test]
+    fn sanitize_tag_bounds() {
+        assert!(sanitize_tag("tester").is_ok());
+        assert!(sanitize_tag("-tester").is_err());
+        assert!(sanitize_tag(&"a".repeat(64)).is_err());
+        assert!(sanitize_tag("a b").is_err());
+    }
+
+    #[test]
+    fn default_mac_is_deterministic_per_id() {
+        assert_eq!(default_mac_for_id(100, 0), default_mac_for_id(100, 0));
+        assert_ne!(default_mac_for_id(100, 0), default_mac_for_id(101, 0));
+        assert!(valid_mac(&default_mac_for_id(100, 0)));
     }
 }

@@ -181,15 +181,21 @@ export async function handleGuestClick(e, ctx) {
       try {
         const res = await api(`/vms/${vmBak.dataset.vmBackup}/backup?storage=${encodeURIComponent(st)}&mode=${encodeURIComponent(mode)}`, "POST");
         if (res.task_id) {
-          for (let i = 0; i < 120; i += 1) {
+          let finished = false;
+          for (let i = 0; i < 1200; i += 1) {
             await new Promise((r) => setTimeout(r, 1500));
-            const tRes = await api(`/tasks/${encodeURIComponent(res.task_id)}`);
-            const tk = tRes.data || {};
+            let tk;
+            try {
+              const tRes = await api(`/tasks/${encodeURIComponent(res.task_id)}`);
+              tk = tRes.data || {};
+            } catch { continue; }
             if (tk.status && tk.status !== "running") {
               if (tk.status !== "ok") throw new Error(tk.output || tk.message || `Backup finished with status: ${tk.status}`);
+              finished = true;
               break;
             }
           }
+          if (!finished) throw new Error("Backup is still running; check Tasks for progress.");
         }
         flash(`Backup completed for VM ${vmBak.dataset.vmBackup} on '${st}'`);
         await refreshAll();
