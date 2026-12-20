@@ -1290,6 +1290,15 @@ fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
 
 const CONSOLE_BUFFER_CAP: usize = 128 * 1024;
 
+/// Last scrollback per target, kept after a session dies so the next
+/// attach replays the prompt instead of a blank terminal (getty does
+/// not redraw its login prompt for a fresh console attach).
+fn console_retained() -> &'static Mutex<HashMap<String, String>> {
+    static RETAINED: std::sync::OnceLock<Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 async fn console_session_output(session: &Arc<ConsoleSession>, chunk: String) {
     if chunk.is_empty() { return; }
     {
@@ -1523,9 +1532,10 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             let Some(stdin) = child.stdin.take() else { return };
             let Some(mut stdout) = child.stdout.take() else { return };
             let Some(mut stderr) = child.stderr.take() else { return };
+            let retained = console_retained().lock().await.get(&target).cloned().unwrap_or_default();
             let sess = Arc::new(ConsoleSession {
                 stdin: Mutex::new(stdin),
-                buffer: Mutex::new(String::new()),
+                buffer: Mutex::new(retained),
                 subscribers: Mutex::new(Vec::new()),
                 child_pid,
                 alive: std::sync::atomic::AtomicBool::new(true),
@@ -1583,6 +1593,12 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                         }
                     }
                     sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                    {
+                        let buf = sess.buffer.lock().await.clone();
+                        if !buf.is_empty() {
+                            console_retained().lock().await.insert(target.clone(), buf);
+                        }
+                    }
                     console_session_output(&sess, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
                     let mut map = console_sessions().lock().await;
                     if map.get(&target).map(|cur| Arc::ptr_eq(cur, &sess)).unwrap_or(false) {
@@ -1626,7 +1642,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Replay scrollback first so the prompt is on screen immediately.
     let replay = session.buffer.lock().await.clone();
-    let had_replay = !replay.is_empty();
+    let had_replay = replay.chars().any(|c| c.is_alphanumeric());
     if had_replay {
         if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
     }
@@ -1643,17 +1659,29 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         let sess = session.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-            if !sess.buffer.lock().await.is_empty() { return; }
+            if sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric()) { return; }
             if let Some(pid) = sess.child_pid {
                 resize_pty_tree(pid, cols.clamp(40, 300), rows.saturating_sub(1).clamp(10, 120));
                 tokio::time::sleep(std::time::Duration::from_millis(180)).await;
                 resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
             }
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            if sess.buffer.lock().await.is_empty() {
+            let meaningful = sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric());
+            if !meaningful {
                 let mut stdin = sess.stdin.lock().await;
                 let _ = stdin.write_all(&[0x0c]).await;
                 let _ = stdin.flush().await;
+                drop(stdin);
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                // getty ignores SIGWINCH and Ctrl+L at the login
+                // prompt. Ctrl+U first discards any half-typed line
+                // so the Enter cannot execute it, then Enter makes
+                // getty/shell print a fresh prompt.
+                if !sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric()) {
+                    let mut stdin = sess.stdin.lock().await;
+                    let _ = stdin.write_all(&[0x15, b'\r']).await;
+                    let _ = stdin.flush().await;
+                }
             }
         });
     }
