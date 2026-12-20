@@ -1,129 +1,54 @@
 # Shaq Cloud design direction
 
-Written 2026-12-20 for the Shaq Cloud fork, filtered through antislop
-(miqdadbadjuber/anti-slop: core + antislop-ui + antislop-layoutmobile).
-Antislop is the filter. This file is the direction.
+Rewritten 2026-12-20 at Yar's direction. He supplied two AgentCake
+dashboard screenshots and asked for that design language copied
+exactly ("plek ketiplek copy paste total") — the language, not the
+AgentCake name or logo. This replaces the graphite/amber direction.
 
 ## What this product is
 
-A hypervisor panel for one operator running his own home server in
-Probolinggo. It is opened at odd hours, often from a phone on a mobile
-network, to answer one question fast: is everything running, and if not,
-which guest needs attention. Every screen is a working surface, not a
-showcase. Density is a feature. Decoration that slows scanning is a bug.
+A hypervisor panel for one operator running his own home server and a
+shared Batam VPS, opened at odd hours, often from a phone. It should
+feel friendly and unmistakable, not like Proxmox and not like a generic
+SaaS dashboard.
 
-Dials: ENERGY 1 (calm), RHYTHM 2 (structured, some variation),
-MOTION 1 (state feedback only, nothing loops, nothing floats).
+## Identity (copied from the reference)
 
-## Identity
+- Warm cream ground `#fbf3e4`, ink text `#2a1c10`.
+- Every surface is a card: white/cream fill, **2px ink border**,
+  **16-24px radius**, **hard offset shadow** (`4px 4px 0 ink`, no blur).
+- Hero/first metric card is peach `#fbe3d3`; login card is peach too.
+- Primary CTA is pink `#f04e7e` pill with ink border and hard shadow;
+  buttons press down (translate 2px, shadow collapses) on active and
+  lift 1px on hover.
+- Data bars are thick (16px) pill tracks with ink border; fills are
+  orange `#f06423` for usage and blue `#2563eb` for progress — the
+  orange/blue segmentation of the reference.
+- Chips, badges, status tags and tabs are pills with 2px ink borders;
+  the active nav/tab pill is white with hard shadow, siblings plain.
+- Navbar is cream with a thick 2px bottom rule, logo left, pill
+  controls right. One row on mobile.
+- Typography is bold rounded system sans (`ui-rounded` first), giant
+  metric numerals (2rem, weight 800), small bold labels above numbers,
+  metric cards in a clean grid.
+- Detail panels are stacked rounded cards; tables live inside cards
+  with hairline row rules; form controls are white, 12px radius, 2px
+  ink border, hard-shadow focus. No native browser rendering.
+- Console terminal stays dark brown-black and readable inside its
+  rounded card; terminal keys are pills with hard shadows.
 
-The panel should feel like well-kept equipment: a rack unit, a workshop
-bench, a logbook. Warm graphite and paper tones instead of the default
-blue-black tech palette. One signal colour, amber, borrowed from the
-status lamp on hardware: it marks the single action or state that needs
-the operator, and nothing else. If amber appears everywhere it stops
-being a signal, so most of the interface is neutral ink on graphite or
-paper, separated by hairline rules.
+## Dark variant
 
-Swap test: with the logo removed, the warm neutral palette, the amber
-signal, the ruled sections, and tabular mono metrics should still read
-as this panel and not as a generic SaaS dashboard.
+Same language on deep brown: bg `#241a12`, cards `#32241a`, cream ink
+borders/shadows `#f3e5cf`, peach becomes `#4a2c22`, pink CTA unchanged.
+Designed, not inverted. Cream light is the primary face and default.
 
-## Palette
+## Rules that stay
 
-Two core neutrals plus one accent. Status colours are functional, never
-decorative, and always paired with a text label.
-
-Dark (default, because the operator works at night and the console is
-dark by nature):
-
-- bg `#131518`, surface `#1a1d21`, surface-alt `#22262c`
-- border `#2e333b`, border-control `#7a828e`
-- text `#ece9e2`, text-muted `#a7adb8`
-- accent (signal amber) `#e0a458`, accent-text `#1a1408`
-- ok `#8fbf7f`, warn `#e0a458` with label, danger `#e06c5f`
-
-Light (designed, not inverted: warm paper, ink text, deeper amber so
-white text on the accent passes AA):
-
-- bg `#f3f0e9`, surface `#fbfaf7`, surface-alt `#e9e4d8`
-- border `#d8d2c4`, border-control `#6f6a5e`
-- text `#1d1f23`, text-muted `#55534c`
-- accent `#9a5b13`, accent-text `#ffffff`
-- ok `#3f6d2e`, warn `#9a5b13` with label, danger `#b42318`
-
-No gradients as colour treatment. No glow. No aurora or orb backgrounds.
-No glassmorphism: surfaces are solid; the only translucency is the modal
-backdrop dimming what is behind it, which is its job.
-
-## Shape and elevation
-
-Radius is a hierarchy tool, kept small and deliberate:
-
-- 4px: inputs, tags, tree rows, table-adjacent controls
-- 6px: buttons, menus, metric blocks
-- 8px: panels, modals, login card, console frame
-- Full round only where the shape is the meaning: avatar, status dot,
-  toggle switch, progress track
-
-Shadow exists only where a surface genuinely floats above another:
-dropdowns, context menus, modals, the mobile drawer, toasts. Panels,
-cards, and buttons sit flat on the page, separated by borders. Buttons
-do not lift on hover; they change surface tone. Pressed state is a tone
-change, not a scale animation.
-
-## Typography
-
-System sans for interface text: it loads instantly on a mobile network,
-matches the operator's device, and carries no fashion statement.
-Monospace only where the content is machine data: metrics, IDs, IP
-addresses, console, log output. Numbers that change live use tabular
-figures so columns do not jitter. Headings are sentence case, sized by
-hierarchy, never wide-tracked uppercase decoration. Small section
-labels may be uppercase at 11px because they label a region of a dense
-screen, the way equipment is labelled.
-
-## Layout
-
-Structure follows the data:
-
-- The three-pane shell (tree, context nav, workspace) stays, because it
-  mirrors how the operator thinks: datacenter, node, guest.
-- Summary metrics are a ruled table of readings, not identical stat
-  cards with icons. A reading is label, value, capacity, bar.
-- Panels are flat sections with a ruled header. One container layer per
-  group; no card inside a card inside a card.
-- Tables keep deciding fields early, rows separated by hairlines, hover
-  is a quiet tone shift.
-- Context navigation is a plain list on desktop and a scrollable row of
-  rectangular tabs on mobile, not pills.
-- Mobile is its own layout: one-row navbar (hamburger, brand, search,
-  create, profile), drawer for the tree, stacked readings, action rows
-  that scroll sideways instead of wrapping. Tap targets 44px on touch,
-  with gaps between them.
-
-## Motion
-
-Motion answers one question: what just changed. Menus appear, the drawer
-slides, a toggle flips. 120 to 180ms, ease-out, no bounce, no fade-up
-on scroll, no pulsing dots. A status dot is solid because the state is
-a fact, not an animation. All motion stops under
-`prefers-reduced-motion`.
-
-## Decisions and reasons (R-31)
-
-- Amber accent: hardware status-lamp signal, one focal colour, distinct
-  from the teal and indigo every generated dashboard ships with.
-- Warm neutrals: separates the panel from blue-black defaults and keeps
-  long night sessions easy on the eyes.
-- Small radius: controls read as equipment, and radius differences mark
-  hierarchy instead of decorating everything equally.
-- Flat panels, shadow only for floating surfaces: elevation means
-  "above the page", so it must be rare to mean anything.
-- System sans plus mono for machine data: zero font download on mobile
-  data, and the mono marks what the machine said.
-- Ruled metric table over stat cards: readings are compared down a
-  column, which cards prevent.
-- Rectangular tabs over chips: navigation is structure, not a badge.
-- Dark default with a real light theme: night operator plus a dark
-  console, and the toggle ships both themes finished.
+- Function never changes for style; default guest bridge is vmbr1.
+- Mobile 360/390: one-row navbar, uniform 44px controls, zero
+  overflow, nothing clipped at the edge.
+- CSS: one authority per property. The v11 layer in `app.css` owns
+  visuals/tokens; v8/v9 own layout repairs; v10 owns atomic controls.
+  Do not stack a new layer over a conflict — restate in place.
+- Status colours always pair with a text label.
