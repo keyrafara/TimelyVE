@@ -156,6 +156,38 @@ echo "deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./" | sudo tee /
 sudo apt-get update && sudo apt-get install -y cero-ve-native
 ```
 
+### Installing on Ubuntu (existing host, .deb)
+
+Cero VE is a management layer on the host kernel, so the `.deb` also
+installs on Ubuntu (verified on Ubuntu 26.04). Differences from Debian:
+
+- `ifupdown2` does not exist on Ubuntu; the package accepts `netplan.io`
+  as the alternative dependency.
+- The postinst skips the Debian-only bits on Ubuntu (Cero APT repo,
+  Debian sources seed, `if-up.d` banner). Updates are done by installing
+  a newer `.deb`.
+- Guest bridges are declared with netplan instead of ifupdown. Example
+  NAT guest bridge `vmbr1` (guests get DHCP from your own dnsmasq and
+  NAT out through the host uplink):
+
+```yaml
+# /etc/netplan/60-cero-vmbr1.yaml
+network:
+  version: 2
+  bridges:
+    vmbr1:
+      dhcp4: false
+      addresses: [10.99.0.1/24]
+      parameters:
+        stp: false
+        forward-delay: 0
+```
+
+Then `sudo netplan apply`, enable IPv4 forwarding, add a NAT
+masquerade rule for `10.99.0.0/24` out the uplink interface, and run a
+small dnsmasq bound to `vmbr1` for guest DHCP/DNS. The panel discovers
+`vmbr1` automatically and the create wizard/CLI default to it.
+
 ---
 
 ## Support & Donate for Coffee
