@@ -462,6 +462,11 @@ struct ZfsSnapActionRequest {
 
 #[tokio::main]
 async fn main() {
+    // A previous daemon may have left lxc-console processes behind
+    // (KillMode=process). They keep holding the container TTY, so the
+    // next console attach fails with "Bad file descriptor - Denied
+    // access to tty". Reap them before serving anything.
+    reap_orphan_lxc_consoles(None).await;
     let bind_addr: SocketAddr = env::var("CERO_DAEMON_BIND")
         .unwrap_or_else(|_| "127.0.0.1:85".into())
         .parse()
@@ -1300,6 +1305,103 @@ async fn console_session_output(session: &Arc<ConsoleSession>, chunk: String) {
     subs.retain(|tx| tx.send(chunk.clone()).is_ok());
 }
 
+
+/// Kill lxc-console processes not owned by a live session. Orphans from
+/// a previous daemon run keep the container TTY locked; lxc-console is
+/// exclusive, so every later attach is denied until they are gone.
+/// `container` limits the sweep to one CT; None sweeps all (startup).
+async fn reap_orphan_lxc_consoles(container: Option<&str>) {
+    #[cfg(unix)]
+    {
+        let owned: std::collections::HashSet<u32> = {
+            let map = console_sessions().lock().await;
+            map.values()
+                .filter(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst))
+                .filter_map(|s| s.child_pid)
+                .collect()
+        };
+        let mut victims: Vec<u32> = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for e in entries.flatten() {
+                let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+                if pid == std::process::id() || owned.contains(&pid) { continue; }
+                let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+                let args: Vec<String> = raw.split(|b| *b == 0)
+                    .filter(|a| !a.is_empty())
+                    .map(|a| String::from_utf8_lossy(a).to_string())
+                    .collect();
+                let is_lxc_console = args.iter().any(|a| a == "lxc-console" || a.ends_with("/lxc-console"));
+                if !is_lxc_console { continue; }
+                if let Some(want) = container {
+                    let name = args.windows(2).find(|w| w[0] == "-n").map(|w| w[1].as_str());
+                    if name != Some(want) { continue; }
+                }
+                // Also take the script(1) parent that owns the PTY.
+                if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+                    if let Some(ppid) = stat.rsplit(") ").next()
+                        .and_then(|rest| rest.split_whitespace().nth(1))
+                        .and_then(|v| v.parse::<u32>().ok())
+                    {
+                        if ppid > 1 && !owned.contains(&ppid) { victims.push(ppid); }
+                    }
+                }
+                victims.push(pid);
+            }
+        }
+        if victims.is_empty() { return; }
+        victims.sort_unstable();
+        victims.dedup();
+        for pid in &victims {
+            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        for pid in &victims {
+            if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+/// Translate raw lxc-console failures into a human message. Returns the
+/// text to show (possibly empty) for one stderr chunk.
+fn sanitize_console_error(chunk: &str) -> String {
+    let mut out = String::new();
+    let mut replaced = false;
+    for line in chunk.split_inclusive('\n') {
+        let l = line.trim();
+        let raw_lxc = l.starts_with("lxc-console:")
+            || l.contains("Bad file descriptor")
+            || l.contains("Denied access to tty")
+            || l.contains("lxc_cmd_get_tty_fd");
+        if raw_lxc {
+            if !replaced {
+                out.push_str("\x1b[33m[Console sibuk, menyambung ulang...]\x1b[0m\r\n");
+                replaced = true;
+            }
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+fn process_tree_pids(root: u32) -> Vec<u32> {
+    let mut queue = std::collections::VecDeque::from([root]);
+    let mut seen = Vec::new();
+    while let Some(pid) = queue.pop_front() {
+        if seen.contains(&pid) || seen.len() > 24 { continue; }
+        seen.push(pid);
+        if let Ok(kids) = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
+            for k in kids.split_whitespace().filter_map(|s| s.parse::<u32>().ok()) {
+                queue.push_back(k);
+            }
+        }
+    }
+    seen
+}
+
 async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16) {
     if let Some(vid_str) = target.strip_prefix("serial:") {
         let Ok(vid) = vid_str.parse::<u32>() else { return };
@@ -1385,11 +1487,26 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     } else {
         format!("stty cols {cols} rows {rows} 2>/dev/null; exec /bin/bash -l")
     };
+    // Clear orphaned lxc-console holders before creating a session, so
+    // a daemon restart never leaves the TTY locked against us.
+    let lxc_name = target.strip_prefix("lxc:").and_then(|ct| sanitize_tag(ct).ok());
+    {
+        let has_live = {
+            let map = console_sessions().lock().await;
+            map.get(&target).map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false)
+        };
+        if !has_live {
+            if let Some(name) = &lxc_name {
+                reap_orphan_lxc_consoles(Some(name)).await;
+            }
+        }
+    }
     // Reuse the persistent session for this target when it is alive.
     let existing = {
         let map = console_sessions().lock().await;
         map.get(&target).cloned()
     };
+    let mut created_new = false;
     let session = match existing {
         Some(sess) if sess.alive.load(std::sync::atomic::Ordering::SeqCst) => sess,
         _ => {
@@ -1413,6 +1530,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 child_pid,
                 alive: std::sync::atomic::AtomicBool::new(true),
             });
+            created_new = true;
             console_sessions().lock().await.insert(target.clone(), sess.clone());
             let strip_banner = target.starts_with("lxc:") || target.contains(":lxc:");
             {
@@ -1433,7 +1551,8 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                     let mut buf = [0u8; 4096];
                     while let Ok(n) = stderr.read(&mut buf).await {
                         if n == 0 { break; }
-                        console_session_output(&sess, String::from_utf8_lossy(&buf[..n]).to_string()).await;
+                        let clean = sanitize_console_error(&String::from_utf8_lossy(&buf[..n]));
+                        console_session_output(&sess, clean).await;
                     }
                 });
             }
@@ -1441,9 +1560,30 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 let sess = sess.clone();
                 let target = target.clone();
                 tokio::spawn(async move {
-                    let _ = child.wait().await;
+                    // Track descendants while alive so nothing (notably
+                    // lxc-console) is left holding the TTY after the
+                    // wrapper exits, e.g. on guest stop/restart.
+                    let root_pid = sess.child_pid;
+                    let mut tree: Vec<u32> = Vec::new();
+                    loop {
+                        if let Some(pid) = root_pid {
+                            for p in process_tree_pids(pid) {
+                                if !tree.contains(&p) { tree.push(p); }
+                            }
+                        }
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                            Err(_) => break,
+                        }
+                    }
+                    for pid in tree.iter().filter(|p| Some(**p) != root_pid) {
+                        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+                        }
+                    }
                     sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
-                    console_session_output(&sess, "\r\n\x1b[33m[Session closed - click Reconnect]\x1b[0m\r\n".to_string()).await;
+                    console_session_output(&sess, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
                     let mut map = console_sessions().lock().await;
                     if map.get(&target).map(|cur| Arc::ptr_eq(cur, &sess)).unwrap_or(false) {
                         map.remove(&target);
@@ -1453,6 +1593,34 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             sess
         }
     };
+
+    if created_new {
+        // Self-heal: a fresh session that dies immediately (stale TTY
+        // holder, guest mid-restart) is reaped and retried once,
+        // instead of showing the user a dead console.
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        if !session.alive.load(std::sync::atomic::Ordering::SeqCst) {
+            static RETRIES: std::sync::OnceLock<Mutex<HashMap<String, std::time::Instant>>> =
+                std::sync::OnceLock::new();
+            let retries = RETRIES.get_or_init(|| Mutex::new(HashMap::new()));
+            let may_retry = {
+                let mut map = retries.lock().await;
+                let last = map.get(&target).cloned();
+                if last.map(|t| t.elapsed() < std::time::Duration::from_secs(15)).unwrap_or(false) {
+                    false
+                } else {
+                    map.insert(target.clone(), std::time::Instant::now());
+                    true
+                }
+            };
+            if may_retry {
+                if let Some(name) = &lxc_name {
+                    reap_orphan_lxc_consoles(Some(name)).await;
+                }
+                return Box::pin(handle_shell_socket(ws, target, cols, rows)).await;
+            }
+        }
+    }
 
     let (mut ws_tx, mut ws_rx) = ws.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -4999,6 +5167,15 @@ async fn api_dump_vm_cloudinit(
 #[cfg(test)]
 mod console_banner_tests {
     use super::ConsoleBannerFilter;
+
+    #[test]
+    fn sanitizes_raw_lxc_console_errors() {
+        let raw = "lxc-console: tester: ../src/lxc/commands.c: lxc_cmd_get_tty_fd: 1217 Bad file descriptor - Denied access to tty\r\n";
+        let out = super::sanitize_console_error(raw);
+        assert!(!out.contains("Bad file descriptor"), "{out}");
+        assert!(out.contains("menyambung ulang"), "{out}");
+        assert_eq!(super::sanitize_console_error("root@tester:~# "), "root@tester:~# ");
+    }
 
     #[test]
     fn strips_lxc_console_banner() {
