@@ -119,8 +119,8 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 46px 1fr 4px var(--dock-h);
-  height: 100vh;
-  width: 100vw;
+  height: 100dvh;
+  width: 100%;
   overflow: hidden;
 }
 
@@ -159,7 +159,7 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 
 .pve-body {
   display: grid;
-  grid-template-columns: var(--tree-w) 4px var(--ctx-w) 4px 1fr;
+  grid-template-columns: var(--tree-w) 4px var(--ctx-w) 4px minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
 }
@@ -1402,13 +1402,14 @@ input:not([type="checkbox"]):not([type="radio"]), select {
    restated below where their visuals conflicted.
    ============================================================ */
 :root {
-  /* Dark variant: same language on deep brown, cream ink borders */
-  --bg: #17100b; --surface: #251a12; --surface-alt: #34251a;
-  --border: #e8d5b5; --border-control: #e8d5b5;
-  --text: #fff7e8; --text-muted: #d9c4a6;
+  /* Dark variant: neutral charcoal, measured light-grey borders.
+     AgentCake shows in shape/radius/accents, not yellow-brown. */
+  --bg: #101012; --surface: #1a1a1e; --surface-alt: #26262c;
+  --border: #b9b9c0; --border-control: #b9b9c0;
+  --text: #f6f3ee; --text-muted: #b8b5af;
   --accent: #ff5c8a; --accent-hover: #ff7aa2; --accent-text: #2a0d16;
-  --indigo: #7aa7ff; --orange: #ff7433; --blue: #4f83ff; --peach: #47271f;
-  --ink: #e8d5b5; --card: #281c13; --shadow-ink: #050302;
+  --indigo: #7aa7ff; --orange: #ff7433; --blue: #4f83ff; --peach: #2c2027;
+  --ink: #b9b9c0; --card: #1d1d21; --shadow-ink: #000000;
   --ok: #8ee39a; --ok-bg: #213b24;
   --warn: #ffc857; --danger: #ff8a7a; --danger-bg: #4a211b;
   --r-xs: 10px; --r-sm: 12px; --r-md: 16px; --r-lg: 20px; --r-xl: 24px;
@@ -1576,7 +1577,7 @@ body.auth-locked .pve-shell { filter: none; }
 .login-footer { border-top: none; }
 
 /* Console stays dark and readable inside its card */
-.xterm-host, .shell-box, .vnc-screen { border-radius: 16px; border: 2px solid var(--ink); box-shadow: var(--shadow-md); background: #1d130c; }
+.xterm-host, .shell-box, .vnc-screen { border-radius: 16px; border: 2px solid var(--ink); box-shadow: var(--shadow-md); background: #111113; }
 .ctx-menu { border-radius: 16px; border: 2px solid var(--ink); box-shadow: var(--shadow-md); background: var(--surface); animation: none; }
 .ctx-menu-item { border-radius: 10px; font-weight: 600; }
 .ctx-menu-item:hover { background: var(--surface-alt); }
@@ -2227,10 +2228,10 @@ select { height: var(--ctl-h) !important; min-height: var(--ctl-h) !important; }
 
 /* --- Dark surfaces: inset controls, alive accents, AA text --- */
 :root:not([data-theme="light"]) {
-  --ctl-bg: #1c130d;
-  --ctl-bg-hover: #241910;
+  --ctl-bg: #141416;
+  --ctl-bg-hover: #202025;
 }
-:root:not([data-theme="light"]) .pve-topbar { background: #1e150f; }
+:root:not([data-theme="light"]) .pve-topbar { background: #141416; }
 :root:not([data-theme="light"]) .btn-secondary,
 :root:not([data-theme="light"]) .icon-btn,
 :root:not([data-theme="light"]) .profile-btn,
@@ -2238,20 +2239,20 @@ select { height: var(--ctl-h) !important; min-height: var(--ctl-h) !important; }
 :root:not([data-theme="light"]) #search-toggle-btn,
 :root:not([data-theme="light"]) .term-key { background: var(--surface-alt); }
 :root:not([data-theme="light"]) .btn-secondary:hover:not(:disabled),
-:root:not([data-theme="light"]) .icon-btn:hover:not(:disabled) { background: #40301f; }
+:root:not([data-theme="light"]) .icon-btn:hover:not(:disabled) { background: #2e2e35; }
 :root:not([data-theme="light"]) .bar,
 :root:not([data-theme="light"]) .progress-bar,
-:root:not([data-theme="light"]) .tree-usage { background: #1c130d; }
+:root:not([data-theme="light"]) .tree-usage { background: #141416; }
 :root:not([data-theme="light"]) .notice { background: #22304f; color: #eaf0ff; }
 :root:not([data-theme="light"]) .tag-pill.t1 { background: #4a2432; color: #ffd7e2; }
 :root:not([data-theme="light"]) .tag-pill.t2 { background: #22304f; color: #d7e4ff; }
-:root:not([data-theme="light"]) .tag-pill.t3 { background: #4a3418; color: #ffe4bd; }
-:root:not([data-theme="light"]) ::-webkit-scrollbar-thumb { background: #6b543c; border-color: var(--bg); }
-:root:not([data-theme="light"]) * { scrollbar-color: #6b543c transparent; }
+:root:not([data-theme="light"]) .tag-pill.t3 { background: #3d2c1e; color: #ffd9ae; }
+:root:not([data-theme="light"]) ::-webkit-scrollbar-thumb { background: #55555e; border-color: var(--bg); }
+:root:not([data-theme="light"]) * { scrollbar-color: #55555e transparent; }
 :root:not([data-theme="light"]) th, :root:not([data-theme="light"]) td {
   border-bottom-color: color-mix(in srgb, var(--ink) 22%, transparent);
 }
-:root:not([data-theme="light"]) tbody tr:hover td { background: #2e2015; }
+:root:not([data-theme="light"]) tbody tr:hover td { background: #232329; }
 :root:not([data-theme="light"]) .login-card { background: var(--peach); }
 :root:not([data-theme="light"]) .avatar { background: var(--accent); color: var(--accent-text); }
 
@@ -2296,13 +2297,27 @@ td { padding: 9px 10px; }
   .brand-name { font-size: 1rem; }
 }
 
-/* v12.1 — Yar follow-up: More clipped at desktop edge, kv stripes */
-.main-toolbar { box-sizing: border-box; padding-right: 22px; }
-.main-heading { min-width: 0; overflow-wrap: anywhere; }
-#main-toolbar-actions { margin-left: auto; flex: 0 1 auto; max-width: 100%; padding-right: 4px; }
+/* v13 — More clipped in production + neutral dark (2026-12-20).
+   Mock renders fit, Yar's real window did not: the toolbar was
+   flex-wrap:nowrap with non-shrinking buttons inside an
+   overflow:hidden pane, so any narrower effective viewport
+   (zoom, side panel, wider guest actions) pushed More past
+   the right edge and clipped it. Structural guarantee now:
+   shell is 100% (not 100vw), the main grid track is
+   minmax(0,1fr), the toolbar wraps, and the action row wraps
+   inside its container at every width. Dark surfaces above
+   are neutral charcoal; no brown/yellow cast. */
+.main-toolbar { box-sizing: border-box; flex-wrap: wrap; padding-right: 18px; max-width: 100%; }
+.main-heading { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+#main-toolbar-actions {
+  margin-left: auto; flex: 0 1 auto; max-width: 100%;
+  flex-wrap: wrap; justify-content: flex-end; row-gap: 8px;
+}
 #main-toolbar-actions > button, #main-toolbar-actions > details,
-#main-toolbar-actions > .btn-split { flex: 0 0 auto; }
-#main-toolbar-actions .action-menu > summary { box-sizing: border-box; }
+#main-toolbar-actions > .btn-split { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+#main-toolbar-actions .action-menu > summary { box-sizing: border-box; max-width: 100%; }
+.panel-head { flex-wrap: wrap; }
+.panel-head .action-row { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; max-width: 100%; }
 .kv-table { border-collapse: separate; border-spacing: 0 6px; }
 .kv-table td { background: color-mix(in srgb, var(--surface-alt) 62%, transparent); border-bottom: none; padding: 8px 12px; }
 .kv-table td:first-child {
@@ -2314,7 +2329,10 @@ td { padding: 9px 10px; }
 .kv-table tbody tr:hover td:first-child { background: color-mix(in srgb, var(--peach) 88%, var(--surface)); }
 @media (max-width: 900px) {
   .main-toolbar { align-items: flex-start; padding-right: 12px; }
-  #main-toolbar-actions { margin-left: 0; padding-right: 2px; }
+  #main-toolbar-actions { margin-left: 0; width: 100%; justify-content: flex-start; }
+  #main-toolbar-actions > button, #main-toolbar-actions > details,
+  #main-toolbar-actions > .btn-split { flex: 1 1 0; min-width: 0; }
+  .panel-head .action-row { justify-content: flex-start; }
   .panel-head .action-row:has(> :only-child) { width: auto; align-self: flex-end; }
   .panel-head .action-row:has(> :only-child) > button { flex: 0 0 auto; padding: 0 18px; }
   .table-wrap {
@@ -2322,9 +2340,4 @@ td { padding: 9px 10px; }
     mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
   }
   .kv-table td { padding: 8px 10px; }
-}
-@media (max-width: 900px) {
-  #main-toolbar-actions { width: 100%; }
-  #main-toolbar-actions > button, #main-toolbar-actions > details,
-  #main-toolbar-actions > .btn-split { flex: 1 1 0; min-width: 0; }
 }
