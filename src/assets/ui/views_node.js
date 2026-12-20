@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220p";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220p";
-import { renderShellPane } from "./console.js?v=20261220p";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261220q";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261220q";
+import { renderShellPane } from "./console.js?v=20261220q";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;

@@ -1,17 +1,17 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261220p";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261220p";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261220p";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261220p";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261220p";
-import { renderVmView } from "./ui/views_vm.js?v=20261220p";
-import { renderCtView } from "./ui/views_ct.js?v=20261220p";
-import { renderStorageView } from "./ui/views_storage.js?v=20261220p";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261220p";
-import { bindWizards } from "./ui/wizards.js?v=20261220p";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261220p";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261220p";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261220p";
-import { initComponents } from "./ui/components.js?v=20261220p";
+import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261220q";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261220q";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261220q";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261220q";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261220q";
+import { renderVmView } from "./ui/views_vm.js?v=20261220q";
+import { renderCtView } from "./ui/views_ct.js?v=20261220q";
+import { renderStorageView } from "./ui/views_storage.js?v=20261220q";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261220q";
+import { bindWizards } from "./ui/wizards.js?v=20261220q";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261220q";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261220q";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261220q";
+import { initComponents } from "./ui/components.js?v=20261220q";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -412,14 +412,17 @@ function renderMain() {
   const t = state.telemetry;
   const host = t?.hostname || "cerove";
   const toolbar = $("#main-toolbar-actions");
-  toolbar.innerHTML = "";
+  // Render toolbar actions into a detached node first: on a silent
+  // poll the live toolbar (open More menu, focus) is only swapped
+  // when its HTML actually changed.
+  const toolbarDraft = document.createElement("div");
   let res;
-  if (state.scopeType === "datacenter") res = renderDatacenterView(t, host, toolbar);
-  else if (state.scopeType === "node" || state.scopeType === "localnet") res = renderNodeView(t, host, toolbar);
-  else if (state.scopeType === "vm") res = renderVmView(t, host, toolbar);
-  else if (state.scopeType === "ct") res = renderCtView(t, host, toolbar);
-  else if (state.scopeType === "peernode" || state.scopeType === "peervm" || state.scopeType === "peerct") res = renderPeerView(t, host, toolbar);
-  else res = renderStorageView(t, host, toolbar);
+  if (state.scopeType === "datacenter") res = renderDatacenterView(t, host, toolbarDraft);
+  else if (state.scopeType === "node" || state.scopeType === "localnet") res = renderNodeView(t, host, toolbarDraft);
+  else if (state.scopeType === "vm") res = renderVmView(t, host, toolbarDraft);
+  else if (state.scopeType === "ct") res = renderCtView(t, host, toolbarDraft);
+  else if (state.scopeType === "peernode" || state.scopeType === "peervm" || state.scopeType === "peerct") res = renderPeerView(t, host, toolbarDraft);
+  else res = renderStorageView(t, host, toolbarDraft);
   const { html, heading } = res;
 
   const mainEl = $("#main-content");
@@ -436,10 +439,48 @@ function renderMain() {
       };
     });
   }
-  state._lastViewKey = viewKey;
-  $("#main-heading").textContent = heading;
+  // Preserve in-progress form state across a same-view re-render:
+  // typed values, checked boxes and focus survive the 2.5s poll.
+  const savedFields = {};
+  let savedFocusKey = "";
+  if (sameView) {
+    mainEl.querySelectorAll("input, select, textarea").forEach((el, i) => {
+      const key = el.id || `${el.name || el.type}:${i}`;
+      savedFields[key] = { value: el.value, checked: el.checked };
+      if (document.activeElement === el) savedFocusKey = key;
+    });
+  }
   const err = state.error ? `<div class="error-inline">${esc(state.error)}</div>` : "";
-  mainEl.innerHTML = `${err}${html}`;
+  const nextHtml = `${err}${html}`;
+  $("#main-heading").textContent = heading;
+  if (toolbarDraft.innerHTML !== state._lastToolbarHtml) {
+    toolbar.innerHTML = toolbarDraft.innerHTML;
+    state._lastToolbarHtml = toolbarDraft.innerHTML;
+  }
+  if (sameView && nextHtml === state._lastMainHtml) {
+    state._lastViewKey = viewKey;
+    return;
+  }
+  state._lastMainHtml = nextHtml;
+  state._lastViewKey = viewKey;
+  mainEl.innerHTML = nextHtml;
+  if (sameView) {
+    mainEl.querySelectorAll("input, select, textarea").forEach((el, i) => {
+      const key = el.id || `${el.name || el.type}:${i}`;
+      const saved = savedFields[key];
+      if (!saved) return;
+      if (el.type === "checkbox" || el.type === "radio") el.checked = saved.checked;
+      else if (saved.value !== undefined && el.value !== saved.value
+        && ["text","search","number","password","email","url","tel",""].includes(el.type || "")
+        && el.tagName !== "SELECT") el.value = saved.value;
+      if (savedFocusKey === key) el.focus({ preventScroll: true });
+    });
+  } else {
+    mainEl.classList.remove("view-enter");
+    void mainEl.offsetWidth;
+    mainEl.classList.add("view-enter");
+    setTimeout(() => mainEl.classList.remove("view-enter"), 500);
+  }
   if (sameView) {
     mainEl.scrollTop = savedMainTop;
     mainEl.querySelectorAll("[data-scroll-key]").forEach((el) => {
@@ -1478,6 +1519,7 @@ async function boot() {
   if (maybeEnterPopoutMode()) return;
   setInterval(() => {
     if (!state.authed || document.hidden || state.uploading || state.openDrawer || document.querySelector("dialog[open]")) return;
+    if (document.querySelector(".pve-tree-pane.open, .kf-select-list, .dropdown-menu:not([hidden]), .ctx-menu:not([hidden])")) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     refreshAll(true);
