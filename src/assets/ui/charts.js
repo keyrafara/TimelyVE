@@ -1,4 +1,4 @@
-import { ICONS, esc, state } from "./core.js?v=20261220o";
+import { ICONS, esc, state } from "./core.js?v=20261220p";
 
 export function renderRingGauge(title, pctVal, sub, strokeColor) {
   const p = Math.max(0, Math.min(100, Number(pctVal) || 0));

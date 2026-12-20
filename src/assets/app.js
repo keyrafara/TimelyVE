@@ -1,16 +1,17 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261220o";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261220o";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261220o";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261220o";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261220o";
-import { renderVmView } from "./ui/views_vm.js?v=20261220o";
-import { renderCtView } from "./ui/views_ct.js?v=20261220o";
-import { renderStorageView } from "./ui/views_storage.js?v=20261220o";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261220o";
-import { bindWizards } from "./ui/wizards.js?v=20261220o";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261220o";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261220o";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261220o";
+import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261220p";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261220p";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261220p";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261220p";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261220p";
+import { renderVmView } from "./ui/views_vm.js?v=20261220p";
+import { renderCtView } from "./ui/views_ct.js?v=20261220p";
+import { renderStorageView } from "./ui/views_storage.js?v=20261220p";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261220p";
+import { bindWizards } from "./ui/wizards.js?v=20261220p";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261220p";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261220p";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261220p";
+import { initComponents } from "./ui/components.js?v=20261220p";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -1453,6 +1454,7 @@ async function boot() {
     if (Array.isArray(cachedPeers)) state.clusterPeers = cachedPeers;
   } catch {}
   bindEvents();
+  initComponents();
   initSplitters();
   loadUiPrefs();
   renderAll();

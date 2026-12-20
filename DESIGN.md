@@ -1,9 +1,57 @@
 # Shaq Cloud design direction
 
-Rewritten 2026-12-20 at Yar's direction. He supplied two AgentCake
-dashboard screenshots and asked for that design language copied
-exactly ("plek ketiplek copy paste total") — the language, not the
-AgentCake name or logo. This replaces the graphite/amber direction.
+Rewritten 2026-12-20 late evening at Yar's direction: "semua komponen
+keyrafara dipake kecuali logo, semua komponen web punya UI sendiri
+seperti dropdown, scrollbar, popup dan komponen lainnya" and "kalau
+bisa jadi satu aplikasi aja jangan dipisah". So: ONE application —
+the design system (app.css v14 layer) and component library
+(src/assets/ui/components.js) are embedded in the same Rust binary
+that serves the API. No separate frontend service, domain, or deploy
+step. A full React rewrite was deliberately not done: it would have
+discarded the proven console/wizard/event logic (210 API call sites)
+for presentation gain; instead keyrafara's React components were
+ported 1:1 in behaviour to the embedded component library.
+
+## Identity (keyrafara.com, logo/mascot excluded)
+
+- Monochrome neo-brutalism: ink `#111111` on paper `#ffffff`, smoke
+  `#efefef`, mist dotted ground (`radial-gradient` 1.3px dots, 24px).
+- Baloo 2 display + Nunito body, subset woff2 embedded in the binary
+  (`/assets/baloo2.woff2`, `/assets/nunito.woff2`); mono system stack
+  with tabular numbers for IPs/sizes/percent.
+- Panels: surface fill, 3px border, 16px radius, hard shadow
+  `4px 4px 0` (keyrafara `.panel`). Buttons `.btn`/`.btn-ink`:
+  2.5-3px border, 10px radius, `2px 2px 0` shadow, hover lift,
+  active press-into-shadow. Fields `.field`: 3px border, 10px radius,
+  paper fill. Tags `.tag`: 2px border, 6px radius, smoke fill.
+- Every atom has its own UI: custom select listbox popup
+  (components.js, native select kept hidden for form semantics —
+  same principle as keyrafara Checkbox), themed tooltip replacing
+  native title, dropdown/context menu, modal/dialog popup, toast,
+  drawer, tabs/chips, badge/status tag, progress bar, scrollbar
+  (12px pill thumb), checkbox (drawn box + SVG tick), radio, switch,
+  range, file button, disclosure chevron, pagination, breadcrumb,
+  table with dashed row separators (FormatList pattern).
+- Dark: keyrafara token swap — bg `#141414`, surface `#1b1b1b`,
+  border `#3a3a3a`, shadow `#050505`, ink text `#e4e4e4`. Light is
+  default. Status/danger colors are the one addition (a hypervisor
+  must show running/stopped/error), kept as bordered tags.
+- Console stays dark and readable inside its panel; mobile terminal
+  toolbar and prompt-on-attach unchanged.
+
+## Rules that stay
+
+- Function never changes for style; default guest bridge is vmbr1.
+- Mobile 360/390: one-row navbar, uniform 44px controls, zero
+  overflow, nothing clipped (More included).
+- CSS: v14 layer at the end of app.css is the single authority for
+  theme surfaces and component visuals; earlier layers keep layout
+  mechanics only. Do not stack a new layer over a conflict.
+- Status colours always pair with a text label.
+
+## Previous direction (superseded)
+
+AgentCake cream/pink (v11-v13) below, kept for history.
 
 ## What this product is
 

@@ -19,6 +19,9 @@ pub fn lookup(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/assets/ui/events_dc.js" => Some(("application/javascript; charset=utf-8", include_bytes!("assets/ui/events_dc.js"), false)),
         "/assets/ui/events_node.js" => Some(("application/javascript; charset=utf-8", include_bytes!("assets/ui/events_node.js"), false)),
         "/assets/ui/events_guest.js" => Some(("application/javascript; charset=utf-8", include_bytes!("assets/ui/events_guest.js"), false)),
+        "/assets/ui/components.js" => Some(("application/javascript; charset=utf-8", include_bytes!("assets/ui/components.js"), false)),
+        "/assets/baloo2.woff2" => Some(("font/woff2", include_bytes!("assets/baloo2.woff2"), true)),
+        "/assets/nunito.woff2" => Some(("font/woff2", include_bytes!("assets/nunito.woff2"), true)),
         "/assets/logo.png" => Some(("image/png", include_bytes!("assets/logo.png"), true)),
         "/assets/open-sans-latin.woff2" => Some(("font/woff2", include_bytes!("assets/open-sans-latin.woff2"), true)),
         _ => None,
@@ -47,6 +50,7 @@ mod tests {
             "/assets/ui/events_dc.js",
             "/assets/ui/events_node.js",
             "/assets/ui/events_guest.js",
+            "/assets/ui/components.js",
         ];
         for p in js_paths {
             let (ct, body, imm) = lookup(p).expect("missing js asset");
