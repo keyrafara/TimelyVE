@@ -925,12 +925,15 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
                 return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" })));
             }
         }
-        if let Some(entry) = guard.get_mut(&rl_key) {
-            entry.retain(|ts| now.saturating_sub(*ts) < 60);
-            if entry.len() >= 10 {
-                return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" })));
-            }
+        let entry = guard.entry(rl_key.clone()).or_default();
+        entry.retain(|ts| now.saturating_sub(*ts) < 60);
+        if entry.len() >= 10 {
+            return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" })));
         }
+        // Reserve the slot atomically before Argon2 verification so a
+        // parallel burst cannot all pass the check before any failure
+        // is recorded. Removed on success / totp_required below.
+        entry.push(now);
     }
     let auth_clone = state.auth.clone();
     let u_c = req.username.clone();
@@ -945,6 +948,10 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
     let (role, ext_realm) = match auth_res {
         Ok(res) => res,
         Err("totp_required") => {
+            // Password was correct; do not count against the limit.
+            if let Some(entry) = state.login_failures.lock().await.get_mut(&rl_key) {
+                if let Some(pos) = entry.iter().rposition(|ts| *ts == now) { entry.remove(pos); }
+            }
             return (
                 StatusCode::UNAUTHORIZED,
                 HeaderMap::new(),
@@ -952,7 +959,6 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
             );
         }
         Err(_) => {
-            state.login_failures.lock().await.entry(rl_key).or_default().push(now);
             record_audit(&req.username, "login-failed", "auth", false, "invalid credentials or 2FA");
             return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
         }
@@ -4173,7 +4179,12 @@ fn peer_proxy_path_allowed(info: &SessionInfo, method: &str, path: &str) -> bool
                 | ["vms", _, "snapshots" | "rrd"]
                 | ["containers", _, "snapshots" | "rrd"]
         );
-        if info.role == "PVEAuditor" || info.is_pve_admin() {
+        if info.role == "PVEAuditor" {
+            // Auditor read access never includes backup contents.
+            return safe_read_prefix
+                && !matches!(segs.as_slice(), ["backups", _, "files" | "download" | "download-file" | "config"]);
+        }
+        if info.is_pve_admin() {
             return safe_read_prefix;
         }
         return match segs.as_slice() {
@@ -4437,7 +4448,7 @@ async fn api_sync_backup(State(state): State<AppState>, headers: HeaderMap, Quer
 
 async fn api_list_backup_files(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), false) {
+    if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     match list_backup_files(q.storage.as_deref(), &name).await {
@@ -4453,7 +4464,7 @@ async fn api_inspect_backup_config(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), false) {
+    if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     match inspect_backup_config(q.storage.as_deref(), &name) {
@@ -4470,7 +4481,9 @@ async fn api_download_backup(
 ) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let st_acl = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &st_acl, false) {
+    // Backup contents are guest filesystems: read-only auditor access
+    // is not enough, require write-capable storage ACL.
+    if !info.is_pve_admin() && !can_access_object(&info, &st_acl, true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {st_acl}") }))).into_response();
     }
     let clean = match sanitize_filename(&name) {
@@ -4692,7 +4705,9 @@ async fn api_ct_rrd(State(state): State<AppState>, headers: HeaderMap, Path(name
 async fn api_download_backup_file(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<BackupFileQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let st_acl = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &st_acl, false) {
+    // Backup contents are guest filesystems: read-only auditor access
+    // is not enough, require write-capable storage ACL.
+    if !info.is_pve_admin() && !can_access_object(&info, &st_acl, true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {st_acl}") }))).into_response();
     }
     match extract_backup_file(q.storage.as_deref(), &name, &q.path).await {

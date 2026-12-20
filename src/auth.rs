@@ -596,11 +596,9 @@ pub fn can_access_object(info: &SessionInfo, object_path: &str, write: bool) -> 
         if !acl_matches_object_or_pool(a, object_path, &pools) {
             return false;
         }
-        let eff_role = if info.token_id.is_some() {
-            cap_role(&info.role, &a.role)
-        } else {
-            a.role.clone()
-        };
+        // ACL role is always capped by the principal's base role:
+        // a read-only auditor must not gain write via an ACL entry.
+        let eff_role = cap_role(&info.role, &a.role);
         if !write {
             return role_rank(&eff_role) >= 1;
         }
@@ -628,11 +626,9 @@ pub fn has_privilege(info: &SessionInfo, object_path: &str, priv_name: &str) -> 
         if !acl_matches_object_or_pool(a, object_path, &pools) {
             return false;
         }
-        let eff_role = if info.token_id.is_some() {
-            cap_role(&info.role, &a.role)
-        } else {
-            a.role.clone()
-        };
+        // ACL role is always capped by the principal's base role:
+        // a read-only auditor must not gain write via an ACL entry.
+        let eff_role = cap_role(&info.role, &a.role);
         role_has_privilege(&eff_role, object_path, priv_name)
     })
 }
@@ -1408,8 +1404,8 @@ pub fn create_user(req: CreateUserRequest) -> Result<(UserView, Option<String>, 
     if username == "root" {
         return Err("Cannot overwrite built-in root user".into());
     }
-    if req.password.len() < 4 {
-        return Err("Password must be at least 4 characters".into());
+    if req.password.len() < 8 {
+        return Err("Password must be at least 8 characters".into());
     }
     let role = normalize_role(&req.role)?;
     let mut list = load_users();
@@ -1564,8 +1560,8 @@ pub fn update_user(username: &str, req: UpdateUserRequest) -> Result<(UserView, 
     }
     if let Some(ref pass) = req.password {
         if !pass.is_empty() {
-            if pass.len() < 4 {
-                return Err("Password must be at least 4 characters".into());
+            if pass.len() < 8 {
+                return Err("Password must be at least 8 characters".into());
             }
             rec.password = hash_password(pass)?;
         }
