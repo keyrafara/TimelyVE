@@ -175,7 +175,7 @@ export function filterTaskList(tasks = []) {
 }
 
 export function renderTableFilter(tbodyId, placeholder = "Filter...") {
-  return `<input type="search" data-table-filter="${esc(tbodyId)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" style="min-height:28px;padding:0 8px;width:185px;" />`;
+  return `<input type="search" data-table-filter="${esc(tbodyId)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" />`;
 }
 
 export function openQuickFormModal(title, html) {
@@ -218,13 +218,13 @@ export function applyUiLang(lang) {
 export function renderTaskFilterBar() {
   const st = state.taskFilterStatus || "all";
   return `<div class="action-row">
-    <select id="task-filter-status" aria-label="Filter task status" style="min-height:28px;padding:0 8px;width:auto;">
+    <select id="task-filter-status" aria-label="Filter task status">
       <option value="all" ${st === "all" ? "selected" : ""}>All Status</option>
       <option value="running" ${st === "running" ? "selected" : ""}>Running</option>
       <option value="ok" ${st === "ok" ? "selected" : ""}>OK</option>
       <option value="error" ${st === "error" ? "selected" : ""}>Errors</option>
     </select>
-    <input id="task-filter-query" type="search" value="${esc(state.taskFilterQuery || "")}" placeholder="Filter action, target, message..." aria-label="Filter tasks" style="min-height:28px;padding:0 8px;width:210px;" />
+    <input id="task-filter-query" type="search" value="${esc(state.taskFilterQuery || "")}" placeholder="Filter tasks..." aria-label="Filter tasks" />
   </div>`;
 }
 
