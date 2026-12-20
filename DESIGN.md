@@ -39,16 +39,26 @@ SaaS dashboard.
 
 ## Dark variant
 
-Same language on deep brown: bg `#241a12`, cards `#32241a`, cream ink
-borders/shadows `#f3e5cf`, peach becomes `#4a2c22`, pink CTA unchanged.
-Designed, not inverted. Cream light is the primary face and default.
+Same language on warm near-black (v12 correction after Yar judged v11
+dark ugly): bg `#17100b`, cards `#281c13`, cream 2px borders
+`#e8d5b5`, **black** hard shadows (never cream — cream shadows made
+every surface glow muddy), peach `#47271f`, pink/orange/blue accents
+stay alive, controls inset darker than cards. Cream light remains the
+primary face and default.
+
+Layout proportions (v12): tree pane 208px, context pane 168px, content
+gets the room; a panel framing metric cards is a plain section (no
+double border/shadow nesting), metric cards carry the card treatment;
+mobile metrics are a compact 2-column grid, never tall slabs; tasks
+dock header 40px desktop / 44px mobile.
 
 ## Rules that stay
 
 - Function never changes for style; default guest bridge is vmbr1.
 - Mobile 360/390: one-row navbar, uniform 44px controls, zero
   overflow, nothing clipped at the edge.
-- CSS: one authority per property. The v11 layer in `app.css` owns
-  visuals/tokens; v8/v9 own layout repairs; v10 owns atomic controls.
+- CSS: one authority per property. The v12 layer at the end of `app.css` owns theme
+  surfaces, shell proportions, metric grids and dock; v11 owns the
+  AgentCake tokens; v10 owns atomic controls.
   Do not stack a new layer over a conflict — restate in place.
 - Status colours always pair with a text label.
