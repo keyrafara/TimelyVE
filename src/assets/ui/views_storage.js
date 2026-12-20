@@ -1,4 +1,4 @@
-import { api, esc, formatBytes, formatDateTime, formatTabTitle, ico, pct, peerFallbackRow, renderObjectAclSection, renderTableFilter, state, storageQS } from "./core.js?v=20261220j";
+import { api, esc, formatBytes, formatDateTime, formatTabTitle, ico, pct, peerFallbackRow, renderObjectAclSection, renderTableFilter, state, storageQS } from "./core.js?v=20261220k";
 
 export function renderStorageView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
