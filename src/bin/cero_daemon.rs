@@ -704,6 +704,7 @@ async fn main() {
         .route("/api/v1/storage/volumes/{name}", delete(api_delete_orphan_volume))
         .route("/api/v1/storage/snippets", get(api_list_snippets).post(api_save_snippet))
         .route("/api/v1/storage/snippets/{name}", get(api_read_snippet).delete(api_delete_snippet))
+        .layer(axum::middleware::from_fn(security_middleware))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
@@ -718,6 +719,44 @@ async fn main() {
         })
         .await
         .expect("cero-daemon error");
+}
+
+/// Security headers on every response + CSRF defense-in-depth:
+/// a mutating request that carries the session cookie AND an Origin
+/// header must be same-origin. API-token clients send no Origin and
+/// are unaffected; SameSite=Lax already blocks most cross-site POSTs,
+/// this closes the rest (e.g. same-site subdomain attacks).
+async fn security_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    if matches!(method, axum::http::Method::POST | axum::http::Method::PUT | axum::http::Method::DELETE | axum::http::Method::PATCH) {
+        let headers = req.headers();
+        let has_cookie = headers.get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .map(|c| c.contains("CeroSession="))
+            .unwrap_or(false);
+        if has_cookie {
+            if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+                let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+                let origin_host = origin.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+                if !host.is_empty() && !origin_host.eq_ignore_ascii_case(host) {
+                    return (StatusCode::FORBIDDEN, Json(json!({ "error": "Cross-origin request rejected" }))).into_response();
+                }
+            }
+        }
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"),
+    );
+    res
 }
 
 async fn require_auth(
@@ -973,6 +1012,18 @@ async fn serve_static_dir_asset(base_dir: &str, path: &str, missing_msg: &str) -
         return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
     }
     let full = std::path::Path::new(base_dir).join(clean);
+    // Canonicalize both sides so a symlink inside the asset dir cannot
+    // escape it (path traversal via planted symlink).
+    let (Ok(base_canon), Ok(full_canon)) = (
+        std::fs::canonicalize(base_dir),
+        std::fs::canonicalize(&full),
+    ) else {
+        return (StatusCode::NOT_FOUND, missing_msg.to_string()).into_response();
+    };
+    if !full_canon.starts_with(&base_canon) {
+        return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
+    }
+    let full = full_canon;
     let Ok(bytes) = tokio::fs::read(&full).await else {
         return (StatusCode::NOT_FOUND, missing_msg.to_string()).into_response();
     };
