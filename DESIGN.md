@@ -39,12 +39,14 @@ SaaS dashboard.
 
 ## Dark variant
 
-Same language on warm near-black (v12 correction after Yar judged v11
-dark ugly): bg `#17100b`, cards `#281c13`, cream 2px borders
-`#e8d5b5`, **black** hard shadows (never cream — cream shadows made
-every surface glow muddy), peach `#47271f`, pink/orange/blue accents
-stay alive, controls inset darker than cards. Cream light remains the
-primary face and default.
+Same language on **neutral charcoal** (v13: Yar judged v12 dark
+"tetep jelek dark mode kok kuning" — brown surfaces with glowing
+cream borders). Bg `#101012`, cards `#1d1d21`, measured light-grey
+2px borders `#b9b9c0`, **black** hard shadows, muted rose-grey hero
+`#2c2027`, warm-white text `#f6f3ee`, pink/orange/blue accents stay
+alive, controls inset darker than cards. The AgentCake character in
+dark comes from shape, radius, firm borders and accents — never a
+yellow/brown cast. Cream light remains the primary face and default.
 
 Layout proportions (v12): tree pane 208px, context pane 168px, content
 gets the room; a panel framing metric cards is a plain section (no
