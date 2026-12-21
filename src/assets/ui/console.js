@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261222c";
+import { $, api, esc, state } from "./core.js?v=20261222d";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -41,7 +41,7 @@ const TERM_KEYS = [
   ["up", "\u2191"], ["down", "\u2193"], ["left", "\u2190"], ["right", "\u2192"],
   ["home", "Home"], ["end", "End"], ["pgup", "PgUp"], ["pgdn", "PgDn"],
   ["ctrl-c", "^C"], ["ctrl-d", "^D"], ["ctrl-z", "^Z"], ["ctrl-l", "^L"],
-  ["paste", "Paste"],
+  ["paste", "Paste"], ["copy", "Copy"],
 ];
 
 export function renderShellPane(target) {
@@ -141,10 +141,10 @@ export async function connectShell(target) {
         fontFamily: TERM_FONT,
         fontSize: termFont,
         lineHeight: 1.3,
-        scrollback: 4000,
+        scrollback: 1000,
         cols: fitCols,
         rows: fitRows,
-        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458" },
+        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458", selectionBackground: "#e0a458", selectionForeground: "#101114", selectionInactiveBackground: "#8a6a3b" },
       });
       xtermTerm = term;
       term.open(box);
@@ -181,6 +181,16 @@ export async function connectShell(target) {
           // endlessly on phones. SIGWINCH alone redraws the prompt;
           // the backend width-gate handles desktop->mobile attach.
           if (dims === lastSent) return;
+          // Scrolling on a phone shows/hides the URL bar, which
+          // changes only the row count by a line or two. Resizing
+          // the PTY for that makes the shell redraw its prompt,
+          // appending lines to scrollback on every scroll — the
+          // scroll area grew forever and never reached an end.
+          // Like a real console, ignore small row-only changes;
+          // only a real geometry change (keyboard, rotate,
+          // fullscreen, width change) resizes the PTY.
+          const [pc, pr] = lastSent.split("x").map(Number);
+          if (c === pc && Math.abs(r - pr) <= 3) return;
           lastSent = dims;
           try { term.resize(c, r); } catch {}
           if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
@@ -268,6 +278,14 @@ export async function connectShell(target) {
     onVv();
   }
   if (usingXterm && term) {
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && (ev.key === "C" || ev.key === "c")) {
+        const sel = term.getSelection ? term.getSelection() : "";
+        if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+        return false;
+      }
+      return true;
+    });
     term.onData((d) => {
       if (ctrlArmed && d.length === 1) {
         const code = d.toUpperCase().charCodeAt(0);
