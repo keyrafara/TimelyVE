@@ -22,6 +22,7 @@ pub fn lookup(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/assets/ui/components.js" => Some(("application/javascript; charset=utf-8", include_bytes!("assets/ui/components.js"), false)),
         "/assets/baloo2.woff2" => Some(("font/woff2", include_bytes!("assets/baloo2.woff2"), true)),
         "/assets/nunito.woff2" => Some(("font/woff2", include_bytes!("assets/nunito.woff2"), true)),
+        "/assets/nerd-symbols.woff2" => Some(("font/woff2", include_bytes!("assets/nerd-symbols.woff2"), true)),
         "/assets/logo.png" => Some(("image/png", include_bytes!("assets/logo.png"), true)),
         "/assets/logo.svg" => Some(("image/svg+xml", include_bytes!("assets/logo.svg"), true)),
         "/assets/mascot.png" => Some(("image/png", include_bytes!("assets/mascot.png"), true)),

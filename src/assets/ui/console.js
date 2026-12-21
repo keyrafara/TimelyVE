@@ -61,7 +61,7 @@ export function renderShellPane(target) {
         ${TERM_KEYS.map(([k, label]) => `<button type="button" class="term-key" data-term-key="${k}" ${k === "ctrl" || k === "alt" ? 'aria-pressed="false"' : ""}>${label}</button>`).join("")}
       </div>
       <form id="shell-input-form" class="action-row" hidden>
-        <input id="shell-cmd-input" type="text" placeholder="Offline fallback: type command and press Enter..." style="flex:1;min-height:34px;padding:4px 10px;font-family:var(--font-mono);" />
+        <input id="shell-cmd-input" type="text" placeholder="Type command, press Enter" style="flex:1;min-height:34px;padding:4px 10px;font-family:var(--font-mono);" />
         <button type="submit" class="btn-primary btn-sm">Send</button>
       </form>
     </section>`;
@@ -78,11 +78,23 @@ export async function connectShell(target) {
   // Fit the terminal to the pane: smaller font on phones so columns
   // never overflow the right edge (was fixed 52+ cols at 13px).
   const termFont = (box.clientWidth || 720) < 520 ? 12 : 13;
-  const charW = termFont * 0.62;
+  const TERM_FONT = '"Nerd Symbols", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  // Measure the real glyph advance instead of guessing 0.62em: a wrong
+  // estimate makes the PTY wider than the pane and fastfetch/ASCII art
+  // gets cut at the right edge.
+  const measureCharW = () => {
+    try {
+      const cv = document.createElement("canvas").getContext("2d");
+      cv.font = `${termFont}px ${TERM_FONT}`;
+      const w = cv.measureText("MMMMMMMMMM").width / 10;
+      if (w > 4 && w < 20) return w;
+    } catch {}
+    return termFont * 0.6;
+  };
   const lineH = termFont * 1.3;
   const fitDims = () => ({
-    cols: Math.max(36, Math.floor(((box.clientWidth || 720) - 18) / charW)),
-    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 14) / lineH)),
+    cols: Math.max(36, Math.floor(((box.clientWidth || 720) - 26) / measureCharW())),
+    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 16) / lineH)),
   });
   const { cols: fitCols, rows: fitRows } = fitDims();
 
@@ -126,7 +138,7 @@ export async function connectShell(target) {
       if (fallbackForm) fallbackForm.hidden = true;
       term = new TermCtor({
         cursorBlink: true,
-        fontFamily: "IBM Plex Mono, monospace",
+        fontFamily: TERM_FONT,
         fontSize: termFont,
         lineHeight: 1.3,
         scrollback: 4000,
@@ -136,6 +148,8 @@ export async function connectShell(target) {
       });
       xtermTerm = term;
       term.open(box);
+      // Wheel over the terminal scrolls its scrollback only, never the panel.
+      box.addEventListener("wheel", (ev) => ev.stopPropagation(), { passive: true });
       term.focus();
       usingXterm = true;
     }
@@ -250,16 +264,19 @@ export async function connectShell(target) {
   ws.onopen = () => {
     if (ws !== shellWs) return;
     if (!usingXterm) appendShell(`[Connected to ${target}]\n`);
-    // Nudge the PTY size once so the guest redraws its login prompt /
-    // shell prompt immediately instead of a blank console until Enter.
     const { cols: c, rows: r } = fitDims();
-    try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
     if (usingXterm && term) { try { term.resize(c, r); term.focus(); } catch {} }
   };
+  let firstChunk = true;
   ws.onmessage = (ev) => {
     if (ws !== shellWs) return;
-    if (usingXterm && term && term === xtermTerm) term.write(ev.data);
-    else appendShell(ev.data);
+    let data = ev.data;
+    if (firstChunk && typeof data === "string") {
+      data = data.replace(/^(?:\r?\n|[ \t]+\r?\n)+/, "");
+      if (data) firstChunk = false;
+    }
+    if (usingXterm && term && term === xtermTerm) term.write(data);
+    else appendShell(data);
   };
   ws.onclose = () => {
     if (ws !== shellWs) return;

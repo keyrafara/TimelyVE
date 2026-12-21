@@ -1367,6 +1367,25 @@ fn console_retained() -> &'static Mutex<HashMap<(String, String), String>> {
     RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Replay must start at the first real line: leading blank lines (from a
+/// previous Enter/Ctrl+L redraw) push the login prompt below an empty
+/// first line and make the console look like it needs Enter first.
+fn trim_console_replay(raw: &str) -> String {
+    let mut rest = raw;
+    loop {
+        let trimmed = rest.trim_start_matches(['\r', '\n']);
+        // A line of only spaces/tabs followed by a newline is blank too.
+        let blank_line = trimmed
+            .find('\n')
+            .filter(|&i| trimmed[..i].trim().is_empty())
+            .map(|i| &trimmed[i + 1..]);
+        match blank_line {
+            Some(next) => rest = next,
+            None => return trimmed.to_string(),
+        }
+    }
+}
+
 async fn console_session_output(session: &Arc<ConsoleSession>, chunk: String) {
     if chunk.is_empty() { return; }
     {
@@ -1719,7 +1738,11 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // Replay scrollback first so the prompt is on screen immediately.
     // Owner only: another user who passed the same ACL must not inherit
     // what the owner already typed or scrolled back to.
-    let replay = if is_owner { session.buffer.lock().await.clone() } else { String::new() };
+    let replay = if is_owner {
+        trim_console_replay(&session.buffer.lock().await)
+    } else {
+        String::new()
+    };
     let had_replay = replay.chars().any(|c| c.is_alphanumeric());
     if had_replay {
         if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
@@ -5379,5 +5402,18 @@ mod console_banner_tests {
     fn inactive_filter_passes_everything() {
         let mut f = ConsoleBannerFilter::new(false);
         assert_eq!(f.feed("Connected to tty 0\r\n"), "Connected to tty 0\r\n");
+    }
+}
+
+#[cfg(test)]
+mod console_replay_tests {
+    use super::trim_console_replay;
+
+    #[test]
+    fn replay_starts_at_first_real_line() {
+        assert_eq!(trim_console_replay("\r\n\r\ntester login: "), "tester login: ");
+        assert_eq!(trim_console_replay("\n  \n\t\r\nroot@tester:~# "), "root@tester:~# ");
+        assert_eq!(trim_console_replay("tester login: "), "tester login: ");
+        assert_eq!(trim_console_replay("\r\n"), "");
     }
 }

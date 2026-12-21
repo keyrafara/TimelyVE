@@ -16,6 +16,13 @@
   font-display: swap;
 }
 @font-face {
+  font-family: "Nerd Symbols";
+  src: url("/assets/nerd-symbols.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
   font-family: "Nunito";
   src: url("/assets/nunito.woff2") format("woff2");
   font-weight: 400 800;
@@ -559,10 +566,10 @@ label { font-family: var(--font-display); font-size: 0.86rem; font-weight: 700; 
 .field-group { display: flex; flex-direction: column; gap: 5px; min-width: 0; margin-bottom: 12px; }
 .field-group > label { color: var(--text-muted); font-size: 0.8rem; font-weight: 700; }
 .field-group input, .field-group select, .field-group textarea, .field-group .kf-select { width: 100%; }
-.login-row input, .login-row select, .pve-search input { width: 100%; }
+.login-row input, .login-row select, .pve-search input { width: 100%; height: var(--btn-h); min-height: var(--btn-h); border-radius: var(--btn-r); box-shadow: var(--shadow-sm); }
 .field-group .kf-select { margin-bottom: 0; }
 .field-row { display: flex; flex-wrap: wrap; gap: 12px; }
-.field-row > .field-group { flex: 1 1 160px; margin-bottom: 0; }
+.field-row > .field-group { flex: 1 1 180px; min-width: min(180px, 100%); margin-bottom: 0; }
 .drawer-form {
   margin-bottom: 12px; padding: 16px;
   background: var(--surface-alt);
@@ -774,8 +781,10 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   box-shadow: var(--shadow-md);
   overflow: hidden;
 }
-.xterm-host { height: calc(100vh - 255px); min-height: 360px; padding: 8px 6px; }
-.xterm-host .xterm-viewport { overflow-y: auto !important; }
+.xterm-host { position: relative; height: calc(100vh - 255px); min-height: 360px; padding: 8px 6px; }
+.xterm-host .xterm { height: 100%; }
+.xterm-host .xterm-viewport { overflow-y: scroll !important; overscroll-behavior: contain; }
+.xterm-host .xterm-screen { margin: 0 auto; }
 .shell-box {
   height: calc(100vh - 255px); min-height: 360px; margin-bottom: 8px; padding: 10px;
   overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
@@ -786,6 +795,8 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   display: flex; flex-wrap: nowrap; gap: 6px;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
 }
 .term-toolbar::-webkit-scrollbar { display: none; }
 .term-key {
@@ -877,14 +888,16 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 .pve-topbar-left { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: var(--nav-gap); }
 .pve-topbar-right { display: flex; align-items: center; flex: 0 0 auto; gap: var(--nav-gap); }
 .brand { display: flex; align-items: center; flex: 0 0 auto; gap: 7px; height: var(--btn-h); }
-.login-mascot { display: block; width: 120px; height: 120px; margin: 0 auto 8px; background: #111; border: 3px solid #111; border-radius: 24px; box-shadow: 4px 4px 0 #111; padding: 6px; }
-.brand-logo { display: block; width: 30px; height: 30px; flex: 0 0 auto; background: #111; border: 2px solid #111; border-radius: 9px; padding: 1px; }
+/* Logo chip: ONE border from the design system, mascot padded inside the
+   asset itself, so no double frame in light or dark. */
+.login-mascot { display: block; width: 132px; height: 132px; margin: 0 auto 8px; object-fit: contain; background: #000; border: 3px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-md); padding: 2px; }
+.brand-logo { display: block; width: var(--btn-h); height: var(--btn-h); box-shadow: var(--shadow-sm); flex: 0 0 auto; object-fit: contain; background: #000; border: 2px solid var(--border); border-radius: 9px; padding: 2px; }
 .brand-name { display: inline-flex; align-items: baseline; font-size: 1.25rem; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; }
 .brand-name strong { font-weight: 800; }
 .brand-name span { color: var(--text); font-weight: 800; margin-left: 3px; }
-.version-tag { flex: 0 0 auto; height: 24px; font-family: var(--font-mono); font-size: 0.74rem; }
+.version-tag { flex: 0 0 auto; height: var(--btn-h); min-height: var(--btn-h); padding: 0 12px; border-width: 3px; border-radius: var(--btn-r); box-shadow: var(--shadow-sm); font-family: var(--font-mono); font-size: 0.74rem; }
 .pve-search { position: relative; flex: 1 1 auto; max-width: 440px; min-width: 0; }
-.pve-search input { width: 100%; }
+.pve-search input { width: 100%; height: var(--btn-h); min-height: var(--btn-h); border-radius: var(--btn-r); box-shadow: var(--shadow-sm); }
 #open-tree-btn, #search-toggle-btn, #close-tree-btn { flex: 0 0 auto; }
 .menu-wrap { position: relative; }
 .mobile-only { display: none; }
@@ -950,6 +963,12 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   background: var(--ink); color: var(--paper); box-shadow: var(--shadow-sm);
 }
 .tree-row.active *, .tree-item.active *, .ctx-row.active *, .ctx-item.active * { color: var(--paper); }
+/* Selected row stays one solid colour on hover: inner buttons must not
+   paint a grey half over the ink ground (white text on grey was unreadable) */
+.tree-row.active:hover, .tree-item.active:hover, .ctx-row.active:hover,
+.ctx-item.active:hover, .ctx-row.active .ctx-item:hover { background: var(--ink); }
+.tree-row.active .tree-item-btn:hover, .tree-row.active .tree-caret:hover,
+.ctx-row.active .tree-caret:hover { background: transparent; }
 .tree-item span, .tree-item-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-caret {
   width: 28px; min-width: 28px; min-height: 34px; padding: 0 3px;
@@ -969,18 +988,22 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 .tree-view-select.kf-select { flex: 1 1 auto; min-width: 0; height: auto; min-height: 0; padding: 0; }
 
 /* --- Context rows / chips (uniform height everywhere) --- */
+/* Every context item is the same full width; a group chevron sits inside
+   the item at its right edge instead of stealing width beside it. */
 .ctx-row {
-  display: flex; align-items: center; gap: 2px;
-  width: 100%; min-height: 36px; padding: 0 4px 0 0;
-  border: 2px solid transparent; border-radius: var(--r-sm);
+  position: relative;
+  display: flex; align-items: center;
+  width: 100%; min-height: 36px; padding: 0;
+  border: none; border-radius: var(--r-sm);
 }
-.ctx-row:hover { background: var(--smoke); }
-.ctx-row .ctx-item { flex: 1 1 auto; min-width: 0; }
-/* label yields to the row: it ellipsizes inside its own button instead of
-   painting over the submenu chevron, which stays pinned to the right edge */
+.ctx-row .ctx-item { flex: 1 1 auto; width: 100%; min-width: 0; padding-right: 38px; }
 .ctx-item { overflow: hidden; padding: 0 9px; gap: 6px; font-size: 0.83rem; }
 .ctx-item span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctx-row .tree-caret { flex: 0 0 auto; }
+.ctx-row .tree-caret {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  z-index: 1; color: inherit;
+}
+.ctx-row.active .tree-caret { color: var(--paper); }
 .ctx-item.ctx-child { padding-left: 30px; min-height: 34px; font-size: 0.82rem; color: var(--text-muted); }
 .ctx-item.ctx-child.active { color: var(--paper); }
 
@@ -1333,16 +1356,55 @@ body.popout-mode #main-toolbar { display: none !important; }
   .modal-footer { margin: 4px -14px -14px; padding: 12px 14px; flex-wrap: wrap; gap: 8px; }
   .modal-wizard:has(.wiz-panel) .modal-footer { margin: 0; padding: 12px 2px 0; }
   .modal-footer > button { flex: 1 1 0; min-height: 44px; }
-  .field-row { flex-direction: column; gap: 10px; }
-  /* Datacenter Search mobile: filters left-aligned full width, table fits
-     with Status visible (Tags/Details fold away on the phone) */
-  .dc-search-filters { flex-direction: column; align-items: stretch !important; }
-  .dc-search-filters > .field-group { flex: 1 1 auto; width: 100%; text-align: left; }
-  .dc-search-filters label { text-align: left; }
-  .dc-search-filters input, .dc-search-filters select, .dc-search-filters .kf-select { width: 100%; }
+  /* GLOBAL form fix: every .field-row form carries inline align-items:end
+     (bottom-align in the desktop row). Once the row becomes a column that
+     same "end" right-aligns and shrinks every field on every page, so the
+     column direction must stretch, at component level, once. */
+  .field-row { flex-direction: column; align-items: stretch !important; gap: 10px; }
+  .field-row > .field-group, .field-row > label, .field-row > .check-row {
+    flex: 0 0 auto; width: 100%; margin: 0; text-align: left;
+  }
+  .field-group label { text-align: left; }
+  .field-group input, .field-group select, .field-group textarea,
+  .field-group .kf-select, .field-group .kf-select-btn { width: 100% !important; }
+  .field-row > button, .field-row > .btn-primary, .field-row > .btn-secondary {
+    flex: 0 0 auto; width: 100%; min-height: 44px;
+    white-space: normal; overflow: visible; text-overflow: clip;
+  }
+  /* Any action row that holds a field stacks the same way (cluster create,
+     shell fallback, tag colors, search filters); button-only rows keep
+     wrapping side by side. */
+  .action-row:has(> input), .action-row:has(> select), .action-row:has(> .field-group),
+  form.action-row:has(> input), form.action-row:has(> select) {
+    flex-direction: column; align-items: stretch; width: 100%;
+  }
+  .action-row:has(> input) > input, .action-row:has(> select) > select,
+  .action-row:has(> .field-group) > .field-group,
+  .action-row:has(> input) > button, .action-row:has(> select) > button {
+    flex: 0 0 auto; width: 100% !important; min-width: 0; max-width: 100%;
+  }
+  .panel-head .action-row:has(> input), .panel-head .action-row:has(> select) {
+    flex-direction: column; align-items: stretch; width: 100%;
+  }
+  .panel-head .action-row:has(> input) > button { flex: 0 0 auto; width: 100%; }
+  /* Buttons never clip their label on the phone: wrap instead of ellipsis */
+  .panel .action-row > button, .panel-head .action-row > button {
+    height: auto; white-space: normal; overflow: visible; text-overflow: clip;
+    line-height: 1.25; padding-top: 8px; padding-bottom: 8px;
+  }
+  /* Tables: a wide table scrolls horizontally with the edge fade as the
+     affordance, instead of squeezing columns until text is cut. Key-value,
+     network and search tables are designed to fit and stay fixed. */
+  .table-wrap table { min-width: 600px; }
+  .table-wrap table.kv-table, .table-wrap table.net-table,
+  .dc-search-table table, .dock-body table { min-width: 0; }
+  .table-wrap td { overflow-wrap: break-word; }
+  .table-wrap td code { overflow-wrap: anywhere; }
+  /* Datacenter Search mobile: table fits with Status visible
+     (Tags/Details fold away on the phone), cells wrap, never clip */
   .dc-search-table { -webkit-mask-image: none; mask-image: none; overflow-x: hidden; }
   .dc-search-table table { table-layout: fixed; width: 100%; }
-  .dc-search-table th, .dc-search-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-search-table th, .dc-search-table td { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
   .dc-search-table th:nth-child(4), .dc-search-table td:nth-child(4),
   .dc-search-table th:nth-child(6), .dc-search-table td:nth-child(6),
   .dc-search-table th:nth-child(7), .dc-search-table td:nth-child(7) { display: none; }
