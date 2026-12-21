@@ -1353,6 +1353,17 @@ struct ConsoleSession {
     /// output (cursor-positioned fastfetch etc.) into a narrow phone
     /// terminal clips it at the right edge, so replay is width-gated.
     cols: Mutex<u16>,
+    rows: Mutex<u16>,
+    /// Attach generation: only the newest attach by the owner may
+    /// resize or write. A desktop tab left open and a phone attach
+    /// otherwise fight over the PTY size, SIGWINCH-redrawing the
+    /// prompt endlessly on the phone.
+    attach_gen: std::sync::atomic::AtomicU64,
+    /// Last forced-redraw time, rate-limiting the fallback below so
+    /// a reconnect loop cannot Enter-spam the guest.
+    last_redraw: Mutex<Option<std::time::Instant>>,
+    last_resize: Mutex<Option<std::time::Instant>>,
+    pending_resize: Mutex<Option<(u16, u16)>>,
 }
 
 fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
@@ -1713,6 +1724,11 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 alive: std::sync::atomic::AtomicBool::new(true),
                 owner: viewer.clone(),
                 cols: Mutex::new(retained_cols),
+                rows: Mutex::new(rows),
+                attach_gen: std::sync::atomic::AtomicU64::new(0),
+                last_redraw: Mutex::new(None),
+                last_resize: Mutex::new(None),
+                pending_resize: Mutex::new(None),
             });
             created_new = true;
             console_sessions().lock().await.insert(target.clone(), sess.clone());
@@ -1788,6 +1804,11 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // Only the user who owns the PTY may replay history, resize it or
     // type into it; everyone else who passed the same ACL is read-only.
     let is_owner = session.owner == viewer;
+    let my_gen = if is_owner {
+        session.attach_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    } else {
+        0
+    };
 
     if created_new {
         // Self-heal: a fresh session that dies immediately (stale TTY
@@ -1850,18 +1871,29 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     }
     session.subscribers.lock().await.push(tx);
     if is_owner {
+        let dims_changed = *session.cols.lock().await != cols || *session.rows.lock().await != rows;
         *session.cols.lock().await = cols;
-        if let Some(pid) = session.child_pid {
-            resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
+        *session.rows.lock().await = rows;
+        if dims_changed {
+            if let Some(pid) = session.child_pid {
+                resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
+            }
         }
     }
-    if is_owner && !had_replay {
+    let redraw_allowed = {
+        let mut last = session.last_redraw.lock().await;
+        let ok = last.map(|t| t.elapsed() > std::time::Duration::from_secs(30)).unwrap_or(true);
+        if ok { *last = Some(std::time::Instant::now()); }
+        ok
+    };
+    if is_owner && !had_replay && redraw_allowed {
         // First attach to an already-logged-in TTY: nothing will print
         // until input arrives. Force a redraw without executing
         // anything: two-step resize raises SIGWINCH (bash/getty redraw
         // the prompt); if still silent, one Ctrl+L (redraw in shells
         // and pagers, ignored at login prompts).
         let sess = session.clone();
+        let target_is_lxc = target.starts_with("lxc:") || target.contains(":lxc:");
         // Baseline: only output arriving AFTER this attach counts as a
         // redraw. The retained buffer may hold wide-desktop history
         // that we deliberately did not replay to this narrow terminal.
@@ -1886,8 +1918,11 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 // getty ignores SIGWINCH and Ctrl+L at the login
                 // prompt. Ctrl+U first discards any half-typed line
                 // so the Enter cannot execute it, then Enter makes
-                // getty/shell print a fresh prompt.
-                if !grew(&sess.buffer.lock().await) {
+                // getty print a fresh prompt. LXC getty targets
+                // only: a host shell redraws on SIGWINCH/Ctrl+L, and
+                // an Enter there is exactly the repeating-prompt
+                // spam seen on phones.
+                if target_is_lxc && !grew(&sess.buffer.lock().await) {
                     let mut stdin = sess.stdin.lock().await;
                     let _ = stdin.write_all(&[0x15, b'\r']).await;
                     let _ = stdin.flush().await;
@@ -1903,30 +1938,76 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     });
     let sess_in = session.clone();
     let can_write = is_owner;
+    let is_active = move |sess: &ConsoleSession| {
+        can_write && sess.attach_gen.load(std::sync::atomic::Ordering::SeqCst) == my_gen
+    };
     let mut in_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Text(txt) => {
                     if let Some(dim) = txt.strip_prefix("\x1bcero-resize:") {
-                        // Resizing also changes the owner's terminal.
-                        if !can_write { continue; }
+                        // Only the newest owner attach may resize; a
+                        // stale desktop tab must not fight the phone.
+                        if !is_active(&sess_in) { continue; }
                         if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), sess_in.child_pid) {
                             if let (Ok(c), Ok(r)) = (cs.parse::<u16>(), rs.parse::<u16>()) {
-                                *sess_in.cols.lock().await = c.clamp(20, 300);
-                                resize_pty_tree(pid, c.clamp(20, 300), r.clamp(10, 120));
+                                let (c, r) = (c.clamp(20, 300), r.clamp(10, 120));
+                                if *sess_in.cols.lock().await == c && *sess_in.rows.lock().await == r {
+                                    continue;
+                                }
+                                // Coalesce resize storms (mobile keyboard /
+                                // visualViewport oscillation): at most one
+                                // PTY resize per 800ms, latest size wins
+                                // and is applied after the burst quiets.
+                                // Each SIGWINCH redraws the shell prompt,
+                                // so an uncoalesced storm looks like
+                                // endless Enter on the phone.
+                                let now = std::time::Instant::now();
+                                let mut last = sess_in.last_resize.lock().await;
+                                let too_soon = last.map(|t| now.duration_since(t) < std::time::Duration::from_millis(800)).unwrap_or(false);
+                                if too_soon {
+                                    let mut pend = sess_in.pending_resize.lock().await;
+                                    let first_pending = pend.is_none();
+                                    *pend = Some((c, r));
+                                    drop(pend);
+                                    drop(last);
+                                    if first_pending {
+                                        let sess2 = sess_in.clone();
+                                        let gen2 = my_gen;
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+                                            if sess2.attach_gen.load(std::sync::atomic::Ordering::SeqCst) != gen2 { return; }
+                                            let pend = sess2.pending_resize.lock().await.take();
+                                            if let Some((c, r)) = pend {
+                                                if *sess2.cols.lock().await == c && *sess2.rows.lock().await == r { return; }
+                                                *sess2.cols.lock().await = c;
+                                                *sess2.rows.lock().await = r;
+                                                *sess2.last_resize.lock().await = Some(std::time::Instant::now());
+                                                if let Some(pid) = sess2.child_pid { resize_pty_tree(pid, c, r); }
+                                            }
+                                        });
+                                    }
+                                    continue;
+                                }
+                                *last = Some(now);
+                                drop(last);
+                                *sess_in.pending_resize.lock().await = None;
+                                *sess_in.cols.lock().await = c;
+                                *sess_in.rows.lock().await = r;
+                                resize_pty_tree(pid, c, r);
                             }
                         }
                         continue;
                     }
-                    // Read-only mirror: a viewer must never reach the
-                    // owner's PTY (H2 - no hijacking a root session).
-                    if !can_write { continue; }
+                    // Read-only mirror: a viewer (or a superseded
+                    // owner attach) must never reach the PTY.
+                    if !is_active(&sess_in) { continue; }
                     let mut stdin = sess_in.stdin.lock().await;
                     if stdin.write_all(txt.as_bytes()).await.is_err() { break; }
                     let _ = stdin.flush().await;
                 }
                 Message::Binary(b) => {
-                    if !can_write { continue; }
+                    if !is_active(&sess_in) { continue; }
                     let mut stdin = sess_in.stdin.lock().await;
                     if stdin.write_all(&b).await.is_err() { break; }
                     let _ = stdin.flush().await;
