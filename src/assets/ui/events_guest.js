@@ -1,5 +1,5 @@
-import { $, api, esc, flash, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261221q";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261221q";
+import { $, api, esc, flash, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222a";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222a";
 
 export async function handleGuestClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;

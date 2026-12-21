@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261221q";
+import { $, api, esc, state } from "./core.js?v=20261222a";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -150,7 +150,10 @@ export async function connectShell(target) {
       term.open(box);
       // Wheel over the terminal scrolls its scrollback only, never the panel.
       box.addEventListener("wheel", (ev) => ev.stopPropagation(), { passive: true });
-      term.focus();
+      // No auto-focus on touch devices: it pops the keyboard open,
+      // visualViewport oscillates, and the resize/redraw chain made
+      // the prompt repeat endlessly on phones. Tap focuses instead.
+      if (!window.matchMedia("(pointer: coarse)").matches) term.focus();
       usingXterm = true;
     }
   } catch {
@@ -164,23 +167,26 @@ export async function connectShell(target) {
   if (usingXterm && term) {
     if (typeof ResizeObserver !== "undefined") {
       let rTimer = null;
-      let lastCols = fitCols;
+      let lastSent = `${fitCols}x${fitRows}`;
       shellResizeObs = new ResizeObserver(() => {
         if (ws !== shellWs || term !== xtermTerm) return;
         clearTimeout(rTimer);
         rTimer = setTimeout(() => {
           const { cols: c, rows: r } = fitDims();
-          const bigChange = Math.abs(c - lastCols) > 8;
-          lastCols = c;
+          const dims = `${c}x${r}`;
+          // Mobile layout jitter (URL bar, keyboard, scrollbar)
+          // fires RO repeatedly; only a real dimension change may
+          // reach the PTY, and never with an automatic Ctrl+L —
+          // that clear/redraw cycle is what repeated the prompt
+          // endlessly on phones. SIGWINCH alone redraws the prompt;
+          // the backend width-gate handles desktop->mobile attach.
+          if (dims === lastSent) return;
+          lastSent = dims;
           try { term.resize(c, r); } catch {}
           if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
-            ws.send(`\x1bcero-resize:${c}x${r}`);
-            // Cursor-positioned output (fastfetch) cannot reflow to a
-            // much narrower terminal; clear and let the guest redraw
-            // its prompt at the new width instead of clipped fragments.
-            if (bigChange) { try { term.clear(); } catch {} ws.send("\x0c"); }
+            ws.send(`\x1bcero-resize:${dims}`);
           }
-        }, 120);
+        }, 250);
       });
       shellResizeObs.observe(box);
     }
@@ -247,9 +253,14 @@ export async function connectShell(target) {
   // Keep the prompt above the phone keyboard: size the pane from the
   // visual viewport and let the ResizeObserver refit the TTY.
   if (window.visualViewport && panel) {
+    let lastVvH = 0;
     const onVv = () => {
       if (ws !== shellWs) { window.visualViewport.removeEventListener("resize", onVv); return; }
       const vv = window.visualViewport;
+      // Ignore small vv jitter (URL bar show/hide): reacting to it
+      // resized the pane, which moved the vv again — a loop.
+      if (Math.abs(vv.height - lastVvH) < 40) return;
+      lastVvH = vv.height;
       panel.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
       panel.classList.toggle("kb-open", vv.height < window.innerHeight * 0.82);
     };
@@ -275,7 +286,7 @@ export async function connectShell(target) {
     // Old-UI mechanism: nudge the PTY size once on open so the guest
     // redraws its prompt immediately instead of a blank console.
     try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
-    if (usingXterm && term) { try { term.resize(c, r); term.focus(); } catch {} }
+    if (usingXterm && term) { try { term.resize(c, r); if (!window.matchMedia("(pointer: coarse)").matches) term.focus(); } catch {} }
   };
   // Swallow leading blank lines/ANSI/control echoes until the first
   // visible character, across chunk boundaries. Byte-exact live getty

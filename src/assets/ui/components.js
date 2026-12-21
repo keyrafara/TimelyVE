@@ -26,6 +26,26 @@ function closePopup() {
   openPopup = null;
 }
 
+// A modal <dialog> opened with showModal() lives in the browser top
+// layer: anything appended to <body> paints UNDER it no matter the
+// z-index (the wizard template dropdown hid behind the wizard).
+// Popups therefore mount inside the open dialog that owns their
+// trigger, falling back to body outside modals.
+function popupHost(el) {
+  return el?.closest?.("dialog[open]") || document.body;
+}
+
+// position:fixed inside a modal dialog is offset by the dialog's
+// containing block (transform/animation), so set the viewport
+// coordinates, measure the error, and correct by the delta.
+function placeFixed(el, x, y) {
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  const r = el.getBoundingClientRect();
+  if (Math.abs(r.left - x) > 0.5) el.style.left = `${x - (r.left - x)}px`;
+  if (Math.abs(r.top - y) > 0.5) el.style.top = `${y - (r.top - y)}px`;
+}
+
 document.addEventListener("pointerdown", (e) => {
   if (openPopup && !openPopup.wrap.contains(e.target) && !openPopup.list.contains(e.target)) closePopup();
 }, true);
@@ -121,7 +141,9 @@ function enhanceSelect(sel) {
       });
       list.appendChild(item);
     });
-    document.body.appendChild(list);
+    const host = popupHost(btn);
+    host.appendChild(list);
+    if (host !== document.body) host.addEventListener("close", closePopup, { once: true });
     const r = btn.getBoundingClientRect();
     const maxH = Math.min(320, window.innerHeight - 24);
     list.style.minWidth = `${r.width}px`;
@@ -129,10 +151,9 @@ function enhanceSelect(sel) {
     list.style.maxHeight = `${maxH}px`;
     const lh = Math.min(list.scrollHeight, maxH);
     const below = window.innerHeight - r.bottom;
-    list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - list.offsetWidth - 8))}px`;
-    list.style.top = below >= lh + 8 || below >= r.top
-      ? `${r.bottom + 6}px`
-      : `${Math.max(8, r.top - lh - 6)}px`;
+    placeFixed(list,
+      Math.max(8, Math.min(r.left, window.innerWidth - list.offsetWidth - 8)),
+      below >= lh + 8 || below >= r.top ? r.bottom + 6 : Math.max(8, r.top - lh - 6));
     btn.setAttribute("aria-expanded", "true");
     openPopup = { wrap, btn, list };
     (activeEl || list.firstElementChild)?.focus();
@@ -170,11 +191,12 @@ function showTip(target) {
   tipEl.className = "kf-tooltip";
   tipEl.setAttribute("role", "tooltip");
   tipEl.textContent = target.dataset.kfTip;
-  document.body.appendChild(tipEl);
+  popupHost(target).appendChild(tipEl);
   const r = target.getBoundingClientRect();
   const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
-  tipEl.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - tw / 2, window.innerWidth - tw - 8))}px`;
-  tipEl.style.top = r.top - th - 8 >= 8 ? `${r.top - th - 8}px` : `${r.bottom + 8}px`;
+  placeFixed(tipEl,
+    Math.max(8, Math.min(r.left + r.width / 2 - tw / 2, window.innerWidth - tw - 8)),
+    r.top - th - 8 >= 8 ? r.top - th - 8 : r.bottom + 8);
   requestAnimationFrame(() => tipEl?.classList.add("is-visible"));
 }
 function hideTip() { tipEl?.remove(); tipEl = null; }
@@ -195,7 +217,17 @@ function enhanceTitle(el) {
 // auto-dismissing. flash() in ui/core.js keeps the no-slot fallback (it
 // routes the message into the view) and delegates rendering to here.
 export function showToast(msg, isErr = false, slot = null) {
-  const host = slot || document.getElementById("toast-slot");
+  let host = slot || document.getElementById("toast-slot");
+  const dlg = document.querySelector("dialog[open]");
+  if (!slot && dlg) {
+    // Toast slot in body paints under a showModal() dialog (top layer).
+    host = dlg.querySelector(":scope > .toast-slot");
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "toast-slot";
+      dlg.appendChild(host);
+    }
+  }
   if (!host) return false;
   const el = document.createElement("div");
   el.className = isErr ? "toast err" : "toast";
