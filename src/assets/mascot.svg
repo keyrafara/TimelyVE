@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+<g fill="none" stroke="#111111" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+<!-- clock C ring -->
+<path d="M379 91 A184 184 0 1 0 397 354 L354 329 A132 132 0 1 1 350 145 Z" fill="white"/>
+<!-- clock ticks -->
+<path d="M256 80v22 M110 256h22 M256 410v-18 M385 256h-18"/>
+<!-- hands -->
+<path d="M256 256 L190 188 M256 256 L316 196" stroke-width="15"/>
+<circle cx="256" cy="256" r="13" fill="white"/>
+<!-- face -->
+<ellipse cx="198" cy="269" rx="13" ry="19" fill="#111"/>
+<ellipse cx="305" cy="269" rx="13" ry="19" fill="#111"/>
+<path d="M232 300 Q256 326 280 300 Q278 337 256 337 Q234 337 232 300Z" fill="#111"/>
+<!-- bow tie -->
+<path d="M230 363 L252 376 L230 391 Q220 378 230 363Z M282 363 L260 376 L282 391 Q292 378 282 363Z" fill="#111"/>
+<circle cx="256" cy="377" r="8" fill="white"/>
+<!-- arms -->
+<path d="M100 300 Q65 314 75 350 Q83 374 111 369 M404 300 Q440 315 428 350 Q420 374 393 368"/>
+<path d="M75 349 Q58 343 61 326 Q64 313 77 317 Q83 300 98 309 Q112 320 99 337 Q91 350 75 349Z" fill="white"/>
+<path d="M428 349 Q445 343 442 326 Q439 313 426 317 Q420 300 405 309 Q391 320 404 337 Q412 350 428 349Z" fill="white"/>
+<!-- legs -->
+<path d="M205 409 L183 449 M307 409 L330 449"/>
+<!-- shoes -->
+<path d="M183 444 Q151 432 137 453 Q124 474 151 484 L205 484 Q220 475 207 457Z" fill="white"/>
+<path d="M330 444 Q361 432 375 453 Q388 474 361 484 L307 484 Q292 475 305 457Z" fill="white"/>
+<path d="M143 468h56 M316 468h56"/>
+<!-- small C opening accent -->
+<path d="M385 91l28 -15 M397 354l24 17" stroke-width="12"/>
+</g></svg>

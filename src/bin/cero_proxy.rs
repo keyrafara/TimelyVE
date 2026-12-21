@@ -175,7 +175,7 @@ where
             body.len()
         );
         let _ = client.write_all(resp.as_bytes()).await;
-        let _ = client.write_all(body).await;
+        let _ = client.write_all(&body).await;
         let _ = client.shutdown().await;
         return;
     }
@@ -240,7 +240,7 @@ fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
     out
 }
 
-fn match_static_asset(first_line: &str) -> Option<(&'static str, &'static [u8])> {
+fn match_static_asset(first_line: &str) -> Option<(&'static str, std::borrow::Cow<'static, [u8]>)> {
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let uri = parts.next().unwrap_or("");
@@ -248,7 +248,7 @@ fn match_static_asset(first_line: &str) -> Option<(&'static str, &'static [u8])>
         return None;
     }
     let path = uri.split('?').next().unwrap_or(uri);
-    cero_core::web_assets::lookup(path).map(|(ct, body, _)| (ct, body))
+    cero_core::web_assets::lookup_owned(path).map(|(ct, body, _)| (ct, body))
 }
 
 #[cfg(test)]

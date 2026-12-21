@@ -1,4 +1,4 @@
-# Shaq Cloud design system
+# Timely Cloud design system
 
 Rewritten 2026-12-21 at Yar's direction: "semua komponen keyrafara
 dipake kecuali logo, semua komponen web punya UI sendiri seperti
@@ -117,3 +117,6 @@ the tree becomes a backdrop drawer (`.pve-tree-pane.open`).
 - Mobile 360/390: one-row navbar, uniform 44px controls, nothing
   clipped at the edge.
 - Keep changes uncommitted for Yar's review unless he says otherwise.
+
+
+Logo Timely Cloud: maskot jam bulat ramah dengan ring C dan monogram T solid, digambar ulang sendiri sebagai SVG orisinal monochrome; adaptasi terinspirasi maskot jam untuk pemakaian pribadi, bukan komersial, bukan aset Marvel.
