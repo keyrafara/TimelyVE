@@ -1,11 +1,21 @@
 // Shaq Cloud component library — keyrafara design language, ported.
 // Every interactive atom renders with its own UI: select becomes a
 // custom listbox popup, title attributes become themed tooltips,
-// details/summary keeps native semantics with themed disclosure.
+// toast is a themed auto-dismissing card, details/summary keeps
+// native semantics with themed disclosure.
 // The native <select> stays in the DOM (visually hidden) so form
 // submission, .value reads and change listeners keep working exactly
 // as before; only the presentation is replaced. Same principle as
 // keyrafara's Checkbox/Disclosure components.
+//
+// Component inventory (UI lives in the app.css design system):
+//   select listbox ...... kf-select / kf-select-*        (this file)
+//   tooltip ............. kf-tooltip                     (this file)
+//   toast ............... showToast() -> .toast          (this file)
+//   dropdown ............ <details class="action-menu">  (app.js closes it)
+//   modal ............... <dialog class="modal">         (app.js / core.js)
+//   context menu ........ #tree-ctx-menu (.ctx-menu)     (app.js)
+//   form controls ....... native input/select/textarea   (app.css paints them)
 
 let openPopup = null;
 
@@ -179,6 +189,20 @@ function enhanceTitle(el) {
   el.addEventListener("focus", () => showTip(el));
   el.addEventListener("blur", hideTip);
   el.addEventListener("click", hideTip);
+}
+
+// Toast component: one themed card per message, stacked in #toast-slot,
+// auto-dismissing. flash() in ui/core.js keeps the no-slot fallback (it
+// routes the message into the view) and delegates rendering to here.
+export function showToast(msg, isErr = false, slot = null) {
+  const host = slot || document.getElementById("toast-slot");
+  if (!host) return false;
+  const el = document.createElement("div");
+  el.className = isErr ? "toast err" : "toast";
+  el.textContent = msg;
+  host.appendChild(el);
+  setTimeout(() => { el.remove(); }, 4500);
+  return true;
 }
 
 function scan(root) {
