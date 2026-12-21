@@ -1234,7 +1234,7 @@ async fn ws_shell(
     }
     let cols = q.cols.unwrap_or(100).clamp(40, 240);
     let rows = q.rows.unwrap_or(28).clamp(12, 100);
-    ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows)).into_response()
+    ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone())).into_response()
 }
 
 fn resize_pty_tree(root_pid: u32, cols: u16, rows: u16) {
@@ -1329,14 +1329,22 @@ impl ConsoleBannerFilter {
 /// Persistent console sessions keyed by target. The PTY process and a
 /// scrollback ring buffer survive WebSocket disconnects, so reopening a
 /// console replays the last screen (prompt included) instead of a blank
-/// terminal that only wakes up after Enter. Single-operator panel: all
-/// attaches to one target share the session, like Proxmox console.
+/// terminal that only wakes up after Enter.
+///
+/// One PTY per target: `lxc-console` grants a single holder per container
+/// TTY, so a second attach has to join the existing PTY instead of
+/// spawning its own. What differs per attach is the caller. `owner` is the
+/// username that created the PTY, and only that user may replay
+/// scrollback, resize the terminal or write to stdin. Anyone else who
+/// passes the same `VM.Console` ACL gets a view-only mirror of live
+/// output: no inheriting another user's root session, no scrollback (H2).
 struct ConsoleSession {
     stdin: Mutex<tokio::process::ChildStdin>,
     buffer: Mutex<String>,
     subscribers: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<String>>>,
     child_pid: Option<u32>,
     alive: std::sync::atomic::AtomicBool,
+    owner: String,
 }
 
 fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
@@ -1347,11 +1355,12 @@ fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
 
 const CONSOLE_BUFFER_CAP: usize = 128 * 1024;
 
-/// Last scrollback per target, kept after a session dies so the next
-/// attach replays the prompt instead of a blank terminal (getty does
-/// not redraw its login prompt for a fresh console attach).
-fn console_retained() -> &'static Mutex<HashMap<String, String>> {
-    static RETAINED: std::sync::OnceLock<Mutex<HashMap<String, String>>> =
+/// Last scrollback per (owner, target), kept after a session dies so the
+/// next attach by the same user replays the prompt instead of a blank
+/// terminal (getty does not redraw its login prompt for a fresh console
+/// attach). Keyed by owner: a different user must never receive it.
+fn console_retained() -> &'static Mutex<HashMap<(String, String), String>> {
+    static RETAINED: std::sync::OnceLock<Mutex<HashMap<(String, String), String>>> =
         std::sync::OnceLock::new();
     RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1468,7 +1477,7 @@ fn process_tree_pids(root: u32) -> Vec<u32> {
     seen
 }
 
-async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16) {
+async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String) {
     if let Some(vid_str) = target.strip_prefix("serial:") {
         let Ok(vid) = vid_str.parse::<u32>() else { return };
         let sock_path = vm_serial_path(vid);
@@ -1589,13 +1598,17 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             let Some(stdin) = child.stdin.take() else { return };
             let Some(mut stdout) = child.stdout.take() else { return };
             let Some(mut stderr) = child.stderr.take() else { return };
-            let retained = console_retained().lock().await.get(&target).cloned().unwrap_or_default();
+            // Scrollback is scoped to the user who owned the previous
+            // session: a fresh attach by anyone else starts empty.
+            let retained_key = (viewer.clone(), target.clone());
+            let retained = console_retained().lock().await.get(&retained_key).cloned().unwrap_or_default();
             let sess = Arc::new(ConsoleSession {
                 stdin: Mutex::new(stdin),
                 buffer: Mutex::new(retained),
                 subscribers: Mutex::new(Vec::new()),
                 child_pid,
                 alive: std::sync::atomic::AtomicBool::new(true),
+                owner: viewer.clone(),
             });
             created_new = true;
             console_sessions().lock().await.insert(target.clone(), sess.clone());
@@ -1626,6 +1639,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             {
                 let sess = sess.clone();
                 let target = target.clone();
+                let owner = sess.owner.clone();
                 tokio::spawn(async move {
                     // Track descendants while alive so nothing (notably
                     // lxc-console) is left holding the TTY after the
@@ -1653,7 +1667,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                     {
                         let buf = sess.buffer.lock().await.clone();
                         if !buf.is_empty() {
-                            console_retained().lock().await.insert(target.clone(), buf);
+                            console_retained().lock().await.insert((owner, target.clone()), buf);
                         }
                     }
                     console_session_output(&sess, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
@@ -1666,6 +1680,9 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             sess
         }
     };
+    // Only the user who owns the PTY may replay history, resize it or
+    // type into it; everyone else who passed the same ACL is read-only.
+    let is_owner = session.owner == viewer;
 
     if created_new {
         // Self-heal: a fresh session that dies immediately (stale TTY
@@ -1690,7 +1707,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 if let Some(name) = &lxc_name {
                     reap_orphan_lxc_consoles(Some(name)).await;
                 }
-                return Box::pin(handle_shell_socket(ws, target, cols, rows)).await;
+                return Box::pin(handle_shell_socket(ws, target, cols, rows, viewer.clone())).await;
             }
         }
     }
@@ -1698,16 +1715,27 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     let (mut ws_tx, mut ws_rx) = ws.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Replay scrollback first so the prompt is on screen immediately.
-    let replay = session.buffer.lock().await.clone();
+    // Owner only: another user who passed the same ACL must not inherit
+    // what the owner already typed or scrolled back to.
+    let replay = if is_owner { session.buffer.lock().await.clone() } else { String::new() };
     let had_replay = replay.chars().any(|c| c.is_alphanumeric());
     if had_replay {
         if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
     }
-    session.subscribers.lock().await.push(tx);
-    if let Some(pid) = session.child_pid {
-        resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+    if !is_owner {
+        let note = format!(
+            "\x1b[33m[Anda hanya melihat - sesi console ini milik \"{owner}\". Ketikan Anda tidak akan terkirim.]\x1b[0m\r\n",
+            owner = session.owner
+        );
+        if ws_tx.send(Message::Text(note.into())).await.is_err() { return; }
     }
-    if !had_replay {
+    session.subscribers.lock().await.push(tx);
+    if is_owner {
+        if let Some(pid) = session.child_pid {
+            resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+        }
+    }
+    if is_owner && !had_replay {
         // First attach to an already-logged-in TTY: nothing will print
         // until input arrives. Force a redraw without executing
         // anything: two-step resize raises SIGWINCH (bash/getty redraw
@@ -1749,11 +1777,14 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         }
     });
     let sess_in = session.clone();
+    let can_write = is_owner;
     let mut in_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Text(txt) => {
                     if let Some(dim) = txt.strip_prefix("\x1bcero-resize:") {
+                        // Resizing also changes the owner's terminal.
+                        if !can_write { continue; }
                         if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), sess_in.child_pid) {
                             if let (Ok(c), Ok(r)) = (cs.parse::<u16>(), rs.parse::<u16>()) {
                                 resize_pty_tree(pid, c.clamp(40, 300), r.clamp(10, 120));
@@ -1761,11 +1792,15 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                         }
                         continue;
                     }
+                    // Read-only mirror: a viewer must never reach the
+                    // owner's PTY (H2 - no hijacking a root session).
+                    if !can_write { continue; }
                     let mut stdin = sess_in.stdin.lock().await;
                     if stdin.write_all(txt.as_bytes()).await.is_err() { break; }
                     let _ = stdin.flush().await;
                 }
                 Message::Binary(b) => {
+                    if !can_write { continue; }
                     let mut stdin = sess_in.stdin.lock().await;
                     if stdin.write_all(&b).await.is_err() { break; }
                     let _ = stdin.flush().await;
