@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261221d";
+import { $, api, esc, state } from "./core.js?v=20261221i";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -94,7 +94,7 @@ export async function connectShell(target) {
   const lineH = termFont * 1.3;
   const fitDims = () => ({
     cols: Math.max(36, Math.floor(((box.clientWidth || 720) - 26) / measureCharW())),
-    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 16) / lineH)),
+    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 24) / lineH)),
   });
   const { cols: fitCols, rows: fitRows } = fitDims();
 
@@ -265,15 +265,24 @@ export async function connectShell(target) {
     if (ws !== shellWs) return;
     if (!usingXterm) appendShell(`[Connected to ${target}]\n`);
     const { cols: c, rows: r } = fitDims();
+    // Old-UI mechanism: nudge the PTY size once on open so the guest
+    // redraws its prompt immediately instead of a blank console.
+    try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
     if (usingXterm && term) { try { term.resize(c, r); term.focus(); } catch {} }
   };
-  let firstChunk = true;
+  // Swallow leading blank lines/ANSI until the first visible character,
+  // across chunk boundaries: getty answering the attach Enter prints
+  // "\r\n<host> login:" and chunks may split "\r" | "\n..." or carry
+  // ANSI before the newline, which a single-chunk trim misses and leaves
+  // the prompt on line two under an empty first line.
+  let seenVisible = false;
   ws.onmessage = (ev) => {
     if (ws !== shellWs) return;
     let data = ev.data;
-    if (firstChunk && typeof data === "string") {
-      data = data.replace(/^(?:\r?\n|[ \t]+\r?\n)+/, "");
-      if (data) firstChunk = false;
+    if (!seenVisible && typeof data === "string") {
+      data = data.replace(/^(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r|\n|[ \t]+(?=\r|\n|$))+/,"");
+      if (/[^\s\x1b]/.test(data)) seenVisible = true;
+      if (!data) return;
     }
     if (usingXterm && term && term === xtermTerm) term.write(data);
     else appendShell(data);

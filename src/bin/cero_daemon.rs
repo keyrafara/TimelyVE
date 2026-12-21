@@ -1373,9 +1373,34 @@ fn console_retained() -> &'static Mutex<HashMap<(String, String), String>> {
 /// previous Enter/Ctrl+L redraw) push the login prompt below an empty
 /// first line and make the console look like it needs Enter first.
 fn trim_console_replay(raw: &str) -> String {
+    // Drop leading blank lines even when ANSI sequences (clear screen,
+    // cursor show, SGR from a Ctrl+L redraw or getty) sit before or
+    // between them; a plain \r\n trim misses those and the prompt
+    // lands on line two under an empty first line.
     let mut rest = raw;
     loop {
-        let trimmed = rest.trim_start_matches(['\r', '\n']);
+        let mut t = rest;
+        loop {
+            if let Some(after) = t.strip_prefix('\x1b') {
+                if let Some(csi) = after.strip_prefix('[') {
+                    if let Some(end) = csi.find(|c: char| ('@'..='~').contains(&c)) {
+                        t = &csi[end + csi[end..].chars().next().map_or(1, |c| c.len_utf8())..];
+                        continue;
+                    }
+                } else if let Some(osc) = after.strip_prefix(']') {
+                    if let Some(end) = osc.find('\x07') {
+                        t = &osc[end + 1..];
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        let trimmed = t.trim_start_matches(['\r', '\n']);
+        if trimmed.starts_with('\x1b') && trimmed.len() < t.len() {
+            rest = trimmed;
+            continue;
+        }
         // A line of only spaces/tabs followed by a newline is blank too.
         let blank_line = trimmed
             .find('\n')
@@ -5417,5 +5442,7 @@ mod console_replay_tests {
         assert_eq!(trim_console_replay("\n  \n\t\r\nroot@tester:~# "), "root@tester:~# ");
         assert_eq!(trim_console_replay("tester login: "), "tester login: ");
         assert_eq!(trim_console_replay("\r\n"), "");
+        assert_eq!(trim_console_replay("\x1b[?25h\r\ntester login: "), "tester login: ");
+        assert_eq!(trim_console_replay("\x1b[H\x1b[2J\r\n\x1b[0mroot@tester:~# "), "root@tester:~# ");
     }
 }

@@ -806,6 +806,10 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 .term-key.armed { background: var(--ink); color: var(--paper); font-weight: 800; }
+@media (min-width: 900px) {
+  /* Desktop: every terminal key visible, never clipped behind a fade. */
+  .term-toolbar { flex-wrap: wrap; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+}
 .console-panel:fullscreen { background: var(--bg); padding: 12px; overflow: auto; }
 .console-panel:fullscreen .xterm-host, .console-panel:fullscreen .shell-box { flex: 1 1 auto; height: auto; min-height: 0; }
 
