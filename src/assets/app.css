@@ -1334,6 +1334,24 @@ body.popout-mode #main-toolbar { display: none !important; }
   .modal-wizard:has(.wiz-panel) .modal-footer { margin: 0; padding: 12px 2px 0; }
   .modal-footer > button { flex: 1 1 0; min-height: 44px; }
   .field-row { flex-direction: column; gap: 10px; }
+  /* Datacenter Search mobile: filters left-aligned full width, table fits
+     with Status visible (Tags/Details fold away on the phone) */
+  .dc-search-filters { flex-direction: column; align-items: stretch !important; }
+  .dc-search-filters > .field-group { flex: 1 1 auto; width: 100%; text-align: left; }
+  .dc-search-filters label { text-align: left; }
+  .dc-search-filters input, .dc-search-filters select, .dc-search-filters .kf-select { width: 100%; }
+  .dc-search-table { -webkit-mask-image: none; mask-image: none; overflow-x: hidden; }
+  .dc-search-table table { table-layout: fixed; width: 100%; }
+  .dc-search-table th, .dc-search-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-search-table th:nth-child(4), .dc-search-table td:nth-child(4),
+  .dc-search-table th:nth-child(6), .dc-search-table td:nth-child(6),
+  .dc-search-table th:nth-child(7), .dc-search-table td:nth-child(7) { display: none; }
+  .dc-search-table th:nth-child(1), .dc-search-table td:nth-child(1) { width: 20%; }
+  .dc-search-table th:nth-child(2), .dc-search-table td:nth-child(2) { width: 16%; }
+  .dc-search-table th:nth-child(3), .dc-search-table td:nth-child(3) { width: 30%; }
+  .dc-search-table th:nth-child(5), .dc-search-table td:nth-child(5) { width: 34%; }
+  .dc-search-table .status-tag { padding: 2px 7px; font-size: 0.74rem; }
+
   .field-row > .field-group { flex: 1 1 auto; }
   .wizard-tabs { overflow-x: auto; scrollbar-width: none;
     -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
