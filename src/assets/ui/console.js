@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261221j";
+import { $, api, esc, state } from "./core.js?v=20261221k";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
