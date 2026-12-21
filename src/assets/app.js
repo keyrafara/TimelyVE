@@ -1,17 +1,17 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261221j";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261221j";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261221j";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261221j";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261221j";
-import { renderVmView } from "./ui/views_vm.js?v=20261221j";
-import { renderCtView } from "./ui/views_ct.js?v=20261221j";
-import { renderStorageView } from "./ui/views_storage.js?v=20261221j";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261221j";
-import { bindWizards } from "./ui/wizards.js?v=20261221j";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261221j";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261221j";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261221j";
-import { initComponents } from "./ui/components.js?v=20261221j";
+import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261221k";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261221k";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261221k";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261221k";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261221k";
+import { renderVmView } from "./ui/views_vm.js?v=20261221k";
+import { renderCtView } from "./ui/views_ct.js?v=20261221k";
+import { renderStorageView } from "./ui/views_storage.js?v=20261221k";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261221k";
+import { bindWizards } from "./ui/wizards.js?v=20261221k";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261221k";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261221k";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261221k";
+import { initComponents } from "./ui/components.js?v=20261221k";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -366,12 +366,16 @@ async function refreshAll(silent = false) {
 function renderAuth() {
   const showLogin = state.authChecked && !state.authed;
   $("#login-screen").hidden = !showLogin;
+  const boot = $("#boot-screen");
+  if (boot) boot.hidden = state.authChecked;
   const shell = $("#app-shell");
   if (shell) {
-    shell.hidden = false;
+    // No dashboard before auth is verified: shell stays hidden
+    // (not merely inert/blurred) until authed.
+    shell.hidden = !state.authed;
     shell.inert = !state.authed;
   }
-  document.body.classList.toggle("auth-locked", showLogin);
+  document.body.classList.toggle("auth-locked", !state.authed);
   const profileWrap = $("#profile-menu-wrap");
   if (profileWrap) profileWrap.hidden = !state.authed;
   const createWrap = $("#create-menu-wrap");

@@ -769,9 +769,18 @@ dialog.modal[open] .modal-card { animation: kf-pop 0.2s cubic-bezier(0.22, 1, 0.
 .login-row label { font-size: 0.84rem; color: var(--text); }
 .login-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 3px solid var(--border); background: var(--smoke); }
 body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-select: none; }
+.boot-screen {
+  position: fixed; inset: 0; z-index: 210;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--mist) 1.3px, transparent 1.3px);
+  background-size: 24px 24px;
+}
 
 /* --- Console / terminal (stays dark and readable inside its panel) --- */
-.console-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.console-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; flex: 1 1 auto; min-height: 0; }
+.main-scroll:has(> .console-panel) { overflow: hidden; }
+.term-toolbar { flex: 0 0 auto; }
 .console-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .console-panel .console-head { margin-bottom: 0; }
 .console-target { font-family: var(--font-mono); font-size: 0.78rem; font-weight: 500; color: var(--text-muted); margin-left: 6px; }
@@ -781,12 +790,12 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
   box-shadow: var(--shadow-md);
   overflow: hidden;
 }
-.xterm-host { position: relative; height: calc(100vh - 255px); min-height: 360px; padding: 8px 6px; }
+.xterm-host { position: relative; flex: 1 1 auto; min-height: 0; padding: 8px 6px; }
 .xterm-host .xterm { height: 100%; }
 .xterm-host .xterm-viewport { overflow-y: scroll !important; overscroll-behavior: contain; }
 .xterm-host .xterm-screen { margin: 0; }
 .shell-box {
-  height: calc(100vh - 255px); min-height: 360px; margin-bottom: 8px; padding: 10px;
+  flex: 1 1 auto; min-height: 0; margin-bottom: 8px; padding: 10px;
   overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
   font-family: var(--font-mono); font-size: 0.82rem;
 }
@@ -1430,7 +1439,7 @@ body.popout-mode #main-toolbar { display: none !important; }
 
   /* Console: readable height, keyboard-open compensation */
   .vnc-screen { height: min(440px, 60vh); }
-  .xterm-host, .shell-box { height: min(460px, 46dvh); min-height: 240px; }
+  .xterm-host, .shell-box { min-height: 0; }
   .console-panel.kb-open .xterm-host,
   .console-panel.kb-open .shell-box { height: calc(var(--vvh, 100dvh) - 340px); min-height: 140px; }
   .term-key { height: 44px; min-width: 48px; }
