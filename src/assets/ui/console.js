@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261221k";
+import { $, api, esc, state } from "./core.js?v=20261221l";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -277,17 +277,18 @@ export async function connectShell(target) {
     try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
     if (usingXterm && term) { try { term.resize(c, r); term.focus(); } catch {} }
   };
-  // Swallow leading blank lines/ANSI until the first visible character,
-  // across chunk boundaries: getty answering the attach Enter prints
-  // "\r\n<host> login:" and chunks may split "\r" | "\n..." or carry
-  // ANSI before the newline, which a single-chunk trim misses and leaves
-  // the prompt on line two under an empty first line.
+  // Swallow leading blank lines/ANSI/control echoes until the first
+  // visible character, across chunk boundaries. Byte-exact live getty
+  // stream: Ctrl+L echoes "\x0c", then Ctrl+U+Enter answers
+  // "\x08 \x08\r\r\r\r\n<host> login: " — the backspace-space-backspace
+  // echo is not blank to a plain \r\n trim, so it survived and pushed
+  // the prompt to line two.
   let seenVisible = false;
   ws.onmessage = (ev) => {
     if (ws !== shellWs) return;
     let data = ev.data;
     if (!seenVisible && typeof data === "string") {
-      data = data.replace(/^(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r|\n|[ \t]+(?=\r|\n|$))+/,"");
+      data = data.replace(/^(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|[\x00-\x1a\x1c-\x1f\x7f]|[ \t]+(?=[\x00-\x1f\x7f]|$))+/,"");
       if (/[^\s\x1b]/.test(data)) seenVisible = true;
       if (!data) return;
     }

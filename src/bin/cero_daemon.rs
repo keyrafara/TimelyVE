@@ -1392,12 +1392,29 @@ fn trim_console_replay(raw: &str) -> String {
     if let Some(nl) = trimmed_end.rfind('\n') {
         let (head, tail) = trimmed_end.split_at(nl + 1);
         if !tail.trim().is_empty() {
-            let head_trimmed = head.trim_end_matches(['\r', '\n', ' ', '\t']);
-            // Only collapse when blank lines really sit before the
-            // final line (head ends with an empty line), otherwise
-            // this recurses forever on ordinary two-line buffers.
-            let blank_before_tail = head.ends_with("\n\n") || head.ends_with("\n\r\n") || head.ends_with("\r\n\r\n");
-            if blank_before_tail && !head_trimmed.is_empty() {
+            let head_trimmed = head.trim_end_matches(|c: char| {
+                c == ' ' || c == '\t' || (c.is_control() && c != '\x1b')
+            });
+            // Only collapse when a blank line really sits before the
+            // final line, otherwise this recurses forever on ordinary
+            // two-line buffers. A line holding only control echoes is
+            // blank too: getty answering the attach fallback prints
+            // "\x08 \x08\r\r\r\r\n<host> login: " (captured live from
+            // lxc-console), and that echo line pushes the prompt to
+            // line two if it survives.
+            let last_head_line = head
+                .trim_end_matches(['\r', '\n'])
+                .rsplit('\n')
+                .next()
+                .unwrap_or("");
+            let blank_before_tail = head.ends_with("\n\n")
+                || head.ends_with("\n\r\n")
+                || head.ends_with("\r\n\r\n")
+                || (!last_head_line.is_empty()
+                    && last_head_line
+                        .chars()
+                        .all(|c| c == ' ' || c == '\t' || (c.is_control() && c != '\x1b')));
+            if blank_before_tail && !head_trimmed.is_empty() && head_trimmed.len() < head.len() {
                 return trim_console_replay(&format!("{head_trimmed}\r\n{tail}"));
             }
         }
@@ -1425,15 +1442,24 @@ fn trim_console_replay(raw: &str) -> String {
             }
             break;
         }
-        let trimmed = t.trim_start_matches(['\r', '\n']);
+        // Control echoes count as blank: the live getty stream starts
+        // "\x0c\x08 \x08\r\r\r\r\n<host> login: " (Ctrl+L echo, then
+        // backspace-space-backspace from Ctrl+U), none of which a plain
+        // \r\n trim removes.
+        let trimmed = t.trim_start_matches(|c: char| c.is_control() && c != '\x1b');
         if trimmed.starts_with('\x1b') && trimmed.len() < t.len() {
             rest = trimmed;
             continue;
         }
-        // A line of only spaces/tabs followed by a newline is blank too.
+        // A line of only spaces/tabs/control echoes followed by a
+        // newline is blank too.
         let blank_line = trimmed
             .find('\n')
-            .filter(|&i| trimmed[..i].trim().is_empty())
+            .filter(|&i| {
+                trimmed[..i]
+                    .chars()
+                    .all(|c| c == ' ' || c == '\t' || (c.is_control() && c != '\x1b'))
+            })
             .map(|i| &trimmed[i + 1..]);
         match blank_line {
             Some(next) => rest = next,
@@ -5494,5 +5520,15 @@ mod console_replay_tests {
         assert_eq!(trim_console_replay("\x1b[H\x1b[2J\r\n\x1b[0mroot@tester:~# "), "root@tester:~# ");
         assert_eq!(trim_console_replay("old wide output\r\n\x1b[H\x1b[2J\r\n\r\ntester login: "), "tester login: ");
         assert_eq!(trim_console_replay("cmd\r\nout\r\n\r\n\r\nroot@tester:~# "), "cmd\r\nout\r\nroot@tester:~# ");
+        // Byte-exact live getty stream captured from lxc-console:
+        // Ctrl+L echo, then Ctrl+U+Enter answer.
+        assert_eq!(
+            trim_console_replay("\x0c\x08 \x08\r\r\r\r\ngettyprobe login: "),
+            "gettyprobe login: "
+        );
+        assert_eq!(
+            trim_console_replay("old\r\n\x08 \x08\r\r\r\r\ntester login: "),
+            "old\r\ntester login: "
+        );
     }
 }
