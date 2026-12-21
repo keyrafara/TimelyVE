@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261221o";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261221o";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261221p";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261221p";
 
 // Default guest bridge: vmbr1 (isolated guest network) when present,
 // otherwise the first bridge (vmbr0 on a plain install).
