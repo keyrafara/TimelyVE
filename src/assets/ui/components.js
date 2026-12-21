@@ -145,9 +145,8 @@ function enhanceSelect(sel) {
     host.appendChild(list);
     if (host !== document.body) host.addEventListener("close", closePopup, { once: true });
     const r = btn.getBoundingClientRect();
-    const maxH = Math.min(320, window.innerHeight - 24);
-    list.style.minWidth = `${r.width}px`;
-    list.style.maxWidth = `${Math.min(Math.max(r.width, 200), window.innerWidth - 16)}px`;
+    const maxH = Math.min(264, Math.floor(window.innerHeight * 0.45), window.innerHeight - 24);
+    list.style.width = `${Math.min(r.width, window.innerWidth - 16)}px`;
     list.style.maxHeight = `${maxH}px`;
     const lh = Math.min(list.scrollHeight, maxH);
     const below = window.innerHeight - r.bottom;
