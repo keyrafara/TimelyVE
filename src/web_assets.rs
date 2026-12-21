@@ -26,7 +26,8 @@ pub fn lookup(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/assets/logo.svg" => Some(("image/svg+xml", include_bytes!("assets/logo.svg"), true)),
         "/assets/mascot.png" => Some(("image/png", include_bytes!("assets/mascot.png"), true)),
         "/assets/mascot.svg" => Some(("image/svg+xml", include_bytes!("assets/mascot.svg"), true)),
-        "/assets/favicon.ico" => Some(("image/x-icon", include_bytes!("assets/favicon.ico"), true)),
+        "/assets/favicon.ico" | "/favicon.ico" => Some(("image/x-icon", include_bytes!("assets/favicon.ico"), true)),
+        "/apple-touch-icon.png" => Some(("image/png", include_bytes!("assets/apple-touch-icon.png"), true)),
         "/assets/open-sans-latin.woff2" => Some(("font/woff2", include_bytes!("assets/open-sans-latin.woff2"), true)),
         _ => None,
     }
