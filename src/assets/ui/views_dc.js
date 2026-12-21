@@ -162,7 +162,7 @@ export function renderDatacenterView(t, host, toolbar) {
             ${
                 !c
                 ? `<form id="create-cluster-form" class="action-row">
-                     <input name="cluster_name" required placeholder="Cluster name (e.g. cero-prod)" />
+                     <input name="cluster_name" required placeholder="Cluster name" />
                      <button type="submit" class="btn-primary btn-sm">Create Cluster</button>
                    </form>`
                 : `<div class="action-row"><span class="helper-text" style="margin:0;">Quorum: ${esc(quorumLabel)}</span><button type="button" class="btn-secondary btn-sm" id="sync-cluster-btn">Sync Configs</button><button type="button" class="btn-secondary btn-sm" id="corosync-init-btn">Init Corosync</button></div>`
@@ -359,10 +359,10 @@ export function renderDatacenterView(t, host, toolbar) {
           <form id="remote-bak-form" class="field-row" style="align-items:end;">
             <div class="field-group" style="margin:0;"><label>Remote Kind</label><select name="kind"><option value="none" ${(state.remoteBackup?.kind || "none") === "none" ? "selected" : ""}>Disabled</option><option value="s3" ${state.remoteBackup?.kind === "s3" ? "selected" : ""}>S3 / MinIO / R2</option><option value="rclone" ${state.remoteBackup?.kind === "rclone" ? "selected" : ""}>rclone Remote</option><option value="ssh" ${state.remoteBackup?.kind === "ssh" ? "selected" : ""}>SSH / SFTP</option></select></div>
             <div class="field-group" style="margin:0;"><label>Endpoint URL (S3 opt.)</label><input name="endpoint" value="${esc(state.remoteBackup?.endpoint || "")}" placeholder="https://s3.example.com" /></div>
-            <div class="field-group" style="margin:0;"><label>Bucket / Remote Path</label><input name="bucket_or_path" value="${esc(state.remoteBackup?.bucket_or_path || "")}" placeholder="my-bucket/cero or root@bak:/backups" /></div>
+            <div class="field-group" style="margin:0;"><label>Bucket / Remote Path</label><input name="bucket_or_path" value="${esc(state.remoteBackup?.bucket_or_path || "")}" placeholder="my-bucket/cero" /></div>
             <div class="field-group" style="margin:0;"><label>Access Key</label><input name="access_key" value="${esc(state.remoteBackup?.access_key || "")}" placeholder="Optional" /></div>
             <div class="field-group" style="margin:0;"><label>Secret Key</label><input name="secret_key" type="password" value="${esc(state.remoteBackup?.secret_key || "")}" placeholder="Optional" /></div>
-            <div class="field-group" style="margin:0;"><label>AES-256 Encryption Passphrase</label><input name="encryption_key" type="password" value="${esc(state.remoteBackup?.encryption_key || "")}" placeholder="Required to encrypt/decrypt .enc" /></div>
+            <div class="field-group" style="margin:0;"><label>AES-256 Encryption Passphrase</label><input name="encryption_key" type="password" value="${esc(state.remoteBackup?.encryption_key || "")}" placeholder="Encryption passphrase" /></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="auto_encrypt" value="1" ${state.remoteBackup?.auto_encrypt ? "checked" : ""} /> Auto-encrypt backups</label>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="auto_sync" value="1" ${state.remoteBackup?.auto_sync ? "checked" : ""} /> Auto-sync remote</label>
             <button type="submit" class="btn-primary">Save Remote &amp; Encryption</button>
@@ -494,7 +494,7 @@ export function renderDatacenterView(t, host, toolbar) {
         ${psub === "acls" ? `<section class="panel">
           <div class="panel-head"><h2>Object-Level ACLs (Path Permissions)</h2></div>
           <form id="acl-form" class="field-row" style="margin-bottom:12px;align-items:end;">
-            <div class="field-group" style="margin:0;"><label>Object Path</label><input name="path" required placeholder="/vms/100 or /cts/web or /storage/naspool" /></div>
+            <div class="field-group" style="margin:0;"><label>Object Path</label><input name="path" required placeholder="/vms/100" /></div>
             <div class="field-group" style="margin:0;"><label>User or @Group</label><input name="user" required placeholder="ops or @devops" /></div>
             <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="PVEVMUser">PVEVMUser</option><option value="PVEAdmin">PVEAdmin</option><option value="PVEAuditor">PVEAuditor</option><option value="Administrator">Administrator</option></select></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="propagate" value="1" checked /> Propagate</label>
@@ -578,7 +578,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <p class="helper-text">When one or more matchers are enabled, only matched targets receive alerts. Leave empty to notify all configured targets.</p>
           <form id="notif-matcher-form" class="field-row" style="margin-bottom:10px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Matcher Name</label><input name="name" required placeholder="backup-smtp" /></div>
-            <div class="field-group" style="margin:0;"><label>Match Field / Keyword</label><input name="match_field" placeholder="backup or ha (blank = any)" /></div>
+            <div class="field-group" style="margin:0;"><label>Match Field / Keyword</label><input name="match_field" placeholder="backup (blank = any)" /></div>
             <div class="field-group" style="margin:0;"><label>Severity (opt.)</label><select name="match_severity"><option value="">Any</option><option value="info">info</option><option value="notice">notice</option><option value="warning">warning</option><option value="error">error</option></select></div>
             <div class="field-group" style="margin:0;"><label>Target</label><select name="target"><option value="all">all</option><option value="webhook">webhook</option><option value="gotify">gotify</option><option value="smtp">smtp</option></select></div>
             <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="Route rule" /></div>
@@ -592,7 +592,7 @@ export function renderDatacenterView(t, host, toolbar) {
         <form id="mapping-form" class="field-row" style="margin-bottom:12px;align-items:end;">
           <div class="field-group" style="margin:0;"><label>Mapping ID</label><input name="id" required placeholder="gpu-rtx or shared-dir" /></div>
           <div class="field-group" style="margin:0;"><label>Kind</label><select name="kind"><option value="pci">PCI / GPU</option><option value="usb">USB Device</option><option value="dir">Directory Path</option></select></div>
-          <div class="field-group" style="margin:0;flex:1;"><label>Device ID (BDF, vid:pid, or /abs/path)</label><input name="device_id" required placeholder="0000:01:00.0, 046d:c52b, or /mnt/data" /></div>
+          <div class="field-group" style="margin:0;flex:1;"><label>Device ID (BDF, vid:pid, or /abs/path)</label><input name="device_id" required placeholder="0000:01:00.0" /></div>
           <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="Optional note" /></div>
           <button type="submit" class="btn-primary">Save Mapping</button>
         </form>
@@ -616,7 +616,7 @@ export function renderDatacenterView(t, host, toolbar) {
         <p class="helper-text">Prometheus scrape endpoint on <code>cero-proxy</code>: <code>${esc(window.location.origin)}/metrics</code> <a class="btn-secondary btn-xs" href="/metrics" target="_blank" rel="noopener">Open /metrics</a></p>
         <form id="metric-cfg-form" class="field-row" style="margin-top:10px;align-items:end;">
           <div class="field-group" style="margin:0;"><label>Export Server</label><select name="kind"><option value="disabled" ${mc.kind === "disabled" ? "selected" : ""}>Disabled</option><option value="influxdb" ${mc.kind === "influxdb" ? "selected" : ""}>InfluxDB v2 (HTTP Line Protocol)</option><option value="graphite" ${mc.kind === "graphite" ? "selected" : ""}>Graphite (TCP Plaintext :2003)</option></select></div>
-          <div class="field-group" style="margin:0;flex:1;"><label>Endpoint URL / Host:Port</label><input name="url" value="${esc(mc.url || "")}" placeholder="http://192.168.1.50:8086 or metrics.lan:2003" /></div>
+          <div class="field-group" style="margin:0;flex:1;"><label>Endpoint URL / Host:Port</label><input name="url" value="${esc(mc.url || "")}" placeholder="metrics.lan:2003" /></div>
           <div class="field-group" style="margin:0;"><label>Influx Org</label><input name="org" value="${esc(mc.org || "")}" placeholder="homelab" /></div>
           <div class="field-group" style="margin:0;"><label>Influx Bucket</label><input name="bucket" value="${esc(mc.bucket || "")}" placeholder="cerove" /></div>
           <div class="field-group" style="margin:0;"><label>Influx Token</label><input name="token" type="password" value="${esc(mc.token || "")}" placeholder="Optional" /></div>

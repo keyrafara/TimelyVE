@@ -256,7 +256,7 @@ export function renderNodeView(t, host, toolbar) {
         <form id="mapping-form" class="field-row" style="margin-bottom:10px;align-items:end;">
           <div class="field-group" style="margin:0;"><label>Mapping ID</label><input name="id" required placeholder="gpu-rtx" /></div>
           <div class="field-group" style="margin:0;"><label>Kind</label><select name="kind"><option value="pci">PCI / GPU</option><option value="usb">USB Device</option><option value="dir">Directory Path</option></select></div>
-          <div class="field-group" style="margin:0;"><label>Device ID (BDF, vid:pid, or /path)</label><input name="device_id" required placeholder="0000:01:00.0 or 046d:c52b" /></div>
+          <div class="field-group" style="margin:0;"><label>Device ID (BDF, vid:pid, or /path)</label><input name="device_id" required placeholder="0000:01:00.0" /></div>
           <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="GPU passthrough" /></div>
           <button type="submit" class="btn-primary">Save Mapping</button>
         </form>
