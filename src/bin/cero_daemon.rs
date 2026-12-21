@@ -1236,7 +1236,7 @@ async fn ws_shell(
     } else if !info.is_admin() {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host shell" }))).into_response();
     }
-    let cols = q.cols.unwrap_or(100).clamp(40, 240);
+    let cols = q.cols.unwrap_or(100).clamp(20, 240);
     let rows = q.rows.unwrap_or(28).clamp(12, 100);
     ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone())).into_response()
 }
@@ -1349,6 +1349,10 @@ struct ConsoleSession {
     child_pid: Option<u32>,
     alive: std::sync::atomic::AtomicBool,
     owner: String,
+    /// Width the scrollback was produced at. Replaying wide-desktop
+    /// output (cursor-positioned fastfetch etc.) into a narrow phone
+    /// terminal clips it at the right edge, so replay is width-gated.
+    cols: Mutex<u16>,
 }
 
 fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
@@ -1363,8 +1367,8 @@ const CONSOLE_BUFFER_CAP: usize = 128 * 1024;
 /// next attach by the same user replays the prompt instead of a blank
 /// terminal (getty does not redraw its login prompt for a fresh console
 /// attach). Keyed by owner: a different user must never receive it.
-fn console_retained() -> &'static Mutex<HashMap<(String, String), String>> {
-    static RETAINED: std::sync::OnceLock<Mutex<HashMap<(String, String), String>>> =
+fn console_retained() -> &'static Mutex<HashMap<(String, String), (String, u16)>> {
+    static RETAINED: std::sync::OnceLock<Mutex<HashMap<(String, String), (String, u16)>>> =
         std::sync::OnceLock::new();
     RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1373,6 +1377,31 @@ fn console_retained() -> &'static Mutex<HashMap<(String, String), String>> {
 /// previous Enter/Ctrl+L redraw) push the login prompt below an empty
 /// first line and make the console look like it needs Enter first.
 fn trim_console_replay(raw: &str) -> String {
+    // A Ctrl+L clear inside the buffer means everything before it was
+    // wiped from the real screen; replaying it resurrects old output
+    // and pushes the prompt below blank lines. Keep only what followed
+    // the last clear, and drop blank lines sitting right before the
+    // final prompt line.
+    let raw_owned;
+    let mut raw = raw;
+    if let Some(pos) = raw.rfind("\x1b[2J") {
+        raw_owned = raw[pos + 4..].to_string();
+        raw = &raw_owned;
+    }
+    let trimmed_end = raw.trim_end_matches(['\r', '\n']);
+    if let Some(nl) = trimmed_end.rfind('\n') {
+        let (head, tail) = trimmed_end.split_at(nl + 1);
+        if !tail.trim().is_empty() {
+            let head_trimmed = head.trim_end_matches(['\r', '\n', ' ', '\t']);
+            // Only collapse when blank lines really sit before the
+            // final line (head ends with an empty line), otherwise
+            // this recurses forever on ordinary two-line buffers.
+            let blank_before_tail = head.ends_with("\n\n") || head.ends_with("\n\r\n") || head.ends_with("\r\n\r\n");
+            if blank_before_tail && !head_trimmed.is_empty() {
+                return trim_console_replay(&format!("{head_trimmed}\r\n{tail}"));
+            }
+        }
+    }
     // Drop leading blank lines even when ANSI sequences (clear screen,
     // cursor show, SGR from a Ctrl+L redraw or getty) sit before or
     // between them; a plain \r\n trim misses those and the prompt
@@ -1649,7 +1678,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             // Scrollback is scoped to the user who owned the previous
             // session: a fresh attach by anyone else starts empty.
             let retained_key = (viewer.clone(), target.clone());
-            let retained = console_retained().lock().await.get(&retained_key).cloned().unwrap_or_default();
+            let (retained, retained_cols) = console_retained().lock().await.get(&retained_key).cloned().unwrap_or_else(|| (String::new(), cols));
             let sess = Arc::new(ConsoleSession {
                 stdin: Mutex::new(stdin),
                 buffer: Mutex::new(retained),
@@ -1657,6 +1686,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 child_pid,
                 alive: std::sync::atomic::AtomicBool::new(true),
                 owner: viewer.clone(),
+                cols: Mutex::new(retained_cols),
             });
             created_new = true;
             console_sessions().lock().await.insert(target.clone(), sess.clone());
@@ -1715,7 +1745,8 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                     {
                         let buf = sess.buffer.lock().await.clone();
                         if !buf.is_empty() {
-                            console_retained().lock().await.insert((owner, target.clone()), buf);
+                            let w = *sess.cols.lock().await;
+                            console_retained().lock().await.insert((owner, target.clone()), (buf, w));
                         }
                     }
                     console_session_output(&sess, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
@@ -1765,7 +1796,14 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // Replay scrollback first so the prompt is on screen immediately.
     // Owner only: another user who passed the same ACL must not inherit
     // what the owner already typed or scrolled back to.
-    let replay = if is_owner {
+    // Width gate: scrollback produced on a wide desktop terminal uses
+    // cursor-forward positioning that a narrow phone terminal clamps at
+    // the right edge (fastfetch cut in half). Only replay when this
+    // terminal is about as wide as the one that produced the buffer;
+    // otherwise start clean and force the guest to redraw its prompt.
+    let session_cols = *session.cols.lock().await;
+    let width_fits = cols.saturating_add(8) >= session_cols;
+    let replay = if is_owner && width_fits {
         trim_console_replay(&session.buffer.lock().await)
     } else {
         String::new()
@@ -1773,6 +1811,9 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     let had_replay = replay.chars().any(|c| c.is_alphanumeric());
     if had_replay {
         if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
+    } else if is_owner {
+        // Clean first line: clear screen + home before the redraw below.
+        let _ = ws_tx.send(Message::Text("\x1b[H\x1b[2J".to_string().into())).await;
     }
     if !is_owner {
         let note = format!(
@@ -1783,8 +1824,9 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     }
     session.subscribers.lock().await.push(tx);
     if is_owner {
+        *session.cols.lock().await = cols;
         if let Some(pid) = session.child_pid {
-            resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+            resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
         }
     }
     if is_owner && !had_replay {
@@ -1794,16 +1836,21 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         // the prompt); if still silent, one Ctrl+L (redraw in shells
         // and pagers, ignored at login prompts).
         let sess = session.clone();
+        // Baseline: only output arriving AFTER this attach counts as a
+        // redraw. The retained buffer may hold wide-desktop history
+        // that we deliberately did not replay to this narrow terminal.
+        let baseline = session.buffer.lock().await.len();
         tokio::spawn(async move {
+            let grew = |buf: &str| buf.len() > baseline && buf[baseline.min(buf.len())..].chars().any(|c| c.is_alphanumeric());
             tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-            if sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric()) { return; }
+            if grew(&sess.buffer.lock().await) { return; }
             if let Some(pid) = sess.child_pid {
-                resize_pty_tree(pid, cols.clamp(40, 300), rows.saturating_sub(1).clamp(10, 120));
+                resize_pty_tree(pid, cols.clamp(20, 300), rows.saturating_sub(1).clamp(10, 120));
                 tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                resize_pty_tree(pid, cols.clamp(40, 300), rows.clamp(10, 120));
+                resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
             }
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            let meaningful = sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric());
+            let meaningful = grew(&sess.buffer.lock().await);
             if !meaningful {
                 let mut stdin = sess.stdin.lock().await;
                 let _ = stdin.write_all(&[0x0c]).await;
@@ -1814,7 +1861,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 // prompt. Ctrl+U first discards any half-typed line
                 // so the Enter cannot execute it, then Enter makes
                 // getty/shell print a fresh prompt.
-                if !sess.buffer.lock().await.chars().any(|c| c.is_alphanumeric()) {
+                if !grew(&sess.buffer.lock().await) {
                     let mut stdin = sess.stdin.lock().await;
                     let _ = stdin.write_all(&[0x15, b'\r']).await;
                     let _ = stdin.flush().await;
@@ -1839,7 +1886,8 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                         if !can_write { continue; }
                         if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), sess_in.child_pid) {
                             if let (Ok(c), Ok(r)) = (cs.parse::<u16>(), rs.parse::<u16>()) {
-                                resize_pty_tree(pid, c.clamp(40, 300), r.clamp(10, 120));
+                                *sess_in.cols.lock().await = c.clamp(20, 300);
+                                resize_pty_tree(pid, c.clamp(20, 300), r.clamp(10, 120));
                             }
                         }
                         continue;
@@ -5444,5 +5492,7 @@ mod console_replay_tests {
         assert_eq!(trim_console_replay("\r\n"), "");
         assert_eq!(trim_console_replay("\x1b[?25h\r\ntester login: "), "tester login: ");
         assert_eq!(trim_console_replay("\x1b[H\x1b[2J\r\n\x1b[0mroot@tester:~# "), "root@tester:~# ");
+        assert_eq!(trim_console_replay("old wide output\r\n\x1b[H\x1b[2J\r\n\r\ntester login: "), "tester login: ");
+        assert_eq!(trim_console_replay("cmd\r\nout\r\n\r\n\r\nroot@tester:~# "), "cmd\r\nout\r\nroot@tester:~# ");
     }
 }

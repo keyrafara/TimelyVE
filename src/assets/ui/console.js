@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261221i";
+import { $, api, esc, state } from "./core.js?v=20261221j";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -93,7 +93,7 @@ export async function connectShell(target) {
   };
   const lineH = termFont * 1.3;
   const fitDims = () => ({
-    cols: Math.max(36, Math.floor(((box.clientWidth || 720) - 26) / measureCharW())),
+    cols: Math.max(20, Math.floor(((box.clientWidth || 720) - 26) / measureCharW())),
     rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 24) / lineH)),
   });
   const { cols: fitCols, rows: fitRows } = fitDims();
@@ -164,14 +164,21 @@ export async function connectShell(target) {
   if (usingXterm && term) {
     if (typeof ResizeObserver !== "undefined") {
       let rTimer = null;
+      let lastCols = fitCols;
       shellResizeObs = new ResizeObserver(() => {
         if (ws !== shellWs || term !== xtermTerm) return;
         clearTimeout(rTimer);
         rTimer = setTimeout(() => {
           const { cols: c, rows: r } = fitDims();
+          const bigChange = Math.abs(c - lastCols) > 8;
+          lastCols = c;
           try { term.resize(c, r); } catch {}
           if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
             ws.send(`\x1bcero-resize:${c}x${r}`);
+            // Cursor-positioned output (fastfetch) cannot reflow to a
+            // much narrower terminal; clear and let the guest redraw
+            // its prompt at the new width instead of clipped fragments.
+            if (bigChange) { try { term.clear(); } catch {} ws.send("\x0c"); }
           }
         }, 120);
       });

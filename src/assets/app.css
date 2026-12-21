@@ -784,7 +784,7 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 .xterm-host { position: relative; height: calc(100vh - 255px); min-height: 360px; padding: 8px 6px; }
 .xterm-host .xterm { height: 100%; }
 .xterm-host .xterm-viewport { overflow-y: scroll !important; overscroll-behavior: contain; }
-.xterm-host .xterm-screen { margin: 0 auto; }
+.xterm-host .xterm-screen { margin: 0; }
 .shell-box {
   height: calc(100vh - 255px); min-height: 360px; margin-bottom: 8px; padding: 10px;
   overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
