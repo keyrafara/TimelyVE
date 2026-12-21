@@ -289,6 +289,11 @@ input[type="radio"] { border-radius: var(--r-pill); }
 input[type="checkbox"]:hover:not(:disabled), input[type="radio"]:hover:not(:disabled) { background: var(--smoke); }
 input[type="checkbox"]:checked { background: var(--ink) var(--check) center/13px no-repeat; }
 input[type="radio"]:checked { background: radial-gradient(circle, var(--ink) 0 5px, var(--paper) 6px); }
+/* Touch keeps :hover stuck on the tapped control until another tap,
+   and the hover rule outranks :checked — the tick/dot only appeared
+   after tapping empty area. Checked must win while hovered too. */
+input[type="checkbox"]:checked:hover:not(:disabled) { background: var(--ink) var(--check) center/13px no-repeat; }
+input[type="radio"]:checked:hover:not(:disabled) { background: radial-gradient(circle, var(--ink) 0 5px, var(--paper) 6px); }
 input[type="checkbox"]:focus, input[type="radio"]:focus { outline: none; box-shadow: none; }
 input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; box-shadow: none; }
 input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -714,8 +719,8 @@ dialog.modal[open] .modal-card { animation: kf-pop 0.2s cubic-bezier(0.22, 1, 0.
   display: flex; flex-wrap: nowrap; gap: 6px;
   padding: 4px; margin-bottom: 6px;
   overflow-x: auto; scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  /* No edge fade mask: it left a white shade over the last tab
+     (Confirm) on mobile. Tabs scroll cleanly instead. */
 }
 .wizard-tabs::-webkit-scrollbar { display: none; }
 .wiz-tab {
@@ -794,7 +799,7 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 }
 .xterm-host { position: relative; flex: 1 1 auto; min-height: 0; padding: 8px 6px; }
 .xterm-host .xterm { height: 100%; }
-.xterm-host .xterm-viewport { overflow-y: scroll !important; overscroll-behavior: contain; }
+.xterm-host .xterm-viewport { overflow-y: auto !important; overscroll-behavior: contain; }
 .xterm-host .xterm-screen { margin: 0; }
 .shell-box {
   flex: 1 1 auto; min-height: 0; margin-bottom: 8px; padding: 10px;
@@ -1430,9 +1435,7 @@ body.popout-mode #main-toolbar { display: none !important; }
   .dc-search-table .status-tag { padding: 2px 7px; font-size: 0.74rem; }
 
   .field-row > .field-group { flex: 1 1 auto; }
-  .wizard-tabs { overflow-x: auto; scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
-    mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+  .wizard-tabs { overflow-x: auto; scrollbar-width: none; }
   .wiz-tab { min-height: 42px; padding: 8px 14px; }
   .login-screen { padding: 12px; }
   .login-card { width: min(420px, calc(100vw - 24px)); }
@@ -1559,3 +1562,8 @@ body.popout-mode #main-toolbar { display: none !important; }
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Terminal text selection must be visible; xterm paints it on canvas,
+   theme colors above handle it, this covers the fallback box. */
+.shell-box::selection { background: #e0a458; color: #101114; }
+.xterm-host .xterm { user-select: text; -webkit-user-select: text; }
