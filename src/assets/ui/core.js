@@ -1,4 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
+// Toast presentation lives in the component library (ui/components.js).
+import { showToast } from "./components.js?v=20261221c";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -421,11 +423,7 @@ export function flash(msg, isErr = false) {
     _onRenderMain();
     return;
   }
-  const el = document.createElement("div");
-  el.className = isErr ? "toast err" : "toast";
-  el.textContent = msg;
-  slot.appendChild(el);
-  setTimeout(() => { el.remove(); }, 4500);
+  showToast(msg, isErr, slot);
 }
 
 export function storageQS() {
