@@ -70,14 +70,13 @@ mod tests {
         assert!(lookup("/assets/nonexistent.js").is_none());
         let og = super::og_png();
         assert_eq!(&og[1..4], b"PNG");
-        assert_eq!(u32::from_be_bytes(og[16..20].try_into().unwrap()), 2400);
-        assert_eq!(u32::from_be_bytes(og[20..24].try_into().unwrap()), 1260);
+        assert_eq!(u32::from_be_bytes(og[16..20].try_into().unwrap()), 1200);
+        assert_eq!(u32::from_be_bytes(og[20..24].try_into().unwrap()), 630);
     }
 }
 
-/// OG image rendered in Rust from an SVG template (mascot + wordmark +
-/// tagline) at 2x HD (2400x1260), rendered once and cached for the
-/// process lifetime so the home server never re-renders per request.
+/// OG image: banner cropped faithfully from the brand sheet Yar approved,
+/// 1200x630 and palette-optimized so WhatsApp link previews accept it.
 pub fn og_png() -> &'static [u8] {
     static CACHE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     include_bytes!("assets/og.png")
