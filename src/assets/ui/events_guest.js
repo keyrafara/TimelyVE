@@ -217,6 +217,18 @@ export async function handleGuestClick(e, ctx) {
       $("#restore-modal")?.showModal();
       return true;
     }
+    const bakVerify = e.target.closest("[data-bak-verify]");
+    if (bakVerify) {
+      const bname = bakVerify.dataset.bakVerify;
+      flash(`Verifying backup ${bname} (checksum + archive integrity)...`);
+      try {
+        const res = await api(`/backups/${encodeURIComponent(bname)}/verify${storageQS()}`, "POST");
+        if (res.ok) flash(`Verified ${bname} — sha256 ${(res.data?.sha256 || "").slice(0, 12)}…`);
+        else state.error = `Verify FAILED for ${bname}: ${res.data?.error || "unknown error"}`;
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
     const bakDel = e.target.closest("[data-bak-del]");
     if (bakDel && (await uiConfirm("Delete Backup", `Delete ${bakDel.dataset.bakDel}?`))) {
       try { await api(`/backups/${encodeURIComponent(bakDel.dataset.bakDel)}${storageQS()}`, "DELETE"); await refreshAll(); }
