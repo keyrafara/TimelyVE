@@ -496,6 +496,8 @@ async fn main() {
     let app = Router::new()
         .route("/", get(|| async { serve_web_asset("/") }))
         .route("/index.html", get(|| async { serve_web_asset("/index.html") }))
+        .route("/favicon.ico", get(|| async { serve_web_asset("/favicon.ico") }))
+        .route("/apple-touch-icon.png", get(|| async { serve_web_asset("/apple-touch-icon.png") }))
         .route("/assets/{*path}", get(|Path(p): Path<String>| async move { serve_web_asset(&format!("/assets/{p}")) }))
         .route("/novnc/{*path}", get(serve_novnc_asset))
         .route("/xterm/{*path}", get(serve_xterm_asset))
