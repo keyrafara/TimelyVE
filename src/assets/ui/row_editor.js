@@ -1,6 +1,6 @@
 // Proxmox-style single-property / per-row editor modal
 
-import { $, api, esc, flash, formatBytes, getCpuModelOptions, state, syncCtNetModeFields, syncVmNetModeFields } from "./core.js?v=20261222a";
+import { $, api, esc, flash, formatBytes, getCpuModelOptions, state, syncCtNetModeFields, syncVmNetModeFields } from "./core.js?v=20261222b";
 
 const NIC_MODELS = ["virtio", "e1000", "vmxnet3", "rtl8139"];
 
