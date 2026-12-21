@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261222f";
+import { $, api, esc, state } from "./core.js?v=20261222g";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -57,6 +57,7 @@ export function renderShellPane(target) {
         </div>
       </div>
       <div id="shell-output-box" class="shell-box">${esc(state.shellOutput || "Connecting to terminal...")}</div>
+      <button type="button" id="shell-copy-chip" class="shell-copy-chip" hidden>Copy selection</button>
       <div class="term-toolbar" id="term-toolbar" role="toolbar" aria-label="Terminal keys">
         ${TERM_KEYS.map(([k, label]) => `<button type="button" class="term-key" data-term-key="${k}" ${k === "ctrl" || k === "alt" ? 'aria-pressed="false"' : ""}>${label}</button>`).join("")}
       </div>
@@ -144,7 +145,7 @@ export async function connectShell(target) {
         scrollback: 1000,
         cols: fitCols,
         rows: fitRows,
-        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458", selectionBackground: "#e0a458", selectionForeground: "#101114", selectionInactiveBackground: "#8a6a3b" },
+        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458", selectionBackground: "#f0b35e", selectionForeground: "#101114", selectionInactiveBackground: "#f0b35e" },
       });
       xtermTerm = term;
       term.open(box);
@@ -160,6 +161,143 @@ export async function connectShell(target) {
     if (fallbackForm) fallbackForm.hidden = false;
   }
   if (!usingXterm && fallbackForm) fallbackForm.hidden = false;
+
+  // --- Selection + copy -------------------------------------------------
+  // xterm has no touch selection and no copy affordance of its own:
+  // on phones a long-press did nothing visible, and the toolbar Copy
+  // key had no handler at all. A floating chip appears whenever text
+  // is selected (mouse drag on desktop, long-press + drag on touch)
+  // and copies it; the toolbar Copy key does the same.
+  const copyChip = document.getElementById("shell-copy-chip");
+  const selectedText = () => (term && term.getSelection ? term.getSelection() : "");
+  const refreshCopyChip = () => {
+    if (!copyChip) return;
+    const has = Boolean(selectedText());
+    copyChip.hidden = !has;
+    if (has) copyChip.textContent = "Copy selection";
+  };
+  const copySelection = async () => {
+    const sel = selectedText();
+    if (!sel) return false;
+    let ok = false;
+    try { await navigator.clipboard.writeText(sel); ok = true; } catch {}
+    if (!ok) {
+      // Clipboard API needs a secure context; the Batam panel is a
+      // self-signed IP origin, so keep the legacy path working.
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = sel;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    if (copyChip && ok) {
+      copyChip.textContent = "Copied";
+      setTimeout(refreshCopyChip, 1400);
+    }
+    return ok;
+  };
+  if (copyChip) {
+    // pointerdown preventDefault keeps the selection (and focus)
+    // alive until the click lands.
+    copyChip.addEventListener("pointerdown", (ev) => ev.preventDefault());
+    copyChip.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      await copySelection();
+    });
+  }
+  if (usingXterm && term) {
+    if (term.onSelectionChange) term.onSelectionChange(refreshCopyChip);
+    box.addEventListener("mouseup", () => setTimeout(refreshCopyChip, 0));
+    // Long-press + drag selection for touch. A plain swipe still
+    // scrolls the scrollback; holding ~450ms without moving starts
+    // a selection at that cell, dragging extends it, lifting keeps
+    // it and shows the copy chip.
+    const cellAt = (clientX, clientY) => {
+      const screen = box.querySelector(".xterm-screen") || box;
+      const rect = screen.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const col = Math.max(0, Math.min(term.cols - 1, Math.floor(((clientX - rect.left) / rect.width) * term.cols)));
+      const rowVp = Math.max(0, Math.min(term.rows - 1, Math.floor(((clientY - rect.top) / rect.height) * term.rows)));
+      return { col, row: rowVp + term.buffer.active.viewportY };
+    };
+    const selectRange = (a, b) => {
+      const ai = a.row * term.cols + a.col;
+      const bi = b.row * term.cols + b.col;
+      const start = Math.min(ai, bi);
+      term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(bi - ai) + 1);
+    };
+    let pressTimer = null;
+    let pressStart = null;
+    let anchor = null;
+    let selecting = false;
+    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    // Pointer events with touch-action:none (coarse pointers, CSS)
+    // so the browser cannot steal the gesture for scrolling or the
+    // long-press callout mid-selection — that takeover is why the
+    // highlight never appeared/extended on phones. A plain swipe
+    // scrolls the scrollback manually instead.
+    box.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    let lastY = 0;
+    box.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse") return;
+      pressStart = { x: ev.clientX, y: ev.clientY };
+      lastY = ev.clientY;
+      selecting = false;
+      anchor = null;
+      cancelPress();
+      try { box.setPointerCapture(ev.pointerId); } catch {}
+      pressTimer = setTimeout(() => {
+        anchor = cellAt(pressStart.x, pressStart.y);
+        if (!anchor) return;
+        selecting = true;
+        // Start on the whole word under the finger so the highlight
+        // is unmistakable immediately, then dragging extends it.
+        try {
+          const line = term.buffer.active.getLine(anchor.row);
+          const text = line ? line.translateToString(false) : "";
+          if (text[anchor.col] && !/\s/.test(text[anchor.col])) {
+            let s = anchor.col;
+            let e = anchor.col;
+            while (s > 0 && !/\s/.test(text[s - 1])) s--;
+            while (e < text.length - 1 && !/\s/.test(text[e + 1])) e++;
+            selectRange({ col: s, row: anchor.row }, { col: e, row: anchor.row });
+            anchor = { col: s, row: anchor.row };
+          } else {
+            selectRange(anchor, anchor);
+          }
+        } catch { selectRange(anchor, anchor); }
+        if (navigator.vibrate) navigator.vibrate(10);
+        refreshCopyChip();
+      }, 450);
+    });
+    box.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "mouse" || !pressStart) return;
+      if (selecting) {
+        const cell = cellAt(ev.clientX, ev.clientY);
+        if (cell && anchor) { selectRange(anchor, cell); refreshCopyChip(); }
+        return;
+      }
+      if (Math.hypot(ev.clientX - pressStart.x, ev.clientY - pressStart.y) > 12) cancelPress();
+      const vp = box.querySelector(".xterm-viewport");
+      if (vp) vp.scrollTop -= ev.clientY - lastY;
+      lastY = ev.clientY;
+    });
+    const endTouch = (ev) => {
+      if (ev.pointerType === "mouse") return;
+      cancelPress();
+      if (selecting) setTimeout(refreshCopyChip, 0);
+      selecting = false;
+      anchor = null;
+      pressStart = null;
+    };
+    box.addEventListener("pointerup", endTouch);
+    box.addEventListener("pointercancel", endTouch);
+  }
 
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${window.location.host}/api/v1/shell/ws?target=${encodeURIComponent(target)}&cols=${fitCols}&rows=${fitRows}`);
@@ -229,6 +367,18 @@ export async function connectShell(target) {
       btn.addEventListener("click", async () => {
         const k = btn.dataset.termKey;
         if (k === "ctrl" || k === "alt") { setArmed(k, k === "ctrl" ? !ctrlArmed : !altArmed); }
+        else if (k === "copy") {
+          const ok = await copySelection();
+          if (ok) {
+            const old = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(() => { btn.textContent = old; }, 1400);
+          } else if (copyChip) {
+            copyChip.hidden = false;
+            copyChip.textContent = "Select text first";
+            setTimeout(refreshCopyChip, 1400);
+          }
+        }
         else if (k === "paste") {
           try {
             const text = await navigator.clipboard.readText();
