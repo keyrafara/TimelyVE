@@ -903,8 +903,8 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 .brand { display: flex; align-items: center; flex: 0 0 auto; gap: 7px; height: var(--btn-h); }
 /* Logo chip: ONE border from the design system, mascot padded inside the
    asset itself, so no double frame in light or dark. */
-.login-mascot { display: block; width: 132px; height: 132px; margin: 0 auto 8px; object-fit: contain; background: #000; border: 3px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-md); padding: 2px; }
-.brand-logo { display: block; width: var(--btn-h); height: var(--btn-h); box-shadow: var(--shadow-sm); flex: 0 0 auto; object-fit: contain; background: #000; border: 2px solid var(--border); border-radius: 9px; padding: 2px; }
+.login-mascot { display: block; width: 132px; height: 132px; margin: 0 auto 8px; object-fit: contain; background: #fff; border: 3px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-md); padding: 2px; }
+.brand-logo { display: block; width: var(--btn-h); height: var(--btn-h); box-shadow: var(--shadow-sm); flex: 0 0 auto; object-fit: contain; background: #fff; border: 2px solid var(--border); border-radius: 9px; padding: 2px; }
 .brand-name { display: inline-flex; align-items: baseline; font-size: 1.25rem; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; }
 .brand-name strong { font-weight: 800; }
 .brand-name span { color: var(--text); font-weight: 800; margin-left: 3px; }
