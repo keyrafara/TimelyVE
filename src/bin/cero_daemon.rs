@@ -1048,7 +1048,7 @@ async fn serve_static_dir_asset(base_dir: &str, path: &str, missing_msg: &str) -
 }
 
 fn serve_web_asset(path: &str) -> impl IntoResponse {
-    match cero_core::web_assets::lookup(path) {
+    match cero_core::web_assets::lookup_owned(path) {
         Some((ct, body, immutable)) => {
             let cc = if immutable { "public, max-age=31536000, immutable" } else { "no-store, no-cache, must-revalidate" };
             ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, cc)], body).into_response()

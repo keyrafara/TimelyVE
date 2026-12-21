@@ -1,17 +1,17 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261221c";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261221c";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261221c";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261221c";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261221c";
-import { renderVmView } from "./ui/views_vm.js?v=20261221c";
-import { renderCtView } from "./ui/views_ct.js?v=20261221c";
-import { renderStorageView } from "./ui/views_storage.js?v=20261221c";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261221c";
-import { bindWizards } from "./ui/wizards.js?v=20261221c";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261221c";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261221c";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261221c";
-import { initComponents } from "./ui/components.js?v=20261221c";
+import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261221d";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261221d";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261221d";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261221d";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261221d";
+import { renderVmView } from "./ui/views_vm.js?v=20261221d";
+import { renderCtView } from "./ui/views_ct.js?v=20261221d";
+import { renderStorageView } from "./ui/views_storage.js?v=20261221d";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261221d";
+import { bindWizards } from "./ui/wizards.js?v=20261221d";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261221d";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261221d";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261221d";
+import { initComponents } from "./ui/components.js?v=20261221d";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -378,7 +378,7 @@ function renderAuth() {
   if (createWrap) createWrap.hidden = !state.authed;
   if (state.authed) {
     const user = state.currentUser || "root";
-    const host = state.telemetry?.hostname || "shaqcloud";
+    const host = state.telemetry?.hostname || "timelycloud";
     const initial = user.replace(/^[^a-zA-Z0-9]+/, "").charAt(0).toUpperCase() || "R";
     const av = $("#profile-avatar"); if (av) av.textContent = initial;
     const avLg = $("#profile-avatar-lg"); if (avLg) avLg.textContent = initial;
@@ -1471,12 +1471,12 @@ function maybeEnterPopoutMode() {
   $("#split-dock")?.setAttribute("hidden", "");
   $("#main-toolbar")?.setAttribute("hidden", "");
   if (popVnc) {
-    document.title = `Shaq Cloud noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
+    document.title = `Timely Cloud noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
     $("#main-content").innerHTML = `<section class="panel" style="padding:10px 12px;"><div class="panel-head" style="margin-bottom:8px;"><h2>VM ${esc(popVnc)} noVNC Console${popNode ? ` (${esc(popNode)})` : ""}</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button></div></div><div id="inline-vnc-screen" class="vnc-screen" style="height:calc(100vh - 140px);"></div><p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">Connecting to noVNC...</p></section>`;
     connectInlineVnc(Number(popVnc), popNode);
     return true;
   }
-  document.title = `Shaq Cloud Console (${popTarget})`;
+  document.title = `Timely Cloud Console (${popTarget})`;
   $("#main-content").innerHTML = renderShellPane(popTarget);
   const box = $("#shell-output-box");
   if (box) box.style.height = "calc(100vh - 130px)";
