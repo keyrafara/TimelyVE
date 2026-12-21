@@ -44,7 +44,21 @@ pub struct BackupSchedule {
     #[serde(default)]
     pub start_time: String,
     pub enabled: bool,
+    /// Unix time of the last *successful* run (0 = never). Failure does not
+    /// advance this, so a broken job stays visibly overdue instead of
+    /// silently waiting a full interval.
     pub last_run: u64,
+    #[serde(default)]
+    pub last_attempt: u64,
+    #[serde(default)]
+    pub last_success: u64,
+    /// "never" | "ok" | "failed"
+    #[serde(default)]
+    pub last_status: String,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub last_created: Vec<String>,
 }
 
 fn default_sel_mode() -> String {
@@ -102,6 +116,24 @@ pub struct BackupEntry {
     pub modified_at: u64,
     pub protected: bool,
     pub notes: String,
+    /// SHA-256 recorded in the `<name>.sha256` sidecar, if present.
+    pub sha256: Option<String>,
+    /// Unix time of the last verify, 0 = never verified.
+    pub verified_at: u64,
+    pub verify_ok: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyReport {
+    pub name: String,
+    pub ok: bool,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub checked_at: u64,
+    /// True when no checksum sidecar existed and this verify established
+    /// the baseline (archive integrity was still fully checked).
+    pub baseline_created: bool,
+    pub error: String,
 }
 
 pub fn backups_dir() -> PathBuf {
@@ -124,7 +156,11 @@ pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
         if let Ok(meta) = entry.metadata() {
             if meta.is_file() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.ends_with(".protected") || name.ends_with(".notes") {
+                if name.ends_with(".protected")
+                    || name.ends_with(".notes")
+                    || name.ends_with(".sha256")
+                    || name.ends_with(".verify.json")
+                {
                     continue;
                 }
                 let modified_at = meta
@@ -138,12 +174,27 @@ pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
+                let sha256 = fs::read_to_string(dir.join(format!("{name}.sha256")))
+                    .ok()
+                    .and_then(|t| t.split_whitespace().next().map(str::to_string))
+                    .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()));
+                let (verified_at, verify_ok) =
+                    match fs::read_to_string(dir.join(format!("{name}.verify.json")))
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<VerifyReport>(&t).ok())
+                    {
+                        Some(r) => (r.checked_at, Some(r.ok)),
+                        None => (0, None),
+                    };
                 out.push(BackupEntry {
                     name,
                     size_bytes: meta.len(),
                     modified_at,
                     protected,
                     notes,
+                    sha256,
+                    verified_at,
+                    verify_ok,
                 });
             }
         }
@@ -196,6 +247,262 @@ pub fn set_backup_protection_in(
     notes: Option<String>,
 ) -> Result<BackupEntry, String> {
     set_backup_protection_in_dir(&backups_dir_for(storage), name, protected, notes)
+}
+
+// ---- Backup integrity: SHA-256 sidecar + verify ---------------------------
+// Pure-Rust SHA-256 (no new dependency; the daemon must build offline).
+// Verified against the FIPS 180-4 "abc" test vector in unit tests.
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+    fn compress(&mut self, block: &[u8]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g; g = f; f = e;
+            e = d.wrapping_add(t1);
+            d = c; c = b; b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (s, v) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            self.compress(&data[..64]);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 {
+            self.update(&[0]);
+        }
+        // Append length without counting it in total_len.
+        let len_bytes = bit_len.to_be_bytes();
+        self.buf[56..64].copy_from_slice(&len_bytes);
+        let block = self.buf;
+        self.compress(&block);
+        self.state.iter().map(|v| format!("{v:08x}")).collect()
+    }
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize_hex()
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut h = Sha256::new();
+    let mut chunk = [0u8; 128 * 1024];
+    loop {
+        let n = f.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        h.update(&chunk[..n]);
+    }
+    Ok(h.finalize_hex())
+}
+
+/// Record `<name>.sha256` next to a freshly created/uploaded archive.
+pub fn write_checksum_sidecar_in_dir(dir: &Path, name: &str) -> Result<String, String> {
+    let clean = sanitize_filename(name)?;
+    let path = dir.join(&clean);
+    if !path.is_file() {
+        return Err(format!("Backup '{clean}' not found"));
+    }
+    let hex = sha256_file_hex(&path)?;
+    fs::write(dir.join(format!("{clean}.sha256")), format!("{hex}  {clean}\n"))
+        .map_err(|e| format!("write checksum sidecar failed: {e}"))?;
+    Ok(hex)
+}
+
+pub fn write_checksum_sidecar_in(storage: Option<&str>, name: &str) -> Result<String, String> {
+    write_checksum_sidecar_in_dir(&backups_dir_for(storage), name)
+}
+
+/// Full archive-integrity probe: stream the whole archive through its
+/// decompressor / tar listing so truncation and bit-rot surface here,
+/// not during a real restore. `.enc` archives can only be checksum-
+/// verified without the encryption key.
+fn archive_integrity_ok(path: &Path, name: &str) -> Result<(), String> {
+    let p = path.to_string_lossy().to_string();
+    let run = |bin: &str, args: &[&str]| -> Result<(), String> {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("{bin} failed to run: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "archive integrity check failed ({bin}): {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    if name.ends_with(".enc") {
+        return Ok(());
+    }
+    if name.ends_with(".tar.zst") || name.ends_with(".tar.gz") || name.ends_with(".tar.xz") {
+        // `tar -tf` auto-detects compression and reads every member header.
+        return run("tar", &["-tf", &p]);
+    }
+    if name.ends_with(".vma.zst") {
+        return run("zstd", &["-t", "-q", &p]);
+    }
+    if name.ends_with(".vma.gz") {
+        return run("gzip", &["-t", &p]);
+    }
+    if name.ends_with(".vma") {
+        use std::io::Read;
+        let mut magic = [0u8; 4];
+        fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .map_err(|e| e.to_string())?;
+        if &magic != b"VMA\0" {
+            return Err("archive integrity check failed: bad VMA magic".into());
+        }
+        return Ok(());
+    }
+    Err(format!("unsupported archive format for verify: {name}"))
+}
+
+/// Verify one backup: SHA-256 against its sidecar (establishing the
+/// baseline for legacy archives that have none) plus a full archive
+/// integrity pass. The result is persisted to `<name>.verify.json`.
+/// Returns Err only when the backup does not exist; a corrupt archive
+/// is Ok(report) with `ok == false`.
+pub fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> {
+    let clean = sanitize_filename(name)?;
+    let path = dir.join(&clean);
+    if !path.is_file() {
+        return Err(format!("Backup '{clean}' not found"));
+    }
+    let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let expected = fs::read_to_string(dir.join(format!("{clean}.sha256")))
+        .ok()
+        .and_then(|t| t.split_whitespace().next().map(str::to_string))
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()));
+    let mut report = VerifyReport {
+        name: clean.clone(),
+        ok: false,
+        sha256: String::new(),
+        size_bytes,
+        checked_at: now_secs(),
+        baseline_created: false,
+        error: String::new(),
+    };
+    match sha256_file_hex(&path) {
+        Ok(hex) => {
+            report.sha256 = hex.clone();
+            if let Some(exp) = &expected {
+                if !exp.eq_ignore_ascii_case(&hex) {
+                    report.error = format!("checksum mismatch: sidecar {exp}, actual {hex}");
+                }
+            }
+            if report.error.is_empty() {
+                if let Err(e) = archive_integrity_ok(&path, &clean) {
+                    report.error = e;
+                }
+            }
+            if report.error.is_empty() && expected.is_none() {
+                match fs::write(
+                    dir.join(format!("{clean}.sha256")),
+                    format!("{hex}  {clean}\n"),
+                ) {
+                    Ok(()) => report.baseline_created = true,
+                    Err(e) => report.error = format!("write checksum sidecar failed: {e}"),
+                }
+            }
+        }
+        Err(e) => report.error = format!("read archive failed: {e}"),
+    }
+    report.ok = report.error.is_empty();
+    if let Ok(json) = serde_json::to_string_pretty(&report) {
+        let _ = fs::write(dir.join(format!("{clean}.verify.json")), json);
+    }
+    Ok(report)
+}
+
+pub async fn verify_backup_in(storage: Option<&str>, name: &str) -> Result<VerifyReport, String> {
+    let dir = backups_dir_for(storage);
+    let name = name.to_string();
+    tokio::task::spawn_blocking(move || verify_backup_in_dir(&dir, &name))
+        .await
+        .map_err(|e| format!("verify task failed: {e}"))?
 }
 
 pub async fn create_vm_backup(id: u32) -> Result<String, String> {
@@ -503,6 +810,16 @@ pub async fn create_vm_backup_opts(
         let _ = fs::remove_file(&archive_path);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    // Record the integrity baseline immediately; a backup without a
+    // checksum cannot be verified later. Failure fails the job (the
+    // archive stays on disk for inspection, retention is not pruned).
+    {
+        let dir = bdir.clone();
+        let name = archive_name.clone();
+        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name))
+            .await
+            .map_err(|e| format!("checksum task failed: {e}"))??;
+    }
     Ok(archive_name)
 }
 
@@ -797,6 +1114,16 @@ pub async fn create_ct_backup_opts(
     if out.status.code() == Some(1) {
         eprintln!("Warning: tar exited with code 1 (files changed during live CT backup '{}')", clean);
     }
+    // Record the integrity baseline immediately; a backup without a
+    // checksum cannot be verified later. Failure fails the job (the
+    // archive stays on disk for inspection, retention is not pruned).
+    {
+        let dir = bdir.clone();
+        let name = archive_name.clone();
+        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name))
+            .await
+            .map_err(|e| format!("checksum task failed: {e}"))??;
+    }
     Ok(archive_name)
 }
 
@@ -837,6 +1164,17 @@ pub async fn restore_backup_opts_ext(
     let archive_path = backups_dir_for(storage).join(&clean);
     if !archive_path.exists() {
         return Err(format!("Backup {clean} not found"));
+    }
+    // Never restore an archive whose recorded checksum no longer matches.
+    // Legacy archives without a sidecar restore as before.
+    if backups_dir_for(storage).join(format!("{clean}.sha256")).exists() {
+        let report = verify_backup_in(storage, &clean).await?;
+        if !report.ok {
+            return Err(format!(
+                "Refusing to restore {clean}: verify failed ({})",
+                report.error
+            ));
+        }
     }
 
     if clean.ends_with(".enc") {
@@ -1255,14 +1593,46 @@ async fn restore_backup_from_path(
             .collect();
         cfg = format!("{}\n", lines.join("\n"));
     }
-    if let Some(cid) = opts.target_id {
+    // Restoring under a new name/ID is a clone: it must not inherit the
+    // source guest's CTID/MAC/veth identity, or both guests collide on
+    // the bridge when running side by side (restore-drill case).
+    let renamed = opts
+        .target_name
+        .as_deref()
+        .and_then(|n| crate::kvm::sanitize_tag(n).ok())
+        .map(|n| n != derive_vzdump_ct_name(&clean))
+        .unwrap_or(false);
+    let fresh_id = opts.target_id.or_else(|| {
+        renamed.then(|| crate::kvm::next_vm_id(&list_vms().unwrap_or_default()))
+    });
+    if let Some(cid) = fresh_id {
         let mut lines: Vec<String> = cfg
             .lines()
-            .filter(|l| !l.trim().starts_with("# cero-ctid:") && !l.trim().starts_with("lxc.net.0.veth.pair"))
+            .filter(|l| {
+                let t = l.trim();
+                !t.starts_with("# cero-ctid:")
+                    && !(0..=7usize).any(|idx| {
+                        t.starts_with(&format!("lxc.net.{idx}.veth.pair"))
+                            || t.starts_with(&format!("lxc.net.{idx}.hwaddr"))
+                    })
+            })
             .map(String::from)
             .collect();
+        lines.retain(|l| !l.trim().starts_with("lxc.uts.name"));
+        lines.push(format!("lxc.uts.name = {ct_name}"));
         lines.push(format!("# cero-ctid: {cid}"));
-        lines.push(format!("lxc.net.0.veth.pair = veth{cid}i0"));
+        for idx in 0..=7usize {
+            if lines
+                .iter()
+                .any(|l| l.trim().starts_with(&format!("lxc.net.{idx}.type")))
+            {
+                lines.push(format!("lxc.net.{idx}.veth.pair = veth{cid}i{idx}"));
+                lines.push(format!(
+                    "lxc.net.{idx}.hwaddr = {}",
+                    crate::kvm::default_mac_for_id(cid, idx as u8)
+                ));
+            }
+        }
         cfg = format!("{}\n", lines.join("\n"));
     }
     for ml in &restored_mp_lines {
@@ -1678,7 +2048,9 @@ pub fn delete_backup_in_dir(dir: &Path, name: &str) -> Result<(), String> {
     if dir.join(format!("{clean}.protected")).exists() {
         return Err(format!("Backup '{clean}' is protected: unlock it before deleting"));
     }
-    let _ = fs::remove_file(dir.join(format!("{clean}.notes")));
+    for suffix in [".notes", ".sha256", ".verify.json", ".protected"] {
+        let _ = fs::remove_file(dir.join(format!("{clean}{suffix}")));
+    }
     fs::remove_file(dir.join(clean)).map_err(|e| e.to_string())
 }
 
@@ -1906,6 +2278,11 @@ pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
         start_time: req.start_time.unwrap_or_default().trim().chars().take(5).collect(),
         enabled: req.enabled.unwrap_or(true),
         last_run: 0,
+        last_attempt: 0,
+        last_success: 0,
+        last_status: "never".into(),
+        last_error: String::new(),
+        last_created: Vec::new(),
     };
     list.push(item.clone());
     save_schedules(&list)?;
@@ -1935,10 +2312,68 @@ pub fn schedule_is_due(now: u64, last_run: u64, interval_hours: u64, start_time:
     now.saturating_sub(last_run) >= interval_secs
 }
 
-async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> Result<String, String> {
+/// Outcome of one schedule execution, persisted on the schedule so the
+/// panel/CLI can show the last result instead of a bare timestamp.
+pub struct ScheduleOutcome {
+    pub created: Vec<String>,
+    pub pruned: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+impl ScheduleOutcome {
+    fn summary(&self, id: u64) -> String {
+        format!(
+            "Backup job #{} completed ({} archive(s) created+verified, {} pruned by retention)",
+            id,
+            self.created.len(),
+            self.pruned.len()
+        )
+    }
+}
+
+/// Retention prune for one guest. Only ever called after that guest's new
+/// backup was created AND verified: pruning after a failed backup could
+/// delete the last good archives.
+fn prune_guest_backups(
+    sched: &BackupSchedule,
+    prefixes: &[String],
+    outcome: &mut ScheduleOutcome,
+) {
     let st = Some(sched.target_storage.as_str());
-    let mut errors: Vec<String> = Vec::new();
-    let mut created_files: Vec<String> = Vec::new();
+    match list_backups_in(st) {
+        Ok(all) => {
+            let matching: Vec<_> = all
+                .into_iter()
+                .filter(|b| prefixes.iter().any(|p| b.name.starts_with(p.as_str())))
+                .collect();
+            let to_del = select_gfs_to_delete_ext(
+                &matching,
+                sched.keep_last,
+                sched.keep_daily,
+                sched.keep_weekly,
+                sched.keep_monthly,
+                sched.keep_yearly,
+            );
+            for old_name in to_del {
+                match delete_backup_in(st, &old_name) {
+                    Ok(()) => outcome.pruned.push(old_name),
+                    Err(e) => outcome
+                        .errors
+                        .push(format!("Retention prune {old_name}: {e}")),
+                }
+            }
+        }
+        Err(e) => outcome.errors.push(format!("Retention list failed: {e}")),
+    }
+}
+
+async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> ScheduleOutcome {
+    let st = Some(sched.target_storage.as_str());
+    let mut outcome = ScheduleOutcome {
+        created: Vec::new(),
+        pruned: Vec::new(),
+        errors: Vec::new(),
+    };
     let pool_members: Option<(Vec<u32>, Vec<String>)> = if sched.selection_mode == "pool" {
         sched.pool.as_deref().map(|pn| {
             crate::auth::list_resource_pools()
@@ -1969,31 +2404,31 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
             if was_running {
                 let _ = crate::lxc::container_action(&ct, "stop");
             }
-            match create_ct_backup_opts(&ct, st, &sched.compression, &sched.mode).await {
-                Ok(fname) => created_files.push(fname),
-                Err(e) => errors.push(format!("CT {ct}: {e}")),
-            }
+            let created = create_ct_backup_opts(&ct, st, &sched.compression, &sched.mode).await;
             if was_running {
                 let _ = crate::lxc::container_action(&ct, "start");
             }
-            if let Ok(all) = list_backups_in(st) {
-                let p_vzdump = format!("vzdump-lxc-{ct}-");
-                let p_cero = format!("cero-backup-ct-{ct}-");
-                let matching: Vec<_> = all
-                    .into_iter()
-                    .filter(|b| b.name.starts_with(&p_vzdump) || b.name.starts_with(&p_cero))
-                    .collect();
-                let to_del = select_gfs_to_delete_ext(
-                    &matching,
-                    sched.keep_last,
-                    sched.keep_daily,
-                    sched.keep_weekly,
-                    sched.keep_monthly,
-                    sched.keep_yearly,
-                );
-                for old_name in to_del {
-                    let _ = delete_backup_in(st, &old_name);
-                }
+            match created {
+                Ok(fname) => match verify_backup_in(st, &fname).await {
+                    Ok(rep) if rep.ok => {
+                        outcome.created.push(fname);
+                        prune_guest_backups(
+                            sched,
+                            &[
+                                format!("vzdump-lxc-{ct}-"),
+                                format!("cero-backup-ct-{ct}-"),
+                            ],
+                            &mut outcome,
+                        );
+                    }
+                    Ok(rep) => outcome
+                        .errors
+                        .push(format!("CT {ct}: verify failed for {fname}: {}", rep.error)),
+                    Err(e) => outcome
+                        .errors
+                        .push(format!("CT {ct}: verify failed for {fname}: {e}")),
+                },
+                Err(e) => outcome.errors.push(format!("CT {ct}: {e}")),
             }
         }
     }
@@ -2014,103 +2449,157 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
         };
         for vmid in targets {
             match create_vm_backup_opts(vmid, st, &sched.compression, &sched.mode).await {
-                Ok(fname) => created_files.push(fname),
-                Err(e) => errors.push(format!("VM {vmid}: {e}")),
-            }
-            if let Ok(all) = list_backups_in(st) {
-                let prefix = format!("cero-backup-vm-{vmid}-");
-                let matching: Vec<_> = all
-                    .into_iter()
-                    .filter(|b| b.name.starts_with(&prefix))
-                    .collect();
-                let to_del = select_gfs_to_delete_ext(
-                    &matching,
-                    sched.keep_last,
-                    sched.keep_daily,
-                    sched.keep_weekly,
-                    sched.keep_monthly,
-                    sched.keep_yearly,
-                );
-                for old_name in to_del {
-                    let _ = delete_backup_in(st, &old_name);
-                }
+                Ok(fname) => match verify_backup_in(st, &fname).await {
+                    Ok(rep) if rep.ok => {
+                        outcome.created.push(fname);
+                        prune_guest_backups(
+                            sched,
+                            &[format!("cero-backup-vm-{vmid}-")],
+                            &mut outcome,
+                        );
+                    }
+                    Ok(rep) => outcome
+                        .errors
+                        .push(format!("VM {vmid}: verify failed for {fname}: {}", rep.error)),
+                    Err(e) => outcome
+                        .errors
+                        .push(format!("VM {vmid}: verify failed for {fname}: {e}")),
+                },
+                Err(e) => outcome.errors.push(format!("VM {vmid}: {e}")),
             }
         }
     }
-    let count = created_files.len();
-    for mut f in created_files {
+    let mut final_files: Vec<String> = Vec::new();
+    for mut f in outcome.created.clone() {
         if rcfg.auto_encrypt && !rcfg.encryption_key.trim().is_empty() {
-            if let Ok(enc) = encrypt_backup_in(st, &f).await {
-                let _ = delete_backup_in(st, &f);
-                f = enc;
+            match encrypt_backup_in(st, &f).await {
+                Ok(enc) => match verify_backup_in(st, &enc).await {
+                    Ok(rep) if rep.ok => {
+                        let _ = delete_backup_in(st, &f);
+                        f = enc;
+                    }
+                    Ok(rep) => outcome
+                        .errors
+                        .push(format!("Verify failed for {enc}: {}", rep.error)),
+                    Err(e) => outcome.errors.push(format!("Verify failed for {enc}: {e}")),
+                },
+                Err(e) => outcome.errors.push(format!("Encrypt {f}: {e}")),
             }
         }
         if rcfg.auto_sync {
             if let Err(e) = sync_backup_to_remote(st, &f).await {
-                errors.push(format!("Remote sync {f}: {e}"));
+                outcome.errors.push(format!("Remote sync {f}: {e}"));
             }
         }
+        final_files.push(f);
     }
+    outcome.created = final_files;
     if crate::system::get_notification_config().notify_on_backup {
-        let (title, body) = if errors.is_empty() {
+        let (title, body) = if outcome.errors.is_empty() {
             (
                 "Scheduled Backup Completed",
-                format!("Backup job #{} ({}) finished on storage '{}'", sched.id, sched.mode, sched.target_storage),
+                format!(
+                    "Backup job #{} ({}) on storage '{}': {} archive(s) created and verified [{}], {} pruned",
+                    sched.id,
+                    sched.mode,
+                    sched.target_storage,
+                    outcome.created.len(),
+                    outcome.created.join(", "),
+                    outcome.pruned.len()
+                ),
             )
         } else {
             (
                 "Scheduled Backup Failed",
-                format!("Backup job #{} had {} error(s): {}", sched.id, errors.len(), errors.join("; ")),
+                format!(
+                    "Backup job #{} had {} error(s): {}",
+                    sched.id,
+                    outcome.errors.len(),
+                    outcome.errors.join("; ")
+                ),
             )
         };
         let _ = crate::system::dispatch_notification(title, &body).await;
     }
-    if errors.is_empty() {
-        Ok(format!("Backup job #{} completed ({count} archive(s))", sched.id))
-    } else {
-        Err(errors.join("; "))
+    outcome
+}
+
+/// Merge one execution result into the stored schedule. Re-reads the file
+/// so a concurrent add/delete from the panel is not clobbered, and only
+/// advances last_run/last_success on success.
+fn record_schedule_outcome(id: u64, attempt_at: u64, outcome: &ScheduleOutcome) {
+    let mut list = list_schedules();
+    if let Some(s) = list.iter_mut().find(|s| s.id == id) {
+        s.last_attempt = attempt_at;
+        s.last_created = outcome.created.clone();
+        if outcome.errors.is_empty() {
+            s.last_status = "ok".into();
+            s.last_error = String::new();
+            s.last_run = attempt_at;
+            s.last_success = attempt_at;
+        } else {
+            s.last_status = "failed".into();
+            s.last_error = outcome.errors.join("; ");
+        }
+        let _ = save_schedules(&list);
     }
 }
 
 pub async fn run_schedule_now(id: u64) -> Result<String, String> {
-    let mut list = list_schedules();
-    let idx = list
-        .iter()
-        .position(|s| s.id == id)
+    let sched = list_schedules()
+        .into_iter()
+        .find(|s| s.id == id)
         .ok_or_else(|| format!("Schedule #{id} not found"))?;
     let rcfg = get_remote_backup_config();
-    let res = execute_schedule(&list[idx], &rcfg).await;
-    list[idx].last_run = now_secs();
-    let _ = save_schedules(&list);
-    res
+    let attempt_at = now_secs();
+    let outcome = execute_schedule(&sched, &rcfg).await;
+    record_schedule_outcome(id, attempt_at, &outcome);
+    if outcome.errors.is_empty() {
+        Ok(outcome.summary(id))
+    } else {
+        Err(outcome.errors.join("; "))
+    }
+}
+
+/// Failed jobs retry after a 1-hour backoff instead of hammering every
+/// scheduler tick or waiting a full interval in silence.
+pub fn schedule_should_run(now: u64, sched: &BackupSchedule) -> bool {
+    if !sched.enabled {
+        return false;
+    }
+    if sched.last_status == "failed"
+        && sched.last_attempt > 0
+        && now.saturating_sub(sched.last_attempt) < 3600
+    {
+        return false;
+    }
+    schedule_is_due(now, sched.last_run, sched.interval_hours, &sched.start_time)
 }
 
 pub async fn run_due_schedules() {
-    let mut list = list_schedules();
     let now = now_secs();
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "cerove".into());
-    let mut changed = false;
     let rcfg = get_remote_backup_config();
-    for sched in &mut list {
-        if !sched.enabled {
-            continue;
-        }
+    for sched in list_schedules() {
         if let Some(ref target_node) = sched.node {
             if !target_node.trim().is_empty() && target_node.trim() != local_host {
                 continue;
             }
         }
-        if !schedule_is_due(now, sched.last_run, sched.interval_hours, &sched.start_time) {
+        if !schedule_should_run(now, &sched) {
             continue;
         }
-        let _ = execute_schedule(sched, &rcfg).await;
-        sched.last_run = now;
-        changed = true;
-    }
-    if changed {
-        let _ = save_schedules(&list);
+        let outcome = execute_schedule(&sched, &rcfg).await;
+        if !outcome.errors.is_empty() {
+            eprintln!(
+                "Scheduled backup job #{} failed: {}",
+                sched.id,
+                outcome.errors.join("; ")
+            );
+        }
+        record_schedule_outcome(sched.id, now, &outcome);
     }
 }
 
@@ -2506,6 +2995,7 @@ pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<Stri
         let _ = fs::remove_file(&dst);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    write_checksum_sidecar_in_dir(&dir, &enc_name)?;
     Ok(enc_name)
 }
 
@@ -2729,11 +3219,11 @@ mod tests {
         let day = 86400u64;
         let base = 1_700_000_000u64;
         let items = vec![
-            BackupEntry { name: "b0".into(), size_bytes: 1, modified_at: base, protected: false, notes: String::new() },
-            BackupEntry { name: "b1".into(), size_bytes: 1, modified_at: base - 10, protected: false, notes: String::new() },
-            BackupEntry { name: "b2".into(), size_bytes: 1, modified_at: base - day, protected: false, notes: String::new() },
-            BackupEntry { name: "b3".into(), size_bytes: 1, modified_at: base - 10 * day, protected: false, notes: String::new() },
-            BackupEntry { name: "b4".into(), size_bytes: 1, modified_at: base - 45 * day, protected: false, notes: String::new() },
+            BackupEntry { name: "b0".into(), size_bytes: 1, modified_at: base, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
+            BackupEntry { name: "b1".into(), size_bytes: 1, modified_at: base - 10, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
+            BackupEntry { name: "b2".into(), size_bytes: 1, modified_at: base - day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
+            BackupEntry { name: "b3".into(), size_bytes: 1, modified_at: base - 10 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
+            BackupEntry { name: "b4".into(), size_bytes: 1, modified_at: base - 45 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
         ];
         let del = select_gfs_to_delete(&items, 1, 2, 1, 1);
         assert!(del.contains(&"b1".to_string()));
@@ -2762,4 +3252,87 @@ mod tests {
         assert!(validate_archive_inner_path("etc\\passwd").is_err());
         assert_eq!(validate_archive_inner_path("./etc/hostname").unwrap(), "./etc/hostname");
     }
+    #[test]
+    fn sha256_matches_fips_vectors() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // Multi-block + padding boundary (1,000,000 x 'a', FIPS example).
+        assert_eq!(
+            sha256_hex(&vec![b'a'; 1_000_000]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn verify_detects_corruption_and_persists_report() {
+        let dir = std::env::temp_dir().join(format!("cero_verify_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Real tar.gz archive so the integrity pass has something to read.
+        let payload = dir.join("payload.txt");
+        fs::write(&payload, b"restore-drill-marker\n").unwrap();
+        let name = "vzdump-lxc-dummy-1.tar.gz";
+        let st = std::process::Command::new("tar")
+            .args(["-czf", &dir.join(name).to_string_lossy(), "-C", &dir.to_string_lossy(), "payload.txt"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        fs::remove_file(&payload).unwrap();
+
+        // Legacy archive without sidecar: baseline is established.
+        let rep = verify_backup_in_dir(&dir, name).unwrap();
+        assert!(rep.ok, "{}", rep.error);
+        assert!(rep.baseline_created);
+        assert_eq!(rep.sha256.len(), 64);
+        let listed = list_backups_in_dir(&dir).unwrap();
+        assert_eq!(listed.len(), 1, "sidecars must not list as backups");
+        assert_eq!(listed[0].verify_ok, Some(true));
+        assert_eq!(listed[0].sha256.as_deref(), Some(rep.sha256.as_str()));
+
+        // Bit-rot after baseline: verify must fail and persist the failure.
+        let mut bytes = fs::read(dir.join(name)).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(dir.join(name), bytes).unwrap();
+        let rep2 = verify_backup_in_dir(&dir, name).unwrap();
+        assert!(!rep2.ok);
+        assert!(rep2.error.contains("checksum mismatch"), "{}", rep2.error);
+        let listed2 = list_backups_in_dir(&dir).unwrap();
+        assert_eq!(listed2[0].verify_ok, Some(false));
+
+        // Delete removes archive + all sidecars.
+        delete_backup_in_dir(&dir, name).unwrap();
+        assert!(list_backups_in_dir(&dir).unwrap().is_empty());
+        assert!(!dir.join(format!("{name}.sha256")).exists());
+        assert!(!dir.join(format!("{name}.verify.json")).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_schedule_retries_after_backoff_not_full_interval() {
+        let mut sched: BackupSchedule = serde_json::from_str(
+            r#"{"id":1,"vmid":null,"interval_hours":24,"enabled":true,"last_run":1000}"#,
+        )
+        .unwrap();
+        // Legacy schedule JSON (no status fields) still parses.
+        assert_eq!(sched.last_status, "");
+        let due_at = 1000 + 24 * 3600;
+        assert!(schedule_should_run(due_at, &sched));
+        sched.last_status = "failed".into();
+        sched.last_attempt = due_at;
+        // Within 1h of the failed attempt: no hammering.
+        assert!(!schedule_should_run(due_at + 600, &sched));
+        // After backoff: retry even though last success is a day old and
+        // the next regular slot is a day away.
+        assert!(schedule_should_run(due_at + 3600, &sched));
+        sched.enabled = false;
+        assert!(!schedule_should_run(due_at + 7200, &sched));
+    }
+
 }

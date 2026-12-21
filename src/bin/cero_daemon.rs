@@ -37,7 +37,8 @@ use cero_core::backup::{
     delete_schedule, encrypt_backup_in, extract_backup_file, get_remote_backup_config,
     inspect_backup_config, list_backup_files, list_backups_in, list_schedules,
     restore_backup_opts_ext, run_schedule_now, save_remote_backup_config,
-    set_backup_protection_in, sync_backup_to_remote, AddScheduleRequest, RemoteBackupConfig,
+    set_backup_protection_in, sync_backup_to_remote, verify_backup_in,
+    write_checksum_sidecar_in, AddScheduleRequest, RemoteBackupConfig,
     RestoreOptions,
 };
 use cero_core::cluster::{
@@ -674,6 +675,7 @@ async fn main() {
         .route("/api/v1/backups/{name}", delete(api_delete_backup))
         .route("/api/v1/backups/{name}/restore", post(api_restore_backup))
         .route("/api/v1/backups/{name}/protect", post(api_protect_backup))
+        .route("/api/v1/backups/{name}/verify", post(api_verify_backup))
         .route("/api/v1/backups/{name}/encrypt", post(api_encrypt_backup))
         .route("/api/v1/backups/{name}/sync", post(api_sync_backup))
         .route("/api/v1/backups/{name}/files", get(api_list_backup_files))
@@ -2063,6 +2065,14 @@ async fn api_upload_backup(
                 let _ = fs::remove_file(&dest);
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Backup write failed" }))).into_response();
             }
+        }
+        {
+            let st = q.storage.clone();
+            let nm = clean.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                write_checksum_sidecar_in(st.as_deref(), &nm)
+            })
+            .await;
         }
         state.tasks.record_instant("backup-upload", &clean, &Ok(())).await;
         return (StatusCode::CREATED, Json(json!({ "ok": true, "name": clean }))).into_response();
@@ -4450,6 +4460,31 @@ async fn api_save_remote_backup(State(state): State<AppState>, headers: HeaderMa
     match res {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_verify_backup(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
+    let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_access_storage(&info, q.storage.as_deref(), true) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
+    }
+    let tid = state.tasks.start("backup-verify", &name).await;
+    match verify_backup_in(q.storage.as_deref(), &name).await {
+        Ok(report) => {
+            let msg = if report.ok {
+                format!("Verified {} (sha256 {}…)", report.name, &report.sha256[..12.min(report.sha256.len())])
+            } else {
+                format!("Verify FAILED for {}: {}", report.name, report.error)
+            };
+            state.tasks.finish(&tid, report.ok, msg).await;
+            record_audit(&info.username, "backup-verify", &name, report.ok, &report.error);
+            Json(json!({ "ok": report.ok, "data": report, "task_id": tid })).into_response()
+        }
+        Err(e) => {
+            state.tasks.finish(&tid, false, e.clone()).await;
+            record_audit(&info.username, "backup-verify", &name, false, &e);
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+        }
     }
 }
 

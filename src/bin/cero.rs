@@ -2,7 +2,10 @@ use std::env;
 use std::process::{Command, ExitCode};
 
 use cero_core::auth::list_audit_log;
-use cero_core::backup::{create_ct_backup, create_vm_backup, list_backups, restore_backup};
+use cero_core::backup::{
+    create_ct_backup, create_vm_backup, list_backups, list_schedules, restore_backup_opts,
+    run_schedule_now, verify_backup_in, RestoreOptions,
+};
 use cero_core::cluster::{list_ha_resources, load_cluster, migrate_ct_to_peer, migrate_vm_to_peer};
 use cero_core::kvm::{
     clone_vm, create_snapshot, delete_vm, list_vms, move_vm_disk, qmp_hotplug_memory,
@@ -546,13 +549,93 @@ fn handle_storage(args: &[String]) -> Result<(), String> {
 async fn handle_backup(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("restore") => {
-            let archive = args.get(1).ok_or("Usage: cero backup restore <filename>")?;
-            println!("{}", restore_backup(archive).await?);
+            // cero backup restore <filename> [--name <new-ct-name>] [--id <vmid>]
+            let archive = args
+                .get(1)
+                .ok_or("Usage: cero backup restore <filename> [--name <new-name>] [--id <vmid>]")?;
+            let mut opts = RestoreOptions::default();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--name" => {
+                        opts.target_name = Some(
+                            args.get(i + 1).ok_or("--name needs a value")?.clone(),
+                        );
+                        i += 2;
+                    }
+                    "--id" => {
+                        opts.target_id = Some(
+                            args.get(i + 1)
+                                .and_then(|v| v.parse::<u32>().ok())
+                                .ok_or("--id needs a numeric VMID")?,
+                        );
+                        i += 2;
+                    }
+                    other => return Err(format!("Unknown restore option: {other}")),
+                }
+            }
+            println!("{}", restore_backup_opts(None, archive, opts).await?);
+            Ok(())
+        }
+        Some("verify") => {
+            let archive = args.get(1).ok_or("Usage: cero backup verify <filename>")?;
+            let rep = verify_backup_in(None, archive).await?;
+            if rep.ok {
+                println!(
+                    "OK {} sha256={} size={} baseline_created={}",
+                    rep.name, rep.sha256, rep.size_bytes, rep.baseline_created
+                );
+                Ok(())
+            } else {
+                Err(format!("VERIFY FAILED {}: {}", rep.name, rep.error))
+            }
+        }
+        Some("schedules") => {
+            for s in list_schedules() {
+                println!(
+                    "#{:<3} type={} ct={} vm={} every={}h keep_last={} enabled={} status={} last_success={} last_attempt={} created=[{}]{}",
+                    s.id,
+                    s.target_type,
+                    s.ct_name.as_deref().unwrap_or("-"),
+                    s.vmid.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                    s.interval_hours,
+                    s.keep_last,
+                    s.enabled,
+                    if s.last_status.is_empty() { "never" } else { &s.last_status },
+                    s.last_success,
+                    s.last_attempt,
+                    s.last_created.join(","),
+                    if s.last_error.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" error={}", s.last_error)
+                    }
+                );
+            }
+            Ok(())
+        }
+        Some("run-schedule") => {
+            let id: u64 = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .ok_or("Usage: cero backup run-schedule <id>")?;
+            println!("{}", run_schedule_now(id).await?);
             Ok(())
         }
         _ => {
             for b in list_backups()? {
-                println!("{:<52} {:.1} MiB", b.name, b.size_bytes as f64 / 1_048_576.0);
+                let verify = match b.verify_ok {
+                    Some(true) => format!("verified@{}", b.verified_at),
+                    Some(false) => format!("VERIFY-FAILED@{}", b.verified_at),
+                    None => "unverified".to_string(),
+                };
+                println!(
+                    "{:<52} {:.1} MiB {} sha256={}",
+                    b.name,
+                    b.size_bytes as f64 / 1_048_576.0,
+                    verify,
+                    b.sha256.as_deref().unwrap_or("-")
+                );
             }
             Ok(())
         }
@@ -572,7 +655,7 @@ fn print_help() {
          \x20 cero vm [list|start|stop|shutdown|pause|resume|reset|hibernate|move-disk|delete|snapshot|clone|migrate|backup] ...\n\
          \x20 cero ct [list|create|info|start|stop|reboot|restart|enter|console|ssh|reset-password|set-mac|resize|clone|snapshot|migrate|backup|delete] ...\n\
          \x20 cero storage [list|disks|sync-mounts]\n\
-         \x20 cero backup [list|restore <archive>]\n\
+         \x20 cero backup [list|verify <archive>|restore <archive> [--name N] [--id N]|schedules|run-schedule <id>]\n\
          \x20 cero cluster [status|apply-synced]\n\
          \x20 cero ha status",
         env!("CARGO_PKG_VERSION")
