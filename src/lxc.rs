@@ -307,6 +307,59 @@ fn read_ct_view_extras(name: &str) -> (String, u64, String, String, String) {
     (hostname, io_mbps, config_ipv4, config_ipv6, hookscript)
 }
 
+
+/// Fallback guest IPv4 when lxc-ls reports "-": match the CT MAC in
+/// dnsmasq lease files (vmbr1/ceronat0 DHCP) or the ARP neighbor table.
+fn detect_ct_ipv4_fallback(mac: &str) -> Option<String> {
+    if mac.is_empty() {
+        return None;
+    }
+    let mac = mac.to_ascii_lowercase();
+    for lease_file in [
+        "/run/cero-guest-dnsmasq.leases",
+        "/run/cero-nat-dnsmasq.leases",
+        "/var/lib/misc/dnsmasq.leases",
+        "/var/lib/dhcp/dhcpd.leases",
+    ] {
+        if let Ok(raw) = fs::read_to_string(lease_file) {
+            if let Some(ip) = parse_dnsmasq_lease(&raw, &mac) {
+                return Some(ip);
+            }
+        }
+    }
+    let out = Command::new("ip").args(["neigh", "show"]).output().ok()?;
+    parse_neigh_for_mac(&String::from_utf8_lossy(&out.stdout), &mac)
+}
+
+fn parse_dnsmasq_lease(raw: &str, mac: &str) -> Option<String> {
+    // dnsmasq lease line: <expiry> <mac> <ip> <hostname> <client-id>
+    raw.lines().rev().find_map(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[1].eq_ignore_ascii_case(mac) {
+            cols[2].parse::<std::net::Ipv4Addr>().ok().map(|ip| ip.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn parse_neigh_for_mac(raw: &str, mac: &str) -> Option<String> {
+    // ip neigh line: <ip> dev <dev> lladdr <mac> <state>
+    raw.lines().find_map(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let ll = cols.iter().position(|c| *c == "lladdr")?;
+        if cols.get(ll + 1).is_some_and(|m| m.eq_ignore_ascii_case(mac))
+            && !line.contains("FAILED")
+        {
+            cols.first()
+                .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+                .map(|ip| ip.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 fn build_container_view(
     name: String,
     state: String,
@@ -357,6 +410,11 @@ fn build_container_view(
     let net_bytes = pid.map(read_proc_net_bytes).unwrap_or(0);
     let dns = read_ct_dns(&name, &rootfs_path);
     let (vlan, rate_mbps, mac_addr) = read_ct_net_extras(&name);
+    let ipv4 = if (ipv4 == "-" || ipv4.is_empty()) && state == "running" {
+        detect_ct_ipv4_fallback(&mac_addr).unwrap_or(ipv4)
+    } else {
+        ipv4
+    };
     let (protection, features_keyctl, features_fuse, console_mode, extra_nics) =
         read_ct_extended_meta(&name);
     let (features_mknod, features_mount) = read_ct_features_ext(&name);
@@ -3334,6 +3392,8 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         if read_ct_net_mode(&clean) == "nat" {
             crate::network::ensure_nat_bridge()?;
         }
+        // vmbr1 guests need host DHCP/NAT running before they boot.
+        let _ = crate::network::ensure_guest_nat();
         // Proxmox pre-start hook: sync configured network/DNS/hostname to rootfs before boot
         sync_ct_network_to_rootfs(&clean);
         // Auto-remap missing bridge (e.g. br0 from migrated vzdump) to host vmbr0/lxcbr0 and sync cpuset.cpus
@@ -4506,6 +4566,20 @@ pub fn rollback_ct_snapshot(name: &str, snap_id: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_ipv4_fallback_parses_lease_and_neigh() {
+        let leases = "1798000000 aa:bb:cc:dd:ee:ff 10.10.10.100 wolep *\n";
+        assert_eq!(
+            parse_dnsmasq_lease(leases, "aa:bb:cc:dd:ee:ff").as_deref(),
+            Some("10.10.10.100")
+        );
+        let neigh = "10.10.10.101 dev vmbr1 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n";
+        assert_eq!(
+            parse_neigh_for_mac(neigh, "aa:bb:cc:dd:ee:ff").as_deref(),
+            Some("10.10.10.101")
+        );
+    }
 
     #[test]
     fn parses_lxc_ls_output() {

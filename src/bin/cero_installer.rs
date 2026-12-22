@@ -327,6 +327,13 @@ pub fn render_interfaces_config(
             "iface vmbr0 inet dhcp\n    bridge-ports {nic}\n    bridge-stp off\n    bridge-fd 0\n    bridge-waitport 30 {nic}\n{hw}"
         ));
     }
+    // Isolated guest network: guests default to vmbr1 (wizard/CLI prefer
+    // it when present) so they get DHCP + NAT from the host itself and
+    // never depend on the upstream LAN/Hyper-V switch accepting their
+    // MACs. The daemon sees the marker and runs DHCP/NAT for vmbr1.
+    out.push_str(
+        "\n# Timely guest NAT (vmbr1)\nauto vmbr1\nallow-hotplug vmbr1\niface vmbr1 inet static\n    address 10.10.10.1/24\n    bridge-ports none\n    bridge-stp off\n    bridge-fd 0\n",
+    );
     out
 }
 
@@ -965,6 +972,9 @@ mod tests {
         assert!(cfg.contains("bridge-waitport 30 enp0s3"));
         // Bridge MAC pinned to the NIC MAC (Hyper-V port security).
         assert!(cfg.contains("hwaddress 00:15:5d:12:08:04"));
+        assert!(cfg.contains("# Timely guest NAT (vmbr1)"));
+        assert!(cfg.contains("iface vmbr1 inet static"));
+        assert!(cfg.contains("address 10.10.10.1/24"));
     }
 
     #[test]

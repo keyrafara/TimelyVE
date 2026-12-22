@@ -133,6 +133,90 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
     Ok(())
 }
 
+
+/// Isolated guest NAT on vmbr1 (10.10.10.1/24), only when the installer
+/// or .deb postinst marked it in /etc/network/interfaces. Guests default
+/// to vmbr1, get DHCP from dnsmasq here and NAT out via the host, so
+/// NAT Gateway forwards always have a private guest IP — even on
+/// Hyper-V where guest MACs on vmbr0 are dropped by port security.
+/// Custom vmbr1 setups without the marker (home/Batam) are untouched.
+pub fn ensure_guest_nat() -> Result<(), String> {
+    let cfg = fs::read_to_string("/etc/network/interfaces").unwrap_or_default();
+    if !cfg.contains("# Timely guest NAT (vmbr1)") {
+        return Ok(());
+    }
+    if !Path::new("/sys/class/net/vmbr1").exists() {
+        let out = Command::new("ip")
+            .args(["link", "add", "name", "vmbr1", "type", "bridge"])
+            .output()
+            .map_err(|e| format!("Failed creating vmbr1: {e}"))?;
+        if !out.status.success() && !Path::new("/sys/class/net/vmbr1").exists() {
+            return Err(format!(
+                "Failed creating vmbr1: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    let _ = Command::new("ip")
+        .args(["addr", "replace", "10.10.10.1/24", "dev", "vmbr1"])
+        .output();
+    let _ = Command::new("ip").args(["link", "set", "vmbr1", "up"]).output();
+    let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
+
+    let nft_rules = "table ip cero_guest_nat\ndelete table ip cero_guest_nat\ntable ip cero_guest_nat {\n  chain input {\n    type filter hook input priority filter - 5; policy accept;\n    iifname \"vmbr1\" udp dport { 53, 67 } accept\n    iifname \"vmbr1\" tcp dport 53 accept\n    iifname \"vmbr1\" icmp type echo-request accept\n    iifname \"vmbr1\" ct state related,established accept\n    iifname \"vmbr1\" drop\n  }\n  chain forward {\n    type filter hook forward priority filter - 5; policy accept;\n    iifname \"vmbr1\" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } ip daddr != 10.10.10.0/24 drop\n    iifname \"vmbr1\" accept\n    oifname \"vmbr1\" ct state related,established accept\n  }\n  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.10.0/24 oifname != \"vmbr1\" masquerade\n  }\n}\n";
+    let mut child = Command::new("nft")
+        .arg("-f").arg("-")
+        .stdin(Stdio::piped()).stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed running nft for guest NAT: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(nft_rules.as_bytes());
+    }
+    let nft_out = child.wait_with_output().map_err(|e| format!("nft guest NAT wait failed: {e}"))?;
+    if !nft_out.status.success() {
+        return Err(format!(
+            "Failed configuring nftables guest NAT: {}",
+            String::from_utf8_lossy(&nft_out.stderr).trim()
+        ));
+    }
+
+    let pid_file = "/run/cero-guest-dnsmasq.pid";
+    let alive = fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|pid| {
+            fs::read(format!("/proc/{pid}/cmdline"))
+                .ok()
+                .is_some_and(|b| String::from_utf8_lossy(&b).contains("cero-guest-dnsmasq"))
+        });
+    if !alive {
+        let dns_opt = format!("--dhcp-option=option:dns-server,{}", host_dns_servers_csv());
+        let out = Command::new("dnsmasq")
+            .args([
+                "--conf-file=/dev/null",
+                "--port=0",
+                "--interface=vmbr1",
+                "--bind-interfaces",
+                "--except-interface=lo",
+                "--dhcp-range=10.10.10.100,10.10.10.200,255.255.255.0,12h",
+                "--dhcp-option=option:router,10.10.10.1",
+                &dns_opt,
+                "--dhcp-leasefile=/run/cero-guest-dnsmasq.leases",
+                &format!("--pid-file={pid_file}"),
+                "--dhcp-authoritative",
+            ])
+            .output()
+            .map_err(|e| format!("Failed starting guest DHCP (dnsmasq): {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Guest DHCP dnsmasq failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct NetInterfaceView {
     pub name: String,

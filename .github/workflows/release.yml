@@ -125,6 +125,13 @@ jobs:
             echo "- \`SHA256SUMS\` — verify downloads with \`sha256sum -c SHA256SUMS\`"
           } > build/RELEASE_NOTES.md
 
+      - name: Remove existing release for this tag (re-release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ steps.ver.outputs.tag }}" \
+            --repo "${{ github.repository }}" --yes || true
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

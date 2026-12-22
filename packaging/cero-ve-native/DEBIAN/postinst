@@ -109,6 +109,28 @@ if [ "$IS_UBUNTU" -eq 0 ]; then
   /usr/sbin/cero-banner >/dev/null 2>&1 || true
 fi
 
+# Isolated guest NAT bridge vmbr1 (10.10.10.1/24): guests default to it
+# and get DHCP+NAT from the host, so NAT Gateway forwards always have a
+# private guest IP even when the upstream switch (Hyper-V) drops guest
+# MACs on vmbr0. Only added when vmbr1 is not already configured
+# (home/Batam custom vmbr1 setups are left untouched).
+if [ "$IS_UBUNTU" -eq 0 ] && [ -f /etc/network/interfaces ] && ! grep -Eq '^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+vmbr1([[:space:]]|$)' /etc/network/interfaces; then
+  cat >> /etc/network/interfaces <<'VMR1_EOF'
+
+# Timely guest NAT (vmbr1)
+auto vmbr1
+allow-hotplug vmbr1
+iface vmbr1 inet static
+    address 10.10.10.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+VMR1_EOF
+  if [ -d /run/systemd/system ]; then
+    ifup vmbr1 >/dev/null 2>&1 || true
+  fi
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
   mkdir -p /etc/default
   printf 'USE_LXC_BRIDGE="false"\n' > /etc/default/lxc-net

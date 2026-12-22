@@ -97,7 +97,7 @@ use cero_core::lxc::{
 use cero_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use cero_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
-    list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
+    ensure_guest_nat, list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
     CreateBridgeRequest, CreateVlanRequest, UpdateInterfaceRequest,
 };
 use cero_core::raid::{
@@ -551,6 +551,12 @@ async fn main() {
     }
     // NAT gateway: re-apply managed port forwards after reboot.
     std::thread::spawn(nat_apply_all);
+    // Isolated guest NAT (vmbr1 DHCP+NAT) when installer/postinst set it up.
+    std::thread::spawn(|| {
+        if let Err(e) = ensure_guest_nat() {
+            eprintln!("guest NAT (vmbr1) setup failed: {e}");
+        }
+    });
 
     let app = Router::new()
         .route("/", get(|| async { serve_web_asset("/") }))
