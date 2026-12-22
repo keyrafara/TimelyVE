@@ -337,7 +337,7 @@ fn apply_rule(rule: &NatRule) -> Result<(), String> {
         let check: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         let mut check_args = check.clone();
         // insert -C after table selection: [ -t nat ] CHAIN ...
-        let pos = if check_args.first() == Some(&"-t") { 3 } else { 1 };
+        let pos = if check_args.first() == Some(&"-t") { 2 } else { 0 };
         check_args.insert(pos, "-C");
         if run(bin, &check_args).0 {
             continue;
@@ -369,7 +369,7 @@ fn remove_rule_iptables(rule: &NatRule) {
         // plus FORWARD when no other managed rule needs it (caller checks).
         loop {
             let mut del: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let pos = if del.first() == Some(&"-t") { 3 } else { 1 };
+            let pos = if del.first() == Some(&"-t") { 2 } else { 0 };
             del.insert(pos, "-D");
             if !run(bin, &del).0 {
                 break;
