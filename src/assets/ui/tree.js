@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222k";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222l";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -560,7 +560,7 @@ export function renderSearchPopover(query) {
   pop.innerHTML = results
     .slice(0, 12)
     .map(
-      (r) => `<button type="button" class="search-hit" data-scope="${esc(r.scope)}" data-id="${esc(r.id)}" style="display:flex;justify-content:space-between;align-items:center;width:100%;padding:6px 10px;border:none;background:transparent;text-align:left;cursor:pointer;border-bottom:1px solid var(--border);">
+      (r) => `<button type="button" class="search-hit" data-scope="${esc(r.scope)}" data-id="${esc(r.id)}">
         <span><strong>${esc(r.badge)}</strong> &middot; ${esc(r.label)}</span>
         <span class="muted" style="font-size:0.74rem;">${esc(r.sub)}</span>
       </button>`
