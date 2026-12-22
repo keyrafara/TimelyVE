@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222j";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222j";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222j";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222j";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222j";
-import { renderVmView } from "./ui/views_vm.js?v=20261222j";
-import { renderCtView } from "./ui/views_ct.js?v=20261222j";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222j";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222j";
-import { bindWizards } from "./ui/wizards.js?v=20261222j";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222j";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222j";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261222j";
-import { initComponents } from "./ui/components.js?v=20261222j";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222k";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222k";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222k";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261222k";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222k";
+import { renderVmView } from "./ui/views_vm.js?v=20261222k";
+import { renderCtView } from "./ui/views_ct.js?v=20261222k";
+import { renderStorageView } from "./ui/views_storage.js?v=20261222k";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222k";
+import { bindWizards } from "./ui/wizards.js?v=20261222k";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222k";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222k";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222k";
+import { initComponents } from "./ui/components.js?v=20261222k";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -376,6 +376,14 @@ async function refreshAll(silent = false) {
     renderAuth();
     renderAll(silent);
   } catch (err) {
+    // Boot fail-safe: the first auth check must always resolve the boot
+    // screen. A network/parse error here previously left the logo up
+    // forever; fall through to the login screen instead.
+    if (!state.authChecked && reqEpoch === getAuthEpoch()) {
+      state.authChecked = true;
+      state.authed = false;
+      renderAuth();
+    }
     if (reqEpoch === getAuthEpoch() && err.message !== "AUTH_REQUIRED" && !silent) {
       state.error = err.message;
       renderMain();
@@ -1936,7 +1944,17 @@ async function boot() {
       syncLoginRealmUi();
     }
   }).catch(() => {});
-  await refreshAll();
+  // Session probe first (always 200): unauthenticated loads go straight
+  // to login without a 401 telemetry error in the console.
+  let session = await fetch("/api/v1/auth/session", { credentials: "include" })
+    .then((r) => r.json()).catch(() => null);
+  if (session && session.authed === false) {
+    state.authChecked = true;
+    state.authed = false;
+    renderAuth();
+  } else {
+    await refreshAll();
+  }
   if (maybeEnterPopoutMode()) return;
   setInterval(() => {
     if (!state.authed || document.hidden || state.uploading || state.openDrawer || document.querySelector("dialog[open]")) return;
@@ -1947,4 +1965,20 @@ async function boot() {
   }, 2500);
 }
 
-boot();
+// Boot must never strand the user on the logo: any throw before the auth
+// check resolves, or an auth check that hangs, lands on the login screen.
+// A later successful refreshAll() still promotes to the shell via renderAuth.
+setTimeout(() => {
+  if (!state.authChecked) {
+    state.authChecked = true;
+    if (!state.authed) renderAuth();
+  }
+}, 10000);
+boot().catch((err) => {
+  console.error("boot failed", err);
+  if (!state.authChecked) {
+    state.authChecked = true;
+    state.authed = false;
+  }
+  try { renderAuth(); } catch {}
+});
