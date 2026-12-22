@@ -2070,6 +2070,13 @@ fn allocate_vnc_port(id: u32) -> u16 {
 }
 
 pub fn create_vm(req: CreateVmRequest) -> Result<VmView, String> {
+    create_vm_staged(req, &|_| {})
+}
+
+/// Create with honest stage reporting: "creating" while the disk image is
+/// provisioned, "provisioning" while identity/config are written.
+pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<VmView, String> {
+    stage("creating");
     ensure_dirs()?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
@@ -2109,6 +2116,7 @@ pub fn create_vm(req: CreateVmRequest) -> Result<VmView, String> {
         }
     };
 
+    stage("provisioning");
     let clean_iso = req
         .iso
         .as_deref()
