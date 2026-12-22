@@ -1,6 +1,6 @@
-import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222h";
-import { connectShell } from "./console.js?v=20261222h";
-import { renderContextNav } from "./tree.js?v=20261222h";
+import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222i";
+import { connectShell } from "./console.js?v=20261222i";
+import { renderContextNav } from "./tree.js?v=20261222i";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -13,12 +13,78 @@ export async function handleNodeClick(e, ctx) {
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
+    const cephSub = e.target.closest("[data-ceph-sub]");
+    if (cephSub) {
+      state.cephSubTab = cephSub.dataset.cephSub || "status";
+      if (["log", "osds", "rgw"].includes(state.cephSubTab) && !state.cephDiag) {
+        api("/ceph/diagnostics").then((r) => { state.cephDiag = r.data || null; renderMain(); }).catch(() => {});
+      }
+      renderMain();
+      return true;
+    }
+    if (e.target.id === "ceph-diag-refresh-btn") {
+      try {
+        const r = await api("/ceph/diagnostics");
+        state.cephDiag = r.data || null;
+        renderMain();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (e.target.id === "ceph-diag-btn") {
+      try {
+        const r = await api("/ceph/diagnostics");
+        const d = r.data || {};
+        if ($("#cp-title")) $("#cp-title").textContent = "Ceph CRUSH Tree & Logs";
+        if ($("#cp-body")) {
+          $("#cp-body").textContent = d.installed
+            ? `=== ceph osd tree ===\n${d.crush || "(empty)"}\n\n=== ceph log last 30 ===\n${d.logs || "(empty)"}`
+            : (d.message || "Ceph CLI not installed on host.");
+        }
+        $("#config-preview-modal")?.showModal();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
     if (e.target.id === "ceph-join-btn") {
       try {
         const r = await api("/ceph/join", "POST");
         flash(r.message || "Synced Ceph cluster config.");
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const cephOsdAct = e.target.closest("[data-ceph-osd-act]");
+    if (cephOsdAct) {
+      const [id, act] = cephOsdAct.dataset.cephOsdAct.split("|");
+      const body = {};
+      if (act === "reweight") {
+        const w = await uiPrompt("Reweight Ceph OSD", `New CRUSH weight for osd.${id} (0.0 - 100.0):`, "1.0");
+        if (w === null) return true;
+        body.weight = Number(w);
+      } else if (act === "destroy") {
+        if (!(await uiConfirm("Destroy Ceph OSD", `Purge osd.${id} permanently?`))) return true;
+      }
+      try {
+        const r = await api(`/ceph/osds/${encodeURIComponent(id)}/${encodeURIComponent(act)}`, "POST", body);
+        flash(r.message || `OSD ${id} ${act} completed.`);
+        await refreshAll();
+      } catch (err) { await uiAlert("Ceph OSD Action Failed", err.message); }
+      return true;
+    }
+    const cephPoolEdit = e.target.closest("[data-ceph-pool-edit]");
+    if (cephPoolEdit) {
+      const pname = cephPoolEdit.dataset.cephPoolEdit;
+      const spec = await uiPrompt("Edit Ceph Pool", `Set size,min_size,pg_num for '${pname}' (blank to skip):`, "3,2,32");
+      if (spec === null) return true;
+      const [sz, msz, pg] = spec.split(",").map((x) => x.trim());
+      const body = {};
+      if (sz) body.size = Number(sz);
+      if (msz) body.min_size = Number(msz);
+      if (pg) body.pg_num = Number(pg);
+      try {
+        const r = await api(`/ceph/pools/${encodeURIComponent(pname)}`, "PUT", body);
+        flash(r.message || `Updated pool '${pname}'.`);
+        await refreshAll();
+      } catch (err) { await uiAlert("Update Ceph Pool Failed", err.message); }
       return true;
     }
     const cephPoolDel = e.target.closest("[data-ceph-pool-del]");
@@ -490,6 +556,44 @@ export async function handleNodeSubmit(e, formId, ctx) {
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
+      return true;
+    }
+    if (e.target.classList?.contains("sriov-form")) {
+      e.preventDefault();
+      const bdf = e.target.dataset.sriovBdf;
+      const numvfs = Number(new FormData(e.target).get("numvfs") || 0);
+      try {
+        const r = await api("/node/sriov", "POST", { bdf, numvfs });
+        flash(r.message || `Updated SR-IOV on ${bdf}.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (formId === "peer-proxy-form") {
+      e.preventDefault();
+      const form = e.target;
+      const node = form.dataset.peerNode;
+      const method = form.dataset.peerMethod || "POST";
+      const path = form.dataset.peerPath;
+      const fd = new FormData(form);
+      const body = {};
+      const numKeys = new Set(["cores", "memory_mb", "memory_max_mb", "swap_max_mb", "startup_order"]);
+      const boolKeys = new Set(["onboot", "protection", "autostart"]);
+      for (const [k, v] of fd.entries()) {
+        if (boolKeys.has(k)) continue;
+        const s = String(v).trim();
+        if (path === "/api/v1/node/system-info" && s === "") continue;
+        body[k] = numKeys.has(k) ? Number(s || 0) : s;
+      }
+      form.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        if (cb.name) body[cb.name] = cb.checked;
+      });
+      try {
+        await api("/cluster/proxy", "POST", { node, method, path, body });
+        $("#quick-form-modal")?.close();
+        flash(`Saved change on peer '${node}'.`);
+        await refreshAll();
+      } catch (err) { await uiAlert(err.message || "Peer update failed.", "Peer Update Failed"); }
       return true;
     }
     if (formId === "edit-net-form") {

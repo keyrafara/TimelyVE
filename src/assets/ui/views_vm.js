@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222h";
-import { renderSvgChart } from "./charts.js?v=20261222h";
-import { renderShellPane } from "./console.js?v=20261222h";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222i";
+import { renderSvgChart } from "./charts.js?v=20261222i";
+import { renderShellPane } from "./console.js?v=20261222i";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -109,7 +109,7 @@ export function renderVmView(t, host, toolbar) {
             </details>
           </div></div>
           ${state.shellTarget === `serial:${vm.id}` ? renderShellPane(`serial:${vm.id}`) : `<div id="inline-vnc-screen" class="vnc-screen" style="height:460px;"></div>`}
-          <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${vm.status === "running" ? `Ready on VNC port ${vm.vnc_port} &amp; Serial0 socket. Click 'Connect noVNC' or 'Serial0 (xterm.js)'.` : `Start VM ${vm.id} first to open console.`}</p></section>`;
+          <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${vm.status === "running" ? `Ready on VNC port ${vm.vnc_port} &amp; Serial0 socket.${vm.display === "spice" ? ` SPICE listens on 127.0.0.1:${6100 + (vm.id % 500)} (use SSH tunnel for remote virt-viewer).` : ""} Click 'Connect noVNC' or 'Serial0 (xterm.js)'.` : `Start VM ${vm.id} first to open console.`}</p></section>`;
       } else if (state.tab === "monitor") {
         html = `<section class="panel"><div class="panel-head"><h2>VM ${vm.id} QEMU Monitor (HMP / QMP)</h2></div>
           <div class="shell-box" data-scroll-key="vm-monitor" style="height:260px;margin-bottom:10px;">${esc(state.monitorLog || "Type a QEMU monitor command below (e.g. info status, info block, info network, info balloon, sendkey ctrl-alt-delete)")}</div>
@@ -130,7 +130,7 @@ export function renderVmView(t, host, toolbar) {
             <div class="field-group" style="margin:0;"><label>OS Type</label><select name="os_type"><option value="linux" ${(vm.os_type || "linux") === "linux" ? "selected" : ""}>Linux</option><option value="windows" ${vm.os_type === "windows" ? "selected" : ""}>Windows (Hyper-V)</option><option value="other" ${vm.os_type === "other" ? "selected" : ""}>Other</option></select></div>
             <div class="field-group" style="margin:0;"><label>CPU Type</label><select name="cpu_type">${cpuOpts.map((c) => `<option value="${esc(c)}" ${vm.cpu_type === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
             <div class="field-group" style="margin:0;"><label>Boot Order</label><select name="boot_order"><option value="dc" ${(vm.boot_order || "dc") === "dc" ? "selected" : ""}>CD-ROM, Disk (dc)</option><option value="cd" ${vm.boot_order === "cd" ? "selected" : ""}>Disk, CD-ROM (cd)</option><option value="c" ${vm.boot_order === "c" ? "selected" : ""}>Disk only (c)</option><option value="nc" ${vm.boot_order === "nc" ? "selected" : ""}>Network PXE, Disk (nc)</option></select></div>
-            <div class="field-group" style="margin:0;"><label>Display</label><select name="display"><option value="std" ${(vm.display || "std") === "std" ? "selected" : ""}>Standard VGA</option><option value="virtio" ${vm.display === "virtio" ? "selected" : ""}>VirtIO-GPU</option><option value="qxl" ${vm.display === "qxl" ? "selected" : ""}>QXL / SPICE</option><option value="serial0" ${vm.display === "serial0" ? "selected" : ""}>Serial Terminal</option></select></div>
+            <div class="field-group" style="margin:0;"><label>Display</label><select name="display"><option value="std" ${(vm.display || "std") === "std" ? "selected" : ""}>Standard VGA</option><option value="virtio" ${vm.display === "virtio" ? "selected" : ""}>VirtIO-GPU</option><option value="virtio-gl" ${vm.display === "virtio-gl" ? "selected" : ""}>VirtIO-GPU GL (EGL)</option><option value="qxl" ${vm.display === "qxl" ? "selected" : ""}>QXL</option><option value="spice" ${vm.display === "spice" ? "selected" : ""}>QXL + SPICE (loopback)</option><option value="serial0" ${vm.display === "serial0" ? "selected" : ""}>Serial Terminal</option></select></div>
             <div class="field-group" style="margin:0;"><label>Use tablet</label><select name="tablet"><option value="1" ${vm.tablet !== false ? "selected" : ""}>Yes</option><option value="0" ${vm.tablet === false ? "selected" : ""}>No</option></select></div>
             <div class="field-group" style="margin:0;"><label>RTC localtime</label><select name="localtime"><option value="0" ${!vm.localtime ? "selected" : ""}>No (UTC)</option><option value="1" ${vm.localtime ? "selected" : ""}>Yes (Local)</option></select></div>
             <div class="field-group" style="margin:0;"><label>Guest Agent</label><select name="agent"><option value="1" ${vm.agent !== false ? "selected" : ""}>Enabled</option><option value="0" ${vm.agent === false ? "selected" : ""}>Disabled</option></select></div>
@@ -163,7 +163,7 @@ export function renderVmView(t, host, toolbar) {
       } else if (state.tab === "hardware") {
         const bridges = t?.bridges || ["vmbr0"];
         const poolsList = state.pools.length ? state.pools : [{ id: "local", kind: "dir" }];
-        const vmHwEditable = ["mem", "cpu", "bios", "iso", "disk0", "net0", "rng0"].includes(state.selectedHwRow);
+        const vmHwEditable = ["mem", "cpu", "bios", "efidisk0", "iso", "disk0", "net0", "rng0"].includes(state.selectedHwRow);
         html = `<section class="panel"><div class="panel-head"><h2>Hardware</h2>
           <div class="action-row">
             <button type="button" class="btn-secondary btn-sm" data-edit-selected ${vmHwEditable ? "" : "disabled"}>Edit</button>
@@ -250,6 +250,7 @@ export function renderVmView(t, host, toolbar) {
             <tr data-hw-row="mem" data-row-edit="vm-hw|mem" tabindex="0" class="${state.selectedHwRow === "mem" ? "hw-row-selected" : ""}"><td>Memory</td><td><strong>${vm.memory_mb} MiB</strong>${vm.balloon_min_mb ? ` (balloon min ${vm.balloon_min_mb} MiB)` : ""}${vm.numa ? " · NUMA" : ""}${pendLine(["memory_mb", "balloon_min_mb", "numa"])}</td></tr>
             <tr data-hw-row="cpu" data-row-edit="vm-hw|cpu" tabindex="0" class="${state.selectedHwRow === "cpu" ? "hw-row-selected" : ""}"><td>Processors</td><td>${(vm.sockets || 1) * vm.cores} (${vm.sockets || 1} sockets, ${vm.cores} cores) [<code>${esc(vm.cpu_type)}</code>]${vm.cpu_limit ? ` · limit=${vm.cpu_limit}` : ""}${pendLine(["sockets", "cores", "cpu_type", "cpu_limit", "cpu_units"])}</td></tr>
             <tr data-hw-row="bios" data-row-edit="vm-hw|bios" tabindex="0" class="${state.selectedHwRow === "bios" ? "hw-row-selected" : ""}"><td>BIOS / Machine</td><td>${vm.bios === "ovmf" ? `OVMF (UEFI${vm.secure_boot ? " + Secure Boot" : ""})` : "Default (SeaBIOS)"} · <code>${esc(vm.machine)}</code>${pendLine(["bios", "secure_boot"])}</td></tr>
+            ${vm.bios === "ovmf" ? `<tr data-hw-row="efidisk0" data-row-edit="vm-hw|bios" tabindex="0" class="${state.selectedHwRow === "efidisk0" ? "hw-row-selected" : ""}"><td>EFI Disk (efidisk0)</td><td><code>${esc(vm.storage || "local")}:vm-${vm.id}-efivars.qcow2,efitype=4m${vm.secure_boot ? ",pre-enrolled-keys=1" : ""}</code></td></tr>` : ""}
             <tr data-hw-row="iso" data-row-edit="vm-hw|iso" tabindex="0" class="${state.selectedHwRow === "iso" ? "hw-row-selected" : ""}"><td>CD/DVD Drive (ide2)</td><td><code>${esc(vm.iso || "none")}</code>${pendLine(["iso"])}</td></tr>
             ${vm.cloudinit ? `<tr data-hw-row="ci"><td>Cloud-Init Drive (ide0)</td><td><code>${esc(vm.storage || "local")}:vm-${vm.id}-cloudinit.iso</code> (user=${esc(vm.cloudinit.user || "ubuntu")}) <button type="button" class="btn-danger btn-xs" data-vm-rm-ci="${vm.id}">Remove</button></td></tr>` : ""}
             <tr data-hw-row="disk0" data-row-edit="vm-hw|disk0" tabindex="0" class="${state.selectedHwRow === "disk0" ? "hw-row-selected" : ""}"><td>Hard Disk (${esc(vm.disk_bus)}0)</td><td><code>${esc(vm.volume_uri || `${vm.storage || "local"}:vm-${vm.id}.qcow2`)},size=${vm.disk_gb}G${vm.disk_cache ? `,cache=${esc(vm.disk_cache)}` : ""}${vm.iothread ? ",iothread=1" : ""}${vm.discard !== false ? ",discard=on" : ""}${vm.io_mbps ? `,mbps=${vm.io_mbps}` : ""}</code>${pendLine(["discard", "io_mbps", "io_iops"])}</td></tr>
@@ -328,14 +329,14 @@ export function renderVmView(t, host, toolbar) {
           </tbody></table></div></section>`;
       } else if (state.tab === "replication") {
         const guestReps = (state.replications || []).filter((r) => String(r.dataset || "").includes(String(vm.id)));
-        html = `<section class="panel"><div class="panel-head"><h2>VM ${vm.id} ZFS Replication Jobs</h2></div>
-          <form id="rep-form" class="field-row" style="margin-bottom:12px;align-items:end;">
+        html = `<section class="panel"><div class="panel-head"><h2>VM ${vm.id} ZFS Replication Jobs</h2><button type="button" class="btn-primary btn-sm" data-quick-modal="vm-rep-add" data-modal-title="Add Replication Job">Add Job</button></div>
+          <template data-modal-tpl="vm-rep-add"><form id="rep-form" class="field-row" style="align-items:end;">
             <div class="field-group" style="margin:0;"><label>Source ZFS Dataset</label><input name="dataset" required value="rpool/data/vm-${vm.id}-disk-0" /></div>
             <div class="field-group" style="margin:0;"><label>Target Host</label><input name="target_host" required placeholder="root@192.168.1.51" /></div>
             <div class="field-group" style="margin:0;"><label>Target Dataset</label><input name="target_dataset" required value="rpool/replica/vm-${vm.id}-disk-0" /></div>
             <div class="field-group" style="margin:0;"><label>Interval (min)</label><input name="interval_mins" type="number" min="5" value="15" /></div>
             <button type="submit" class="btn-primary">Add Job</button>
-          </form>
+          </form></template>
           <div class="table-wrap"><table><thead><tr><th>ID</th><th>Source</th><th>Target</th><th>Interval</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>${guestReps.map((r) => `<tr><td>${r.id}</td><td><code>${esc(r.dataset)}</code></td><td><code>${esc(r.target_host)}:${esc(r.target_dataset)}</code></td><td>${r.interval_mins}m</td><td>${esc(r.last_status || "pending")}</td><td><button type="button" class="btn-danger btn-xs" data-rep-del="${r.id}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No ZFS replication jobs for VM ${vm.id}.</td></tr>`}</tbody></table></div></section>`;
       } else if (state.tab === "permissions") {
