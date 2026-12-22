@@ -94,7 +94,7 @@ use cero_core::lxc::{
     template_catalog_stale, templates_cache_dir_for, update_container, CreateContainerRequest,
     UpdateContainerRequest,
 };
-use cero_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
+use cero_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use cero_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
     list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
@@ -632,6 +632,7 @@ async fn main() {
         .route("/api/v1/network", get(api_list_network))
         .route("/api/v1/nat", get(api_nat_overview).post(api_nat_add))
         .route("/api/v1/nat/bundle", post(api_nat_bundle))
+        .route("/api/v1/nat/delete-guest", post(api_nat_delete_guest))
         .route("/api/v1/nat/{id}", delete(api_nat_delete))
         .route("/api/v1/nat/{id}/toggle", post(api_nat_toggle))
         .route("/api/v1/network/bridge", post(api_add_bridge))
@@ -927,6 +928,25 @@ async fn api_nat_toggle(State(state): State<AppState>, headers: HeaderMap, Path(
             Json(json!({ "data": rule })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NatDeleteGuestRequest { guest_ip: String, #[serde(default)] guest_name: String }
+
+async fn api_nat_delete_guest(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<NatDeleteGuestRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let ip = req.guest_ip.clone();
+    match tokio::task::spawn_blocking(move || nat_delete_guest(&ip)).await.unwrap() {
+        Ok(res) => {
+            record_audit(&info.username, "nat-delete-guest", &req.guest_ip, true,
+                &format!("guest={} deleted={} external_remaining={}", req.guest_name, res.deleted, res.external_remaining));
+            Json(json!({ "data": res })).into_response()
+        }
+        Err(e) => {
+            record_audit(&info.username, "nat-delete-guest", &req.guest_ip, false, &e);
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+        }
     }
 }
 
@@ -3138,7 +3158,14 @@ async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Allocate").await {
         return e.into_response();
     }
+    let vm_guest = list_vms().ok().and_then(|vms| vms.into_iter().find(|v| v.config.id == id))
+        .map(|v| (v.config.name.clone(), v.guest_ips.iter().find(|i| i.split('.').count() == 4).cloned().unwrap_or_default()));
     let res = delete_vm(id);
+    if res.is_ok() {
+        if let Some((name, ip)) = vm_guest {
+            let _ = tokio::task::spawn_blocking(move || cero_core::nat::delete_rules_for_guest(&name, &ip)).await;
+        }
+    }
     state.tasks.record_instant("vm-delete", &format!("vm-{id}"), &res).await;
     match res {
         Ok(()) => Json(json!({ "ok": true })).into_response(),

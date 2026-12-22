@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222s";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222s";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222t";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222t";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");

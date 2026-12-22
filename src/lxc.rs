@@ -3309,6 +3309,12 @@ fn cgroup2_has_cpuset() -> bool {
 
 pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
+    let destroy_guest_ip = if action == "destroy" {
+        list_containers().ok()
+            .and_then(|cs| cs.into_iter().find(|c| c.name == clean))
+            .map(|c| c.ipv4.split(',').next().unwrap_or("").trim().split('/').next().unwrap_or("").to_string())
+            .unwrap_or_default()
+    } else { String::new() };
     if action == "destroy" && read_ct_extended_meta(&clean).0 {
         return Err(format!("CT '{clean}' is protected: disable Protection in Options before removing"));
     }
@@ -3526,6 +3532,8 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
     }
     if action == "destroy" {
+        // Auto-delete the guest's managed port-forward package.
+        crate::nat::delete_rules_for_guest(&clean, &destroy_guest_ip);
         let _ = fs::remove_dir_all(ct_snaps_dir(&clean));
         if let Some(cid) = destroy_ctid {
             crate::cluster::unregister_cluster_guest_id(cid);

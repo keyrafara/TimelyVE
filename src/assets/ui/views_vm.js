@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222s";
-import { renderSvgChart } from "./charts.js?v=20261222s";
-import { renderShellPane } from "./console.js?v=20261222s";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222t";
+import { renderSvgChart } from "./charts.js?v=20261222t";
+import { renderShellPane } from "./console.js?v=20261222t";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -72,8 +72,8 @@ export function renderVmView(t, host, toolbar) {
             </tbody></table>
             ${running && vm.agent !== false ? `<div class="action-row" style="margin-top:8px;"><span class="muted" style="font-size:0.76rem;">QGA:</span><button type="button" class="btn-secondary btn-xs" data-vm-qga="${vm.id}|ping">Ping</button><button type="button" class="btn-secondary btn-xs" data-vm-qga="${vm.id}|fsfreeze">FS-Freeze</button><button type="button" class="btn-secondary btn-xs" data-vm-qga="${vm.id}|fsthaw">FS-Thaw</button><button type="button" class="btn-secondary btn-xs" data-vm-qga="${vm.id}|fstrim">FS-Trim</button><button type="button" class="btn-secondary btn-xs" data-vm-qga="${vm.id}|reboot">QGA Reboot</button></div>` : ""}
           </section>
-          ${renderNotesPanel()}
         </div>
+        ${renderNotesPanel()}
         ${renderGuestNatSection("vm", vm.name, (vm.guest_ips || []).find((i) => !String(i).includes(":")) || "")}
         <section class="panel"><div class="panel-head"><h2>Performance Graphs</h2><span class="helper-text" style="margin:0;">Real-time per-VM telemetry (/proc/${vm.pid || "-"} &amp; tap${vm.id}i*)</span></div>
           <div class="spec-grid">

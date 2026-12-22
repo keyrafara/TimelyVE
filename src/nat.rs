@@ -43,6 +43,9 @@ pub struct NatRule {
     /// live iptables state: active | inactive | external
     #[serde(default)]
     pub status: String,
+    /// guest no longer exists (IP/name not among current guests)
+    #[serde(default)]
+    pub orphan: bool,
 }
 
 fn default_proto() -> String { "tcp".into() }
@@ -430,7 +433,12 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
             },
             source: "external".into(),
             status: "external".into(),
+            orphan: false,
         });
+    }
+    for r in rules.iter_mut() {
+        r.orphan = !guests.iter().any(|g| (!g.ipv4.is_empty() && g.ipv4 == r.guest_ip)
+            || (!r.guest_name.is_empty() && g.name == r.guest_name));
     }
     rules.sort_by_key(|r| (r.public_port, r.proto.clone()));
     NatOverview {
@@ -445,6 +453,44 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
 }
 
 pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
+    if req.proto == "all" {
+        // TCP+UDP pair on the same public/guest port; collision-checked both.
+        let rules = load_rules();
+        let port = if req.public_port != 0 {
+            for proto in ["tcp", "udp"] {
+                let mut r = req.clone(); r.proto = proto.into();
+                validate(&r, &rules)?;
+            }
+            req.public_port
+        } else {
+            let (start, end) = alloc_range(req.guest_port, "tcp");
+            let live = live_dnat(); let listening = listening_ports();
+            let seed = req.guest_ip.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32))
+                ^ (req.guest_port as u32).wrapping_mul(2654435761);
+            let span = (end - start + 1) as u32;
+            let mut found = None;
+            for i in 0..span {
+                let cand = start + ((seed + i) % span) as u16;
+                if !port_taken("tcp", cand, &rules, &live, &listening)
+                    && !port_taken("udp", cand, &rules, &live, &listening) { found = Some(cand); break; }
+            }
+            found.ok_or_else(|| format!("no free public port in range {start}-{end} for {}/all", req.guest_port))?
+        };
+        let mut first = None;
+        for proto in ["tcp", "udp"] {
+            let mut r = req.clone(); r.proto = proto.into(); r.public_port = port;
+            match add_rule(&r) {
+                Ok(rule) => { if first.is_none() { first = Some(rule); } }
+                Err(e) => {
+                    if let Some(f) = &first { let _ = delete_rule(&f.id); }
+                    return Err(e);
+                }
+            }
+        }
+        let mut rule = first.unwrap();
+        rule.proto = "all".into();
+        return Ok(rule);
+    }
     let mut rules = load_rules();
     let public_port = validate(req, &rules)?;
     let id = format!(
@@ -466,6 +512,7 @@ pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
         label: req.label.clone(),
         source: "managed".into(),
         status: "active".into(),
+        orphan: false,
     };
     apply_rule(&rule)?;
     rules.push(rule.clone());
@@ -522,6 +569,55 @@ pub fn add_timely_port_bundle(kind: &str, name: &str, guest_ip: &str) -> Result<
     Ok(created)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteGuestResult {
+    pub guest_ip: String,
+    pub deleted: usize,
+    /// Live DNAT rules for this guest that are NOT managed here (pre-existing
+    /// host / legacy rules). They are never touched; reported honestly.
+    pub external_remaining: usize,
+}
+
+/// Delete every managed port forward for one guest at once. External /
+/// legacy host rules for the same guest IP are left untouched and counted
+/// in the result so the UI can report a partial delete honestly.
+pub fn delete_guest_rules(guest_ip: &str) -> Result<DeleteGuestResult, String> {
+    if !is_private_ipv4(guest_ip) {
+        return Err(format!("guest IP {guest_ip} is not a private IPv4 address"));
+    }
+    let mut rules = load_rules();
+    let (mine, keep): (Vec<NatRule>, Vec<NatRule>) =
+        rules.drain(..).partition(|r| r.guest_ip == guest_ip);
+    let deleted = mine.len();
+    for rule in &mine {
+        remove_rule_iptables(rule);
+    }
+    save_rules(&keep)?;
+    let external_remaining = live_dnat()
+        .iter()
+        .filter(|(_, dport, ip, _, comment)| {
+            ip == guest_ip
+                && !comment.starts_with(COMMENT_PREFIX)
+                && !keep.iter().any(|r| r.public_port == *dport)
+        })
+        .count();
+    Ok(DeleteGuestResult { guest_ip: guest_ip.into(), deleted, external_remaining })
+}
+
+/// Guest-delete hook: remove managed forwards belonging to a deleted
+/// guest, matched by name or IP. External/legacy rules stay untouched.
+pub fn delete_rules_for_guest(name: &str, guest_ip: &str) -> usize {
+    let mut rules = load_rules();
+    let (mine, keep): (Vec<NatRule>, Vec<NatRule>) = rules.drain(..).partition(|r| {
+        (!name.is_empty() && r.guest_name == name)
+            || (!guest_ip.is_empty() && r.guest_ip == guest_ip)
+    });
+    let n = mine.len();
+    for rule in &mine { remove_rule_iptables(rule); }
+    if n > 0 { let _ = save_rules(&keep); }
+    n
+}
+
 pub fn delete_rule(id: &str) -> Result<(), String> {
     let mut rules = load_rules();
     let idx = rules.iter().position(|r| r.id == id).ok_or("NAT rule not found (external rules are read-only)")?;
@@ -560,6 +656,11 @@ mod tests {
             public_port: 8006, guest_port: 80, proto: "tcp".into(), label: String::new(),
         };
         assert!(validate(&req, &[]).is_err());
+    }
+
+    #[test]
+    fn delete_guest_rejects_public_ip() {
+        assert!(delete_guest_rules("8.8.8.8").is_err());
     }
 
     #[test]

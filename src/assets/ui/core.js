@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261222s";
+import { showToast } from "./components.js?v=20261222t";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -1553,7 +1553,7 @@ export function esc(s) {
     .replaceAll("'", "&#39;");
 }
 
-export function openTimelyDialog({ title = "Confirm", message = "", mode = "confirm", defaultValue = "", inputLabel = "", expectedId = "", actionLabel = "" }) {
+export function openTimelyDialog({ title = "Confirm", message = "", mode = "confirm", defaultValue = "", inputLabel = "", expectedId = "", actionLabel = "", danger = false }) {
   const dlg = $("#timely-dialog");
   if (!dlg) {
     if (mode === "alert") return Promise.resolve(true);
@@ -1580,8 +1580,8 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
     if (cancelBtn) cancelBtn.hidden = mode === "alert";
     if (okBtn) {
       okBtn.textContent = actionLabel || (mode === "confirm" ? "Confirm" : needId ? "Remove" : "OK");
-      okBtn.classList.toggle("btn-danger", needId);
-      okBtn.classList.toggle("btn-primary", !needId);
+      okBtn.classList.toggle("btn-danger", needId || danger);
+      okBtn.classList.toggle("btn-primary", !needId && !danger);
       okBtn.disabled = needId;
     }
     let settled = false;
@@ -1628,8 +1628,8 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
 export function uiAlert(title, message = "") {
   return openTimelyDialog({ title: String(title ?? "Notice"), message: String(message ?? ""), mode: "alert" });
 }
-export function uiConfirm(title, message = "") {
-  return openTimelyDialog({ title: String(title ?? "Confirm Action"), message: String(message ?? ""), mode: "confirm" });
+export function uiConfirm(title, message = "", opts = {}) {
+  return openTimelyDialog({ title: String(title ?? "Confirm Action"), message: String(message ?? ""), mode: "confirm", danger: !!opts.danger, actionLabel: opts.actionLabel || "" });
 }
 export function uiConfirmId(message, expectedId, title = "Confirm Destruction", actionLabel = "Remove") {
   return openTimelyDialog({ title, message: String(message ?? ""), mode: "confirm-id", expectedId: String(expectedId ?? ""), actionLabel });
@@ -1949,20 +1949,55 @@ function natStatusTag(r) {
   const cls = r.status === "active" || r.status === "external" ? "running" : "stopped";
   return `<span class="status-tag status-${cls}">${esc(r.status || "inactive")}</span>`;
 }
+export function pairNatRules(rules) {
+  const out = []; const seen = new Map();
+  for (const r of rules) {
+    const k = `${r.public_port}|${r.guest_port}|${r.guest_ip}|${r.source}`;
+    const prev = seen.get(k);
+    if (prev && prev.proto !== r.proto && (prev.proto === "tcp" || prev.proto === "udp")) {
+      prev.proto = "all"; prev.ids = [...(prev.ids || [prev.id]), r.id];
+      prev.enabled = prev.enabled && r.enabled;
+    } else { const c = { ...r, ids: [r.id] }; seen.set(k, c); out.push(c); }
+  }
+  return out;
+}
 export function renderNatRuleRows(pub, rules) {
-  return rules.map((r) => `<tr>
+  return pairNatRules(rules).map((r) => `<tr>
     <td><code>${esc(pub)}:${r.public_port}</code></td>
     <td><code>${r.guest_port}</code>${r.label ? `<br/><span class="helper-text">${esc(r.label)}</span>` : ""}</td>
     <td>${esc(String(r.proto).toUpperCase())}</td>
-    <td>${natStatusTag(r)}</td>
+    <td>${natStatusTag(r)}${r.orphan ? ` <span class="badge warn">orphan</span>` : ""}</td>
     <td><code>${esc(natConnLine(pub, r))}</code> <button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(natConnLine(pub, r))}">Copy</button></td>
     <td>${r.source === "external"
       ? `<span class="helper-text">existing host rule, read-only</span>`
       : `<div class="action-row">
-           <button type="button" class="btn-secondary btn-xs" data-nat-toggle="${esc(r.id)}|${r.enabled ? "0" : "1"}">${r.enabled ? "Disable" : "Enable"}</button>
-           <button type="button" class="btn-danger btn-xs" data-nat-del="${esc(r.id)}">Remove</button>
+           <button type="button" class="btn-secondary btn-xs" data-nat-toggle="${esc(r.ids.join(","))}|${r.enabled ? "0" : "1"}">${r.enabled ? "Disable" : "Enable"}</button>
+           <button type="button" class="btn-danger btn-xs" data-nat-del="${esc(r.ids.join(","))}">Remove</button>
          </div>`}</td>
   </tr>`).join("");
+}
+// Clean forwardable text for one guest: header, SSH line, full port list.
+export function natCopyAllText(pub, grp) {
+  const title = grp.kind ? `${grp.kind.toUpperCase()}${grp.id != null ? ` ${grp.id}` : ""} ${grp.name} (${grp.ip})` : `${grp.name} (${grp.ip})`;
+  const lines = [title];
+  const ssh = grp.rules.find((r) => r.guest_port === 22 && r.proto === "tcp");
+  if (ssh) lines.push(`SSH: ${natConnLine(pub, ssh)}`);
+  lines.push("Ports:");
+  for (const r of pairNatRules(grp.rules)) {
+    lines.push(`${r.public_port} -> ${r.guest_port}/${r.proto} (${natConnLine(pub, r)})`);
+  }
+  return lines.join("\n");
+}
+export function natGroupActions(grp) {
+  const managed = grp.rules.filter((r) => r.source !== "external").length;
+  const external = grp.rules.length - managed;
+  const scopeBtn = grp.kind
+    ? `<button type="button" class="btn-secondary btn-xs" data-scope="${esc(grp.kind)}" data-id="${esc(grp.kind === "vm" ? grp.id : grp.name)}">Open ${esc(grp.kind.toUpperCase())}</button>`
+    : "";
+  return `<div class="action-row" style="margin-bottom:8px;">${scopeBtn}
+    <button type="button" class="btn-secondary btn-xs" data-nat-copy-all="${esc(grp.key)}">Copy all</button>
+    <button type="button" class="btn-danger btn-xs" data-nat-del-all="${esc(grp.ip)}|${esc(grp.name)}|${managed}|${external}">Delete all</button>
+  </div>`;
 }
 export function renderNatGuestGroups(nat) {
   const pub = nat?.public_ipv4 || nat?.wan_ipv4 || "-";
@@ -1970,16 +2005,13 @@ export function renderNatGuestGroups(nat) {
   if (!groups.length) return `<p class="helper-text">No port forwarding rules yet. Add one below.</p>`;
   return `<div class="nat-groups">${groups.map((grp) => {
     const ssh = grp.rules.find((r) => r.guest_port === 22 && r.proto === "tcp");
-    const scopeBtn = grp.kind
-      ? `<button type="button" class="btn-secondary btn-xs" data-scope="${esc(grp.kind)}" data-id="${esc(grp.kind === "vm" ? grp.id : grp.name)}">Open ${esc(grp.kind.toUpperCase())}</button>`
-      : "";
     return `<details class="nat-group">
       <summary class="nat-group-head">
         <span class="nat-group-name">${grp.kind ? `<span class="badge">${esc(grp.kind.toUpperCase())}${grp.id != null ? ` ${grp.id}` : ""}</span>` : ""}<strong>${esc(grp.name)}</strong><code>${esc(grp.ip)}</code></span>
-        <span class="nat-group-meta">${ssh ? `<code>${esc(natConnLine(pub, ssh))}</code>` : ""}<span class="badge">${grp.rules.length} port${grp.rules.length === 1 ? "" : "s"}</span><span class="nat-group-chev" aria-hidden="true">▾</span></span>
+        <span class="nat-group-meta">${ssh ? `<code>${esc(natConnLine(pub, ssh))}</code>` : ""}${grp.rules.some((r) => r.orphan) ? `<span class="badge warn">orphan</span>` : ""}<span class="badge">${grp.rules.length} port${grp.rules.length === 1 ? "" : "s"}</span><span class="nat-group-chev" aria-hidden="true">▾</span></span>
       </summary>
       <div class="nat-group-body">
-        ${scopeBtn ? `<div class="action-row" style="margin-bottom:8px;">${scopeBtn}</div>` : ""}
+        ${natGroupActions(grp)}
         <div class="table-wrap"><table data-no-enhance><thead><tr><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
         <tbody>${renderNatRuleRows(pub, grp.rules)}</tbody></table></div>
       </div>
@@ -1997,8 +2029,9 @@ export function renderGuestNatSection(kind, name, ipv4Raw) {
     const pub = nat.public_ipv4 || nat.wan_ipv4 || "-";
     const mine = (nat.rules || []).filter((r) => (clean && r.guest_ip === clean) || r.guest_name === name)
       .sort((a, b) => a.guest_port - b.guest_port);
+    const grp = { key: `${kind}:${name}`, kind, id: null, name, ip: clean, rules: mine };
     body = mine.length
-      ? `${nat.ipv4_cgnat ? `<div class="pending-box" style="margin-bottom:12px;"><strong>IPv4 inbound is impossible on this host</strong> (CGNAT/shared). These forwards only work on a VPS with a public IPv4; use public IPv6 here.</div>` : ""}
+      ? `${natGroupActions(grp)}${nat.ipv4_cgnat ? `<div class="pending-box" style="margin-bottom:12px;"><strong>IPv4 inbound is impossible on this host</strong> (CGNAT/shared). These forwards only work on a VPS with a public IPv4; use public IPv6 here.</div>` : ""}
         <div class="table-wrap"><table data-no-enhance><thead><tr><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
         <tbody>${renderNatRuleRows(pub, mine)}</tbody></table></div>`
       : `<p class="helper-text">No NAT port forwards for this ${kind.toUpperCase()} yet. Add them in Node → NAT Gateway.</p>`;
