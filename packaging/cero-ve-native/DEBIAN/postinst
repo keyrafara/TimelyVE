@@ -55,7 +55,8 @@ fi
 # an existing Debian system. Generate a one-time root password, store it
 # mode 0600, and print it once so the admin can change it after first login.
 if [ ! -f /etc/cero-ve/admin.conf ]; then
-  ADMIN_PW=$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+  ADMIN_PW=$(openssl rand -base64 24 2>/dev/null | tr -d '/+=' | head -c 20)
+  [ -n "$ADMIN_PW" ] || ADMIN_PW=$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
   ( umask 077; printf 'user=root\npass=%s\n' "$ADMIN_PW" > /etc/cero-ve/admin.conf )
   chmod 0600 /etc/cero-ve/admin.conf
   echo "============================================================"
