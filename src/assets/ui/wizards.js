@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261222i";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261222i";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261222j";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261222j";
 
 // Default guest bridge: vmbr1 (isolated guest network) when present,
 // otherwise the first bridge (vmbr0 on a plain install).
@@ -10,6 +10,78 @@ export function defaultBridge(bridges) {
 
 export function bindWizards(ctx) {
   const { refreshAll, renderMain } = ctx;
+
+
+  // ---- Staged create progress: Creating -> Provisioning -> Starting -> Running.
+  // Stage values come from the backend create job (real extract/disk and
+  // identity/config steps), then guest status polling confirms Running.
+  // No fake timers: the bar only moves when a stage actually changes.
+  const CREATE_STAGE_LABELS = { creating: "Creating", provisioning: "Provisioning", starting: "Starting", running: "Running", created: "Created" };
+  function createStageUI(boxSel, finishBtn, startAfter) {
+    const box = $(boxSel);
+    const stages = startAfter ? ["creating", "provisioning", "starting", "running"] : ["creating", "provisioning", "created"];
+    let current = "creating";
+    function render(failedStage) {
+      if (!box) return;
+      box.hidden = false;
+      const idx = stages.indexOf(current);
+      const pctDone = failedStage ? Math.round(((stages.indexOf(failedStage)) / stages.length) * 100)
+        : Math.round(((idx + (current === stages[stages.length - 1] ? 1 : 0.5)) / stages.length) * 100);
+      box.innerHTML = `<div class="create-steps">${stages.map((s, i) => {
+        const cls = failedStage === s ? "failed" : i < idx || current === stages[stages.length - 1] && i <= idx ? "done" : i === idx ? "active" : "";
+        return `<span class="create-step ${cls}"><span class="create-dot"></span>${CREATE_STAGE_LABELS[s]}</span>`;
+      }).join("")}</div><div class="progress-bar"><span class="progress-fill" style="width:${pctDone}%"></span></div>`;
+      if (finishBtn && !failedStage) finishBtn.textContent = `${CREATE_STAGE_LABELS[current]}...`;
+    }
+    render();
+    return {
+      set(stage) { if (stages.includes(stage) && stages.indexOf(stage) >= stages.indexOf(current)) { current = stage; render(); } },
+      fail(stage) { current = stage; render(stage); },
+      hide() { if (box) { box.hidden = true; box.innerHTML = ""; } },
+      get current() { return current; },
+    };
+  }
+  async function runCreateJob({ isPeer, targetNode, path, payload, ui }) {
+    const start = isPeer
+      ? await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: `/api/v1${path}?job=1`, body: payload })
+      : await api(`${path}?job=1`, "POST", payload);
+    const jobId = start.data?.job_id || start.data?.data?.job_id;
+    if (!jobId) return start; // older peer without job support: blocking response already final
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 700));
+      const res = isPeer
+        ? await api("/cluster/proxy", "POST", { node: targetNode, method: "GET", path: `/api/v1/create-jobs/${jobId}` })
+        : await api(`/create-jobs/${jobId}`);
+      const job = res.data?.stage ? res.data : res.data?.data;
+      if (!job) throw new Error("Create job status unavailable");
+      if (job.stage && job.stage !== "created") ui.set(job.stage);
+      if (job.done) {
+        if (job.error) { const e = new Error(job.error); e.stage = job.stage; throw e; }
+        return job;
+      }
+    }
+  }
+  async function startAndWaitRunning({ isPeer, targetNode, startPath, statusPath, ui }) {
+    ui.set("starting");
+    try {
+      if (isPeer) await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: `/api/v1${startPath}` });
+      else await api(startPath, "POST");
+    } catch (err) { err.stage = "starting"; err.created = true; throw err; }
+    const deadline = Date.now() + 120000;
+    for (;;) {
+      const res = isPeer
+        ? await api("/cluster/proxy", "POST", { node: targetNode, method: "GET", path: `/api/v1${statusPath}` }).catch(() => null)
+        : await api(statusPath).catch(() => null);
+      const d = res?.data?.data || res?.data;
+      const status = d?.status || d?.state;
+      if (status === "running") { ui.set("running"); return; }
+      if (Date.now() > deadline) {
+        const e = new Error("Guest was created and start was requested, but it did not reach Running within 120s. Check its console/status.");
+        e.stage = "starting"; e.created = true; throw e;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
 
   function getSelectedTpl() {
     return (state.lxcTemplates || []).find((t) => t.id === state.selectedTplId) || null;
@@ -269,6 +341,7 @@ export function bindWizards(ctx) {
 
   $("#open-vm-modal-btn").addEventListener("click", openCreateVmModal);
   async function openCreateVmModal(overrideNode = "") {
+    const _vp = $("#vm-create-progress"); if (_vp) { _vp.hidden = true; _vp.innerHTML = ""; }
     if (!state.rpools.length) {
       const rp = await api("/resource-pools").catch(() => ({ data: [] }));
       state.rpools = rp.data || [];
@@ -308,6 +381,7 @@ export function bindWizards(ctx) {
 
   $("#open-ct-modal-btn").addEventListener("click", openCreateCtModal);
   async function openCreateCtModal(overrideNode = "") {
+    const _cp = $("#ct-create-progress"); if (_cp) { _cp.hidden = true; _cp.innerHTML = ""; }
     if (!state.rpools.length) {
       const rp = await api("/resource-pools").catch(() => ({ data: [] }));
       state.rpools = rp.data || [];
@@ -418,6 +492,8 @@ export function bindWizards(ctx) {
     const fd = new FormData(e.target);
     $("#vm-error").hidden = true;
     if (finishBtn) { finishBtn.disabled = true; finishBtn.textContent = "Creating..."; }
+    const startAfter = fd.get("start_after") === "1";
+    const ui = createStageUI("#vm-create-progress", finishBtn, startAfter);
     try {
       const localHost = state.telemetry?.hostname || "cerove";
       const targetNode = String(fd.get("node") || localHost).trim();
@@ -454,14 +530,11 @@ export function bindWizards(ctx) {
         secure_boot: fd.get("secure_boot") === "1",
         tags,
       };
-      const res = isPeer
-        ? await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: "/api/v1/vms", body: payload })
-        : await api("/vms", "POST", payload);
-      const newId = res.data?.id;
-      if (newId && fd.get("start_after") === "1") {
-        if (isPeer) await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: `/api/v1/vms/${newId}/start` }).catch(() => {});
-        else await api(`/vms/${newId}/start`, "POST").catch(() => {});
-      }
+      const job = await runCreateJob({ isPeer, targetNode, path: "/vms", payload, ui });
+      const newId = job.result_id ?? job.data?.id;
+      if (newId && startAfter) {
+        await startAndWaitRunning({ isPeer, targetNode, startPath: `/vms/${newId}/start`, statusPath: `/vms/${newId}/status`, ui });
+      } else ui.set("created");
       if (rpoolId && newId && !isPeer) {
         const rp = state.rpools.find((p) => p.id === rpoolId);
         if (rp) {
@@ -474,9 +547,14 @@ export function bindWizards(ctx) {
       state.scopeType = isPeer ? "peervm" : "vm";
       state.scopeId = isPeer ? `${targetNode}::${newId}` : newId;
       state.tab = "summary";
-      flash(`Created VM ${newId}${isPeer ? ` on ${targetNode}` : ""}`);
+      flash(`${startAfter ? "VM running" : "Created VM"} ${newId}${isPeer ? ` on ${targetNode}` : ""}`);
       await refreshAll();
-    } catch (err) { $("#vm-error").textContent = err.message; $("#vm-error").hidden = false; }
+    } catch (err) {
+      ui.fail(err.stage || ui.current);
+      $("#vm-error").textContent = `${CREATE_STAGE_LABELS[err.stage || ui.current] || "Create"} failed: ${err.message}`;
+      $("#vm-error").hidden = false;
+      if (err.created) { await refreshAll().catch(() => {}); }
+    }
     finally {
       if (finishBtn) { finishBtn.disabled = false; finishBtn.textContent = "Finish"; }
     }
@@ -489,6 +567,8 @@ export function bindWizards(ctx) {
     const fd = new FormData(e.target);
     $("#ct-error").hidden = true;
     if (finishBtn) { finishBtn.disabled = true; finishBtn.textContent = "Creating..."; }
+    const startAfter = fd.get("start_after") === "1";
+    const ui = createStageUI("#ct-create-progress", finishBtn, startAfter);
     try {
       const localHost = state.telemetry?.hostname || "cerove";
       const targetNode = String(fd.get("node") || localHost).trim();
@@ -536,12 +616,10 @@ export function bindWizards(ctx) {
         ssh_key: String(fd.get("ssh_key") || "").trim() || null,
         tags,
       };
-      if (isPeer) await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: "/api/v1/containers", body: payload });
-      else await api("/containers", "POST", payload);
-      if (fd.get("start_after") === "1") {
-        if (isPeer) await api("/cluster/proxy", "POST", { node: targetNode, method: "POST", path: `/api/v1/containers/${encodeURIComponent(name)}/start` }).catch(() => {});
-        else await api(`/containers/${encodeURIComponent(name)}/start`, "POST").catch(() => {});
-      }
+      await runCreateJob({ isPeer, targetNode, path: "/containers", payload, ui });
+      if (startAfter) {
+        await startAndWaitRunning({ isPeer, targetNode, startPath: `/containers/${encodeURIComponent(name)}/start`, statusPath: `/containers/${encodeURIComponent(name)}/status`, ui });
+      } else ui.set("created");
       if (rpoolId && !isPeer) {
         const rp = state.rpools.find((p) => p.id === rpoolId);
         if (rp) {
@@ -554,9 +632,14 @@ export function bindWizards(ctx) {
       state.scopeType = isPeer ? "peerct" : "ct";
       state.scopeId = isPeer ? `${targetNode}::${name}` : name;
       state.tab = "summary";
-      flash(`Created CT ${name}${isPeer ? ` on ${targetNode}` : ""}`);
+      flash(`${startAfter ? "CT running" : "Created CT"} ${name}${isPeer ? ` on ${targetNode}` : ""}`);
       await refreshAll();
-    } catch (err) { $("#ct-error").textContent = err.message; $("#ct-error").hidden = false; }
+    } catch (err) {
+      ui.fail(err.stage || ui.current);
+      $("#ct-error").textContent = `${CREATE_STAGE_LABELS[err.stage || ui.current] || "Create"} failed: ${err.message}`;
+      $("#ct-error").hidden = false;
+      if (err.created) { await refreshAll().catch(() => {}); }
+    }
     finally {
       if (finishBtn) { finishBtn.disabled = false; finishBtn.textContent = "Finish"; }
     }
