@@ -563,6 +563,7 @@ async fn main() {
         .route("/api/v1/auth/login", post(api_login))
         .route("/api/v1/auth/logout", post(api_logout))
         .route("/api/v1/auth/me", get(api_auth_me))
+        .route("/api/v1/auth/session", get(api_auth_session))
         .route("/api/v1/auth/realms-public", get(api_realms_public))
         .route("/api/v1/auth/oidc/start", get(api_oidc_start))
         .route("/api/v1/auth/oidc/callback", get(api_oidc_callback))
@@ -848,7 +849,7 @@ async fn security_middleware(
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"),
+        HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss: https://cloudflareinsights.com; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"),
     );
     res
 }
@@ -1120,6 +1121,16 @@ async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> impl 
     match require_auth(&state, &headers).await {
         Ok(info) => Json(json!({ "username": info.username, "role": info.role })).into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+/// Boot-time session probe: always 200 so an unauthenticated page load
+/// produces no 401 network error in the browser console. Reveals only
+/// whether the caller's own session cookie is valid.
+async fn api_auth_session(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    match require_auth(&state, &headers).await {
+        Ok(info) => Json(json!({ "authed": true, "username": info.username, "role": info.role })).into_response(),
+        Err(_) => Json(json!({ "authed": false })).into_response(),
     }
 }
 
