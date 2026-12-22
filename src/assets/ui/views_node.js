@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222g";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222g";
-import { renderShellPane } from "./console.js?v=20261222g";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222h";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222h";
+import { renderShellPane } from "./console.js?v=20261222h";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -22,8 +22,8 @@ export function renderNodeView(t, host, toolbar) {
   }
     heading = `Node '${host}' - ${formatTabTitle(state.tab)}`;
     toolbar.innerHTML = `<button type="button" class="btn-secondary btn-sm" data-open-bulk="1">Bulk Actions</button>
-      <button type="button" class="btn-secondary btn-sm" data-node-power="reboot">Reboot</button>
-      <button type="button" class="btn-danger btn-sm" data-node-power="shutdown">Shutdown</button>`;
+      <button type="button" class="btn-secondary btn-sm" data-node-power="reboot">Reboot Node</button>
+      <button type="button" class="btn-danger btn-sm" data-node-power="shutdown">Shutdown Node</button>`;
     if (state.tab === "summary") {
       const memPct = pct(t?.mem_used_bytes, t?.mem_total_bytes);
       const diskPct = pct(t?.disk_used_bytes, t?.disk_total_bytes);
@@ -31,7 +31,7 @@ export function renderNodeView(t, host, toolbar) {
       const loads = (t?.load_avg || [0, 0, 0]).map((n) => Number(n || 0).toFixed(2)).join(", ");
       html = `
         <section class="panel">
-          <div class="panel-head"><h2>${esc(host)}</h2><span class="status-tag status-running">${t?.kvm_available ? "KVM Enabled" : "QEMU Mode"}</span></div>
+          <div class="panel-head"><h2>Node ${esc(host)} <span class="badge node-badge">NODE</span></h2><span class="status-tag status-running">${t?.kvm_available ? "KVM Enabled" : "QEMU Mode"}</span></div>
           <div class="gauge-grid" style="margin-bottom:12px;">
             ${renderRingGauge("CPU Usage", t?.cpu_usage_pct || 0, `${t?.cpu_cores || 0} Cores · IOwait ${(t?.cpu_iowait_pct || 0).toFixed(1)}%`, "var(--accent)")}
             ${renderRingGauge("RAM Usage", memPct, `${formatBytes(t?.mem_used_bytes)} / ${formatBytes(t?.mem_total_bytes)}`, "var(--indigo)")}

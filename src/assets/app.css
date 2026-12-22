@@ -374,6 +374,9 @@ input[type="range"]:focus-visible { outline: 3px solid var(--ink); outline-offse
   background: var(--smoke); color: var(--text-muted);
 }
 .status-error { background: var(--danger-bg); color: var(--danger); }
+.badge.node-badge { min-height: 18px; padding: 0 5px; font-size: 0.58rem; letter-spacing: 0.06em; border-width: 1.5px; }
+.tree-item-btn .node-badge { margin-left: auto; flex: 0 0 auto; }
+.tree-row.active .node-badge { background: transparent; border-color: currentColor; }
 .badge.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .tag-pill { margin-left: 4px; }
 .tag-pill.t0 { background: var(--smoke); color: var(--text); }

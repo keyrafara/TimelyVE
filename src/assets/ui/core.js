@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261222g";
+import { showToast } from "./components.js?v=20261222h";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -351,7 +351,7 @@ export function openCeroDialog({ title = "Confirm", message = "", mode = "confir
     if (inpLbl) inpLbl.textContent = needId ? (inputLabel || `Type "${expectedId}" to confirm:`) : (inputLabel || "Value");
     if (inp) {
       inp.value = mode === "prompt" ? String(defaultValue ?? "") : "";
-      inp.placeholder = needId ? String(expectedId ?? "") : "";
+      inp.placeholder = "";
     }
     if (cancelBtn) cancelBtn.hidden = mode === "alert";
     if (okBtn) {
@@ -668,6 +668,34 @@ export function renderMarkdown(raw = "") {
 
 export function getNotesKey() {
   return `cero-notes:${state.scopeType}:${state.scopeId}`;
+}
+
+
+// Guest access rows for Summary: IPv6 public, IPv4 private, host public IPv4
+// (+ forwarded SSH port), CGNAT-labelled when IPv4 inbound is impossible.
+export function renderGuestAccessRows(ipv4Raw, ipv6Raw) {
+  const t = state.telemetry || {};
+  const clean = (v) => String(v || "").split(",")[0].trim().replace(/\/\d+$/, "");
+  const v4 = clean(ipv4Raw) === "-" ? "" : clean(ipv4Raw);
+  const v6 = clean(ipv6Raw) === "-" ? "" : clean(ipv6Raw);
+  const v6pub = v6 && !v6.startsWith("fe80") ? v6 : "";
+  const copyBtn = (txt) => `<button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(txt)}">Copy</button>`;
+  const rows = [];
+  if (v6pub) rows.push(`<tr><td>IPv6 (public)</td><td><code>${esc(v6pub)}</code></td></tr>`);
+  if (v4) rows.push(`<tr><td>IPv4 (private)</td><td><code>${esc(v4)}</code></td></tr>`);
+  const fwd = (t.port_forwards || []).map((f) => { const [dport, dest] = String(f).split(">"); const [ip, port] = String(dest || "").split(":"); return { dport, ip, port }; })
+    .filter((f) => v4 && f.ip === v4 && f.port === "22");
+  if (t.ipv4_cgnat) {
+    rows.push(`<tr><td>Host IPv4</td><td><code>${esc(t.public_ipv4 || t.wan_ipv4 || "-")}</code> <span class="badge warn">shared / CGNAT</span><div class="helper-text" style="margin:2px 0 0;">IPv4 inbound is not possible on this node; informational only. Use IPv6.</div></td></tr>`);
+  } else if (t.public_ipv4 || t.wan_ipv4) {
+    const pub = t.public_ipv4 || t.wan_ipv4;
+    rows.push(`<tr><td>Host IPv4 (public)</td><td><code>${esc(pub)}</code>${fwd.length ? ` · SSH port <code>${esc(fwd[0].dport)}</code> forwarded` : ""}</td></tr>`);
+  }
+  const sshCmds = [];
+  if (v6pub) sshCmds.push(`ssh root@${v6pub}`);
+  if (!t.ipv4_cgnat && fwd.length && (t.public_ipv4 || t.wan_ipv4)) sshCmds.push(`ssh -p ${fwd[0].dport} root@${t.public_ipv4 || t.wan_ipv4}`);
+  for (const cmd of sshCmds) rows.push(`<tr><td>SSH</td><td><code>${esc(cmd)}</code> ${copyBtn(cmd)}</td></tr>`);
+  return rows.join("");
 }
 
 export function renderNotesPanel() {
