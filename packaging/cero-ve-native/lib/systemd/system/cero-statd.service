@@ -1,5 +1,5 @@
 [Unit]
-Description=Cero VE Telemetry Collector Daemon (Proxmox pvestatd equivalent)
+Description=Timely Cloud Telemetry Collector Daemon (Proxmox pvestatd equivalent)
 After=local-fs.target
 
 [Service]

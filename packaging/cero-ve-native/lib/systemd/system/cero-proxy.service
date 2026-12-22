@@ -1,5 +1,5 @@
 [Unit]
-Description=Cero VE Non-Root Web UI & API Proxy (Proxmox pveproxy equivalent)
+Description=Timely Cloud Non-Root Web UI & API Proxy (Proxmox pveproxy equivalent)
 After=network-online.target cero-daemon.service
 Wants=network-online.target cero-daemon.service
 

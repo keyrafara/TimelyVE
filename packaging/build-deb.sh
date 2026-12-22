@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build the Timely Cloud .deb (package name stays cero-ve-native for
+# drop-in upgrades; branding lives in the metadata and panel).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+OUT_DIR="${1:-build}"
+VERSION="$(awk '/^Version:/{print $2}' packaging/cero-ve-native/DEBIAN/control)"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+echo "=== Building release binaries (Timely Cloud ${VERSION}) ==="
+if [ "${SKIP_CARGO:-0}" != "1" ]; then cargo build --release --bins; fi
+
+STAGE="$(mktemp -d /tmp/timely-deb-XXXXXX)"
+trap 'rm -rf "$STAGE"' EXIT
+cp -a packaging/cero-ve-native/. "$STAGE/"
+mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/doc/cero-ve-native"
+for bin in cero cero-daemon cero-proxy cero-statd cero-ha cero-guests cero-installer; do
+  install -m 0755 "target/release/$bin" "$STAGE/usr/bin/$bin"
+done
+install -m 0644 LICENSE "$STAGE/usr/share/doc/cero-ve-native/copyright"
+cat > "$STAGE/usr/share/doc/cero-ve-native/changelog.Debian" <<EOF
+cero-ve-native (${VERSION}) trixie; urgency=medium
+
+  * Timely Cloud release based on upstream Cero VE v1.0.4.
+  * WebAuthn/FIDO2 + two-step TFA login, SPICE ticket proxy, ESXi import,
+    PBS jobs, CA pinning, LDAP/AD sync, PVE9 API batch 12.
+  * Timely Cloud UI/brand, verified scheduled backups, node-power
+    type-name confirmation, guest IP/CGNAT rows, first-boot SSH on CT.
+
+ -- Timely Cloud <hi@yardansh.com>  $(date -R)
+EOF
+gzip -9n "$STAGE/usr/share/doc/cero-ve-native/changelog.Debian"
+chmod 0755 "$STAGE/DEBIAN/postinst"
+find "$STAGE" -type d -exec chmod g-s {} + -exec chmod 0755 {} +
+find "$STAGE" -type f ! -path '*/usr/bin/*' ! -name postinst ! -path '*/usr/sbin/*' ! -path '*/if-up.d/*' -exec chmod 0644 {} +
+chmod 0755 "$STAGE/usr/sbin/cero-banner" "$STAGE/etc/network/if-up.d/cero-banner"
+
+mkdir -p "$OUT_DIR"
+DEB="$OUT_DIR/timely-cloud_${VERSION}_amd64.deb"
+dpkg-deb --root-owner-group --build "$STAGE" "$DEB"
+(cd "$OUT_DIR" && sha256sum "$(basename "$DEB")" >> SHA256SUMS.tmp && sort -u SHA256SUMS.tmp > SHA256SUMS && rm SHA256SUMS.tmp)
+ls -lh "$DEB"
+dpkg-deb --info "$DEB" | head -20

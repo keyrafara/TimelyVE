@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cero VE Installer</title>
+    <title>Timely Cloud Installer</title>
     <style>
       :root {
         --navy: #090d16;
@@ -180,7 +180,7 @@
       <aside class="rail">
         <div class="brand">
           <img src="/logo.png" alt="Timely Cloud" />
-          <div class="brand-text"><strong>cero</strong><span>ve</span></div>
+          <div class="brand-text"><strong>timely</strong><span>cloud</span></div>
         </div>
         <div class="step-list">
           <div class="step-item active" data-rail="1">1. Welcome</div>
@@ -188,15 +188,15 @@
           <div class="step-item" data-rail="3">3. Root &amp; Network</div>
           <div class="step-item" data-rail="4">4. Install</div>
         </div>
-        <div class="rail-foot">CEROSPHERE NATIVE RUST<br />Debian 13 Trixie</div>
+        <div class="rail-foot">TIMELY CLOUD NATIVE RUST<br />Debian 13 Trixie</div>
       </aside>
 
       <main class="content">
         <section id="pane-1">
-          <h1>Welcome to Cero VE Native Installer</h1>
+          <h1>Welcome to Timely Cloud Installer</h1>
           <p class="sub">100% Rust lightweight hypervisor (KVM/QEMU + LXC) with offline SquashFS installation.</p>
           <ul class="info-list">
-            <li><span>Fixed Hostname</span><strong id="info-host">cerove</strong></li>
+            <li><span>Fixed Hostname</span><strong id="info-host">timelycloud</strong></li>
             <li><span>Detected Network Interface</span><strong id="info-nic">detecting...</strong></li>
             <li><span>Boot Mode</span><strong id="info-boot">detecting...</strong></li>
             <li><span>Web UI Port</span><strong>http://&lt;IP&gt;:8006</strong></li>
@@ -254,8 +254,8 @@
         </section>
 
         <section id="pane-4" hidden>
-          <h1 id="install-title">Ready to Install Cero VE</h1>
-          <p class="sub" id="install-sub">Review your settings and click Install to write Cero VE to disk.</p>
+          <h1 id="install-title">Ready to Install Timely Cloud</h1>
+          <p class="sub" id="install-sub">Review your settings and click Install to write Timely Cloud to disk.</p>
 
           <ul class="info-list" id="summary-list"></ul>
 
@@ -274,14 +274,14 @@
           <button type="button" class="secondary" id="back-btn" hidden>Back</button>
           <div style="flex:1"></div>
           <button type="button" class="primary" id="next-btn">Next</button>
-          <button type="button" class="primary" id="install-btn" hidden>Install Cero VE</button>
+          <button type="button" class="primary" id="install-btn" hidden>Install Timely Cloud</button>
           <button type="button" class="primary" id="reboot-btn" hidden>Reboot Now</button>
         </div>
       </main>
     </div>
 
     <script>
-      const state = { step: 1, disks: [], selectedDisk: "", nic: "enp0s3", hostname: "cerove", netMode: "dhcp", installing: false };
+      const state = { step: 1, disks: [], selectedDisk: "", nic: "enp0s3", hostname: "timelycloud", netMode: "dhcp", installing: false };
       const $ = (s) => document.querySelector(s);
 
       function showStep(n) {
@@ -312,7 +312,7 @@
         const info = await fetch("/api/info").then((r) => r.json());
         state.disks = info.disks || [];
         state.nic = info.nic || "enp0s3";
-        state.hostname = info.hostname || "cerove";
+        state.hostname = info.hostname || "timelycloud";
         $("#info-host").textContent = state.hostname;
         $("#info-nic").textContent = state.nic;
         $("#info-boot").textContent = info.uefi ? "UEFI" : "Legacy BIOS";
@@ -384,7 +384,7 @@
         $("#install-btn").hidden = true;
         $("#summary-list").hidden = true;
         $("#progress-area").hidden = false;
-        $("#install-title").textContent = "Installing Cero VE Native...";
+        $("#install-title").textContent = "Installing Timely Cloud...";
         $("#install-sub").textContent = "Writing offline SquashFS image to disk (~2 minutes).";
 
         const res = await fetch("/api/install", {

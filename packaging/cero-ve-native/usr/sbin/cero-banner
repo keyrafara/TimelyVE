@@ -27,7 +27,7 @@ cat <<EOF > "$TMP_ISSUE"
 
 ------------------------------------------------------------------------------
 
-Welcome to the Cero VE Virtual Environment.  Please use your web browser to
+Welcome to Timely Cloud.  Please use your web browser to
 configure this server - connect to:
 
   ${URL}

@@ -1,5 +1,5 @@
 [Unit]
-Description=Update Cero VE Console Login Banner (/etc/issue)
+Description=Update Timely Cloud Console Login Banner (/etc/issue)
 After=network-online.target
 Wants=network-online.target
 
