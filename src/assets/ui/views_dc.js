@@ -1,5 +1,5 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222r";
-import { renderRingGauge } from "./charts.js?v=20261222r";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222s";
+import { renderRingGauge } from "./charts.js?v=20261222s";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;

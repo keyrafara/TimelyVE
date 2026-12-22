@@ -47,11 +47,11 @@ the host sits behind a shared public IPv4 address.
 ## Screenshots
 
 <p align="center">
-  <img src="assets/summary-dark.png" alt="Timely Cloud datacenter summary, dark mode" width="860">
+  <img src="assets/summary-light.png" alt="Timely Cloud datacenter summary, light mode" width="860">
 </p>
 
 <p align="center">
-  <img src="assets/login-dark.png" alt="Timely Cloud login, dark mode" width="860">
+  <img src="assets/login-light.png" alt="Timely Cloud login, light mode" width="860">
 </p>
 
 ## Features

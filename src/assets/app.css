@@ -1283,6 +1283,22 @@ body.popout-mode #main-toolbar { display: none !important; }
 
 /* ------------------------------------------------------------------ 6. RESPONSIVE */
 
+/* ---- Desktop (>=901): panels never shrink below their content ----
+   .main-scroll is a flex column; with min-height:0 on .panel (empty-space
+   round) panels compressed when the viewport was shorter than the page,
+   so card content (Tag Colors form, Notes) spilled over the card below.
+   Children keep natural height and the column scrolls instead. Gaps grow
+   past the 4px offset shadow so neighbouring borders stop reading as one
+   heavy double frame. Mobile (<=900) is untouched. */
+@media (min-width: 901px) {
+  .main-scroll { gap: 20px; }
+  .main-scroll > * { flex: 0 0 auto; }
+  .gauge-grid, .metric-grid, .spec-grid { gap: 18px; }
+  .tree-scroll, .context-nav { gap: 8px; }
+  .gauge-card, .metric-block { height: 100%; }
+  form.field-row > button { height: var(--ctl-h); min-height: var(--ctl-h); align-self: flex-end; }
+}
+
 /* ---- Wide desktop (>=1280): more room, same rhythm ---- */
 @media (min-width: 1280px) {
   .metric-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
