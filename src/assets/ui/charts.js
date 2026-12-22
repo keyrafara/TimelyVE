@@ -1,4 +1,4 @@
-import { ICONS, esc, state } from "./core.js?v=20261222m";
+import { ICONS, esc, state } from "./core.js?v=20261222n";
 
 export function renderRingGauge(title, pctVal, sub, strokeColor) {
   const p = Math.max(0, Math.min(100, Number(pctVal) || 0));
@@ -54,6 +54,7 @@ export function renderPowerCard(tel, nodeKey) {
 export function renderSvgChart(title, values, fixedMax, strokeColor, unit) {
   const w = 280;
   const h = 76;
+  values = (values || []).map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
   const latest = values.length ? values[values.length - 1] : 0;
   const peak = values.length ? Math.max(0, ...values) : 0;
   // Proxmox-style dynamic Y-axis auto-scale so low 1-5% waves remain clearly visible

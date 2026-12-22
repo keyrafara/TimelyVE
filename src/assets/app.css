@@ -83,10 +83,14 @@
   --ctl-pad-x: 10px;
   --ctl-font: 0.88rem;
   --nav-gap: 8px;
+  --space-1: 6px;
+  --space-2: 10px;
+  --space-3: 14px;
+  --space-4: 18px;
 
   /* shell proportions (content gets the room) */
-  --tree-w: 208px;
-  --ctx-w: 190px;
+  --tree-w: 248px;
+  --ctx-w: 202px;
   --dock-h: 118px;
   --dock-head-h: 40px; /* collapsed dock row shows exactly the header */
   --vvh: 100dvh; /* console.js overrides on .console-panel when the keyboard opens */
@@ -633,6 +637,25 @@ label { font-family: var(--font-display); font-size: 0.86rem; font-weight: 700; 
 }
 .pending-val { color: var(--warn); font-weight: 800; }
 
+
+/* --- Global spacing rhythm: nothing touches ---
+   field-rows carried no bottom margin, so a submit button right after a
+   row (Save Notification Settings, Add Matcher) sat flush against the
+   fields above it. One rhythm everywhere: rows, checks, tables, buttons. */
+.field-row { margin-bottom: var(--space-3); }
+.field-row:last-child { margin-bottom: 0; }
+.panel form > button, .panel form > .action-row { margin-top: var(--space-1); }
+.panel form > .field-row + button, .panel form > .field-group + button { margin-top: 0; }
+.check-row { margin: var(--space-1) 0; }
+.panel .table-wrap { margin-bottom: var(--space-2); }
+.panel .table-wrap:last-child { margin-bottom: 0; }
+.panel > form { margin-bottom: var(--space-2); }
+.panel > form:last-child { margin-bottom: 0; }
+.action-row { row-gap: var(--nav-gap); }
+.helper-text { margin-top: var(--space-1); }
+.panel-head + .helper-text { margin-top: 0; }
+.main-scroll { padding-bottom: var(--space-4); }
+
 /* --- Menus: dropdown / profile / context / action / search --- */
 .menu-wrap { position: relative; flex: 0 0 auto; }
 .create-btn { font-weight: 800; }
@@ -1066,6 +1089,27 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
 .tree-view-select { font-size: 0.84rem; font-weight: 700; height: var(--btn-h-sm); min-height: var(--btn-h-sm); padding: 0 30px 0 12px; }
 .tree-view-select.kf-select { flex: 1 1 auto; min-width: 0; height: auto; min-height: 0; padding: 0; }
 
+
+/* --- NAT Gateway: one card per guest, expand for full port list --- */
+.nat-groups { display: flex; flex-direction: column; gap: 10px; }
+.nat-group { border: 3px solid var(--border); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.nat-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  min-height: var(--btn-h); padding: 8px 12px; cursor: pointer; list-style: none;
+  font-family: var(--font-display); font-weight: 800;
+}
+.nat-group-head::-webkit-details-marker { display: none; }
+.nat-group-head:hover { background: var(--smoke); }
+.nat-group-name, .nat-group-meta { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.nat-group-meta { margin-left: auto; }
+.nat-group-chev { display: inline-block; transition: transform 0.15s ease; }
+.nat-group[open] .nat-group-chev { transform: rotate(180deg); }
+.nat-group-body { padding: 10px 12px 12px; border-top: 2px dashed color-mix(in srgb, var(--border) 35%, transparent); }
+@media (max-width: 760px) {
+  .nat-group-head { min-height: 52px; padding: 10px 12px; }
+  .nat-group-meta { margin-left: 0; }
+}
+
 /* --- Context rows / chips (uniform height everywhere) --- */
 /* Every context item is the same full width; a group chevron sits inside
    the item at its right edge instead of stealing width beside it. */
@@ -1282,7 +1326,7 @@ body.popout-mode #main-toolbar { display: none !important; }
   /* Tree becomes a drawer under the bar */
   .pve-tree-pane {
     position: fixed; top: 60px; bottom: 0; left: 0;
-    width: min(300px, 86vw); height: auto; z-index: 30;
+    width: min(340px, 88vw); height: auto; z-index: 30;
     display: flex; flex-direction: column;
     transform: translateX(-105%);
     transition: transform 0.2s ease;
