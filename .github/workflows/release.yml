@@ -136,3 +136,15 @@ jobs:
             build/timely-cloud_${{ steps.ver.outputs.version }}_amd64.deb
             build/timely-cloud-${{ steps.ver.outputs.version }}-amd64.iso
             build/SHA256SUMS
+
+      # One-time renumber cleanup: the first successful release was
+      # timely5 (earlier numbers burned on billing/ISO failures).
+      # When timely1 is published, remove the timely5 release+tag so
+      # only timely1 remains. No-op for any other version.
+      - name: Remove superseded timely5 release (renumber cleanup)
+        if: steps.ver.outputs.tag == 'timely-cloud-v1.0.4+timely1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete timely-cloud-v1.0.4+timely5 \
+            --repo "${{ github.repository }}" --cleanup-tag --yes || true
