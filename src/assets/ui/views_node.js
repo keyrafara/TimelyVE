@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222h";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222h";
-import { renderShellPane } from "./console.js?v=20261222h";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222i";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222i";
+import { renderShellPane } from "./console.js?v=20261222i";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -185,14 +185,14 @@ export function renderNodeView(t, host, toolbar) {
         <tbody>${renderFwRuleRows(nodeRules, "No node-specific firewall rules yet.")}</tbody></table></div>
         <div style="margin-top:12px;"><div class="metric-label"><span>Firewall Log (journalctl)</span></div><div class="shell-box" data-scroll-key="node-fwlog" style="height:160px;">${esc((state.fwLog || []).slice(0, 20).join("\n") || "No kernel firewall drop logs recorded.")}</div></div></section>`;
     } else if (state.tab === "replication") {
-      html = `<section class="panel"><div class="panel-head"><h2>Node '${esc(host)}' ZFS Replication Jobs</h2></div>
-        <form id="rep-form" class="field-row" style="margin-bottom:12px;align-items:end;">
+      html = `<section class="panel"><div class="panel-head"><h2>Node '${esc(host)}' ZFS Replication Jobs</h2><button type="button" class="btn-primary btn-sm" data-quick-modal="node-rep-add" data-modal-title="Add Replication Job">Add Job</button></div>
+        <template data-modal-tpl="node-rep-add"><form id="rep-form" class="field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>Source ZFS Dataset</label><input name="dataset" required placeholder="rpool/data" /></div>
           <div class="field-group" style="margin:0;"><label>Target Host</label><input name="target_host" required placeholder="root@192.168.1.51" /></div>
           <div class="field-group" style="margin:0;"><label>Target Dataset</label><input name="target_dataset" required placeholder="rpool/replica" /></div>
           <div class="field-group" style="margin:0;"><label>Interval (min)</label><input name="interval_mins" type="number" min="5" value="15" /></div>
           <button type="submit" class="btn-primary">Add Job</button>
-        </form>
+        </form></template>
         <div class="table-wrap"><table><thead><tr><th>ID</th><th>Source</th><th>Target</th><th>Interval</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>${state.replications.map((r) => `<tr><td>${r.id}</td><td><code>${esc(r.dataset)}</code></td><td><code>${esc(r.target_host)}:${esc(r.target_dataset)}</code></td><td>${r.interval_mins}m</td><td>${esc(r.last_status || "pending")}</td><td><button type="button" class="btn-danger btn-xs" data-rep-del="${r.id}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No ZFS replication jobs configured.</td></tr>`}</tbody></table></div></section>`;
     } else if (state.tab === "accesslog") {
@@ -239,15 +239,40 @@ export function renderNodeView(t, host, toolbar) {
         </tbody></table></div></section>`;
     } else if (state.tab === "ceph") {
       const c = state.ceph || { installed: false, health: "UNKNOWN", summary: "Loading Ceph status..." };
-      html = `<section class="panel"><div class="panel-head"><h2>Ceph Distributed Storage (MON / MGR / OSD / RBD / CephFS)</h2>
-        <div class="action-row"><span class="status-tag status-${c.health === "HEALTH_OK" ? "running" : "stopped"}">${esc(c.health)}</span>${c.installed ? `<button type="button" class="btn-secondary btn-sm" id="ceph-boot-btn">Bootstrap MON + MGR</button><button type="button" class="btn-secondary btn-sm" id="ceph-join-btn">Join / Sync Cluster</button>` : `<button type="button" class="btn-primary btn-sm" id="ceph-install-btn">Install Ceph</button>`}</div></div>
-        <div class="shell-box" data-scroll-key="node-ceph" style="height:180px;">${esc(c.summary)}</div>
-        ${c.installed ? `<form id="ceph-osd-form" class="field-row" style="margin-top:10px;align-items:end;"><div class="field-group" style="margin:0;"><label>Create OSD on Block Device</label><input name="device" required placeholder="/dev/sdb" /></div><button type="submit" class="btn-primary">Create OSD</button></form>
-        <form id="ceph-pool-form" class="field-row" style="margin-top:10px;align-items:end;"><div class="field-group" style="margin:0;"><label>Create RBD Pool</label><input name="name" required placeholder="ceph-vm" /></div><div class="field-group" style="margin:0;"><label>PG Num</label><input name="pg_num" type="number" min="8" max="512" value="32" /></div><button type="submit" class="btn-secondary">Create Pool</button></form>
-        <form id="ceph-fs-form" class="field-row" style="margin-top:10px;align-items:end;"><div class="field-group" style="margin:0;"><label>Create CephFS (MDS + Shared Storage)</label><input name="name" required placeholder="cephfs" /></div><button type="submit" class="btn-secondary">Create CephFS</button></form>
-        <div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>Pool ID</th><th>Pool Name</th><th>Action</th></tr></thead><tbody>${(state.cephPools || []).map((p) => `<tr><td>${esc(p.id)}</td><td><strong>${esc(p.name)}</strong></td><td><button type="button" class="btn-danger btn-xs" data-ceph-pool-del="${esc(p.name)}">Delete</button></td></tr>`).join("") || `<tr><td colspan="3">No Ceph pools yet.</td></tr>`}</tbody></table></div>
-        <div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>OSD</th><th>Name</th><th>Status</th><th>Device Class</th><th>Weight</th></tr></thead><tbody>${(state.cephOsds || []).map((o) => `<tr><td>${esc(o.id ?? "-")}</td><td><strong>${esc(o.name || "-")}</strong></td><td><span class="status-tag status-${o.status === "up" ? "running" : "stopped"}">${esc(o.status || "-")}</span></td><td><code>${esc(o.device_class || "-")}</code></td><td>${esc(o.crush_weight ?? "-")}</td></tr>`).join("") || `<tr><td colspan="5">No Ceph OSDs reported.</td></tr>`}</tbody></table></div>` : ""}
-        </section>`;
+      const csub = state.cephSubTab || "status";
+      const osds = state.cephOsds || [];
+      const pools = state.cephPools || [];
+      const cd = state.cephDiag;
+      const monLines = String(c.summary || "").split("\n").filter((ln) => /\b(mon|mgr|mds|quorum)\b/i.test(ln));
+      html = `
+        <div class="sub-tabs">
+          <button type="button" class="sub-tab ${csub === "status" ? "active" : ""}" data-ceph-sub="status">Status</button>
+          <button type="button" class="sub-tab ${csub === "monitors" ? "active" : ""}" data-ceph-sub="monitors">Monitors</button>
+          <button type="button" class="sub-tab ${csub === "osds" ? "active" : ""}" data-ceph-sub="osds">OSDs (${osds.length})</button>
+          <button type="button" class="sub-tab ${csub === "pools" ? "active" : ""}" data-ceph-sub="pools">Pools (${pools.length})</button>
+          <button type="button" class="sub-tab ${csub === "cephfs" ? "active" : ""}" data-ceph-sub="cephfs">CephFS / MDS</button>
+          <button type="button" class="sub-tab ${csub === "rgw" ? "active" : ""}" data-ceph-sub="rgw">Object / RGW</button>
+          <button type="button" class="sub-tab ${csub === "log" ? "active" : ""}" data-ceph-sub="log">CRUSH / Logs</button>
+        </div>
+        ${csub === "status" ? `<section class="panel"><div class="panel-head"><h2>Ceph Distributed Storage (MON / MGR / OSD / RBD / CephFS)</h2>
+          <div class="action-row"><span class="status-tag status-${c.health === "HEALTH_OK" ? "running" : "stopped"}">${esc(c.health)}</span>${c.installed ? `<button type="button" class="btn-secondary btn-sm" id="ceph-boot-btn">Bootstrap MON + MGR</button><button type="button" class="btn-secondary btn-sm" id="ceph-join-btn">Join / Sync Cluster</button>` : `<button type="button" class="btn-primary btn-sm" id="ceph-install-btn">Install Ceph</button>`}</div></div>
+          <div class="shell-box" data-scroll-key="node-ceph" style="height:240px;">${esc(c.summary)}</div></section>` : ""}
+        ${csub === "monitors" ? `<section class="panel"><div class="panel-head"><h2>Ceph Monitors &amp; Managers (MON / MGR)</h2>
+          <div class="action-row">${c.installed ? `<button type="button" class="btn-secondary btn-sm" id="ceph-boot-btn">Bootstrap MON + MGR</button><button type="button" class="btn-secondary btn-sm" id="ceph-join-btn">Join / Sync Cluster</button>` : `<button type="button" class="btn-primary btn-sm" id="ceph-install-btn">Install Ceph</button>`}</div></div>
+          <div class="shell-box" data-scroll-key="node-ceph-mon" style="height:220px;">${esc(monLines.join("\n") || (c.installed ? c.summary : "Ceph is not installed on this node."))}</div></section>` : ""}
+        ${csub === "osds" ? `<section class="panel"><div class="panel-head"><h2>Ceph OSDs (Object Storage Daemons)</h2>${c.installed ? `<button type="button" class="btn-primary btn-sm" data-quick-modal="ceph-osd-add" data-modal-title="Create OSD">Create OSD</button>` : ""}</div>
+          ${c.installed ? `<template data-modal-tpl="ceph-osd-add"><form id="ceph-osd-form" class="field-row" style="align-items:end;"><div class="field-group" style="margin:0;"><label>Create OSD on Block Device</label><input name="device" required placeholder="/dev/sdb" /></div><button type="submit" class="btn-primary">Create OSD</button></form></template>` : `<p class="helper-text">Install Ceph in the Status tab to create OSDs.</p>`}
+          <div class="table-wrap"><table><thead><tr><th>OSD</th><th>Name</th><th>Status</th><th>Device Class</th><th>Weight</th><th>Actions</th></tr></thead><tbody>${osds.map((o) => `<tr><td>${esc(o.id ?? "-")}</td><td><strong>${esc(o.name || "-")}</strong></td><td><span class="status-tag status-${o.status === "up" ? "running" : "stopped"}">${esc(o.status || "-")}</span></td><td><code>${esc(o.device_class || "-")}</code></td><td>${esc(o.crush_weight ?? "-")}</td><td>${o.id !== undefined ? `<div class="action-row"><button type="button" class="btn-secondary btn-xs" data-ceph-osd-act="${esc(o.id)}|in">In</button><button type="button" class="btn-secondary btn-xs" data-ceph-osd-act="${esc(o.id)}|out">Out</button><button type="button" class="btn-secondary btn-xs" data-ceph-osd-act="${esc(o.id)}|reweight">Reweight</button><button type="button" class="btn-danger btn-xs" data-ceph-osd-act="${esc(o.id)}|destroy">Destroy</button></div>` : "-"}</td></tr>`).join("") || `<tr><td colspan="6">No Ceph OSDs reported.</td></tr>`}</tbody></table></div></section>` : ""}
+        ${csub === "pools" ? `<section class="panel"><div class="panel-head"><h2>Ceph RBD Pools</h2>${c.installed ? `<button type="button" class="btn-primary btn-sm" data-quick-modal="ceph-pool-add" data-modal-title="Create Pool">Create Pool</button>` : ""}</div>
+          ${c.installed ? `<template data-modal-tpl="ceph-pool-add"><form id="ceph-pool-form" class="field-row" style="align-items:end;"><div class="field-group" style="margin:0;"><label>Create RBD Pool</label><input name="name" required placeholder="ceph-vm" /></div><div class="field-group" style="margin:0;"><label>PG Num</label><input name="pg_num" type="number" min="8" max="512" value="32" /></div><button type="submit" class="btn-primary">Create Pool</button></form></template>` : `<p class="helper-text">Install Ceph in the Status tab to manage RBD pools.</p>`}
+          <div class="table-wrap"><table><thead><tr><th>Pool ID</th><th>Pool Name</th><th>Action</th></tr></thead><tbody>${pools.map((p) => `<tr><td>${esc(p.id)}</td><td><strong>${esc(p.name)}</strong></td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-ceph-pool-edit="${esc(p.name)}">Edit</button><button type="button" class="btn-danger btn-xs" data-ceph-pool-del="${esc(p.name)}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="3">No Ceph pools yet.</td></tr>`}</tbody></table></div></section>` : ""}
+        ${csub === "cephfs" ? `<section class="panel"><div class="panel-head"><h2>CephFS / Metadata Servers (MDS)</h2>${c.installed ? `<button type="button" class="btn-primary btn-sm" data-quick-modal="ceph-fs-add" data-modal-title="Create CephFS">Create CephFS</button>` : ""}</div>
+          ${c.installed ? `<template data-modal-tpl="ceph-fs-add"><form id="ceph-fs-form" class="field-row" style="align-items:end;"><div class="field-group" style="margin:0;"><label>Create CephFS (MDS + Shared Storage)</label><input name="name" required placeholder="cephfs" /></div><button type="submit" class="btn-primary">Create CephFS</button></form></template>` : `<p class="helper-text">Install Ceph in the Status tab to create CephFS.</p>`}
+          <div class="shell-box" style="height:180px;">${esc(String(c.summary || "").split("\n").filter((ln) => /mds|fs:|cephfs/i.test(ln)).join("\n") || "No active CephFS / MDS entries reported.")}</div></section>` : ""}
+        ${csub === "rgw" ? `<section class="panel"><div class="panel-head"><h2>Ceph Object Gateway (RGW / S3)</h2><span class="status-tag status-stopped">Not in PVE 9 / Cero VE</span></div>
+          <p class="helper-text">Proxmox VE 9.3.1 does not ship a Ceph RGW module in its Web UI or API2 either. For S3 object backups, configure an external S3/MinIO/R2 endpoint under Datacenter -&gt; Backup -&gt; Remote Backup Target.</p></section>` : ""}
+        ${csub === "log" ? `<section class="panel"><div class="panel-head"><h2>Ceph CRUSH Tree &amp; Cluster Logs</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="ceph-diag-refresh-btn">Refresh Logs</button><button type="button" class="btn-secondary btn-sm" id="ceph-diag-btn">Pop-out Modal</button></div></div>
+          <div class="shell-box" data-scroll-key="node-ceph-diag" style="height:320px;">${esc(cd ? (cd.installed ? `=== ceph osd tree ===\n${cd.crush || "(empty)"}\n\n=== ceph log last 30 ===\n${cd.logs || "(empty)"}` : (cd.message || "Ceph CLI not installed on host.")) : "Click 'Refresh Logs' to load CRUSH tree and cluster log.")}</div></section>` : ""}`;
     } else if (state.tab === "pci") {
       html = `<section class="panel"><div class="panel-head"><h2>Host PCIe / GPU Devices (VFIO Passthrough)</h2></div>
         <div class="table-wrap"><table><thead><tr><th>BDF Address</th><th>Device</th></tr></thead>
@@ -261,7 +286,12 @@ export function renderNodeView(t, host, toolbar) {
           <button type="submit" class="btn-primary">Save Mapping</button>
         </form>
         <div class="table-wrap"><table><thead><tr><th>ID</th><th>Kind</th><th>Device</th><th>Node</th><th>Comment</th><th>Action</th></tr></thead>
-        <tbody>${(state.mappings || []).map((m) => `<tr><td><strong>${esc(m.id)}</strong></td><td><code>${esc(m.kind)}</code></td><td><code>${esc(m.device_id)}</code></td><td><code>${esc(m.node || host)}</code></td><td>${esc(m.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-mapping-del="${esc(m.id)}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No resource mappings defined.</td></tr>`}</tbody></table></div></section>`;
+        <tbody>${(state.mappings || []).map((m) => `<tr><td><strong>${esc(m.id)}</strong></td><td><code>${esc(m.kind)}</code></td><td><code>${esc(m.device_id)}</code></td><td><code>${esc(m.node || host)}</code></td><td>${esc(m.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-mapping-del="${esc(m.id)}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No resource mappings defined.</td></tr>`}</tbody></table></div></section>
+        <section class="panel"><div class="panel-head"><h2>SR-IOV Virtual Functions &amp; vGPU (mdev)</h2></div>
+        <div class="table-wrap" style="margin-bottom:8px;"><table><thead><tr><th>BDF</th><th>Driver</th><th>VFs (Current / Total)</th><th>mdev Types</th><th>Configure</th></tr></thead>
+        <tbody>${(state.sriov?.sriov || []).map((s) => `<tr><td><code>${esc(s.bdf)}</code></td><td><code>${esc(s.driver || "-")}</code></td><td>${s.num_vfs} / ${s.total_vfs}</td><td><code>${esc((s.mdev_types || []).join(", ") || "-")}</code></td><td>${s.total_vfs > 0 ? `<form class="sriov-form action-row" data-sriov-bdf="${esc(s.bdf)}"><input name="numvfs" type="number" min="0" max="${s.total_vfs}" value="${s.num_vfs}" style="width:68px;" /><button type="submit" class="btn-secondary btn-xs">Set VFs</button></form>` : "-"}</td></tr>`).join("") || `<tr><td colspan="5">No SR-IOV or mdev-capable PCIe devices detected on host.</td></tr>`}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Active mdev UUID</th><th>Parent BDF</th><th>Type</th></tr></thead>
+        <tbody>${(state.sriov?.mdev || []).map((m) => `<tr><td><code>${esc(m.uuid)}</code></td><td><code>${esc(m.parent)}</code></td><td><code>${esc(m.mdev_type)}</code></td></tr>`).join("") || `<tr><td colspan="3">No active mediated devices (vGPU/mdev).</td></tr>`}</tbody></table></div></section>`;
     } else if (state.tab === "smb") {
       const s = state.smb || { installed: false, active: false, shares: [], users: [] };
       const hostIp = window.location.hostname || "cerove";
@@ -362,7 +392,13 @@ export function renderPeerView(t, host, toolbar) {
           </tbody></table></div></section>`;
       } else if (state.tab === "network") {
         const ifaces = Array.isArray(pd) ? pd : [];
-        html = `<section class="panel"><div class="panel-head"><h2>Peer '${esc(peer.name)}' Network Interfaces</h2></div>
+        html = `<section class="panel"><div class="panel-head"><h2>Peer '${esc(peer.name)}' Network Interfaces</h2><button type="button" class="btn-primary btn-xs" data-quick-modal="peer-net-add" data-modal-title="Add Bridge on ${esc(peer.name)}">Add Bridge</button></div>
+          <template data-modal-tpl="peer-net-add"><form id="peer-proxy-form" data-peer-node="${esc(peer.name)}" data-peer-method="POST" data-peer-path="/api/v1/network/bridge">
+            <div class="field-row"><div class="field-group"><label>Bridge Name</label><input name="name" required placeholder="vmbr1" /></div><div class="field-group"><label>Ports (opt.)</label><input name="ports" placeholder="enp0s3" /></div></div>
+            <div class="field-row"><div class="field-group"><label>IPv4 CIDR (opt.)</label><input name="cidr" placeholder="192.168.10.1/24" /></div><div class="field-group"><label>Gateway (opt.)</label><input name="gateway" placeholder="192.168.10.254" /></div></div>
+            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="autostart" value="1" checked /> Autostart</label>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Create Bridge</button></div>
+          </form></template>
           <div class="table-wrap"><table><thead><tr><th>Interface</th><th>Type / State</th><th>Address</th></tr></thead><tbody>
           ${ifaces.map((n) => {
             const v4 = Array.isArray(n.ipv4) ? n.ipv4 : [n.ipv4 || n.cidr || n.address];
@@ -410,9 +446,15 @@ export function renderPeerView(t, host, toolbar) {
           ${state.peerDetailStatus === "error" ? `<div class="error-inline">${esc(state.peerDetailError || "Peer unreachable")} <button type="button" class="btn-secondary btn-xs" data-peer-retry="1">Retry</button></div>` : `<div class="shell-box" data-scroll-key="peer-ceph" style="height:260px;">${esc(cp.summary || (state.peerDetailStatus === "loading" ? "Loading Ceph status..." : "No Ceph cluster configured on peer."))}</div>`}</section>`;
       } else if (state.tab === "firewall") {
         const fw = Array.isArray(pd) ? pd.filter((r) => r.scope === "node") : [];
-        html = `<section class="panel"><div class="panel-head"><h2>Peer '${esc(peer.name)}' Node Firewall Rules</h2></div>
-          <div class="table-wrap"><table><thead><tr><th>Dir</th><th>Action</th><th>Source</th><th>Proto / Port</th><th>Comment</th></tr></thead><tbody>
-          ${fw.map((r) => `<tr><td>${esc(r.direction)}</td><td><strong>${esc(r.action)}</strong></td><td><code>${esc(r.target_ip || "any")}</code></td><td>${esc(r.macro_name || `${r.protocol}:${r.port || "any"}`)}</td><td>${esc(r.comment || "-")}</td></tr>`).join("") || peerFallbackRow(5, `No node firewall rules on '${esc(peer.name)}'.`)}
+        html = `<section class="panel"><div class="panel-head"><h2>Peer '${esc(peer.name)}' Node Firewall Rules</h2><button type="button" class="btn-primary btn-xs" data-quick-modal="peer-fw-add" data-modal-title="Add Node Firewall Rule on ${esc(peer.name)}">Add Rule</button></div>
+          <template data-modal-tpl="peer-fw-add"><form id="peer-proxy-form" data-peer-node="${esc(peer.name)}" data-peer-method="POST" data-peer-path="/api/v1/firewall">
+            <input type="hidden" name="scope" value="node" />
+            <div class="field-row"><div class="field-group"><label>Direction</label><select name="direction"><option value="IN">IN</option><option value="OUT">OUT</option></select></div><div class="field-group"><label>Action</label><select name="action"><option value="ACCEPT">ACCEPT</option><option value="DROP">DROP</option><option value="REJECT">REJECT</option></select></div><div class="field-group"><label>Proto</label><select name="protocol"><option value="tcp">tcp</option><option value="udp">udp</option><option value="icmp">icmp</option></select></div></div>
+            <div class="field-row"><div class="field-group"><label>Dest IP/CIDR (opt.)</label><input name="target_ip" placeholder="any" /></div><div class="field-group"><label>Port(s)</label><input name="port" placeholder="80,443 or any" /></div><div class="field-group"><label>Comment</label><input name="comment" /></div></div>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Add Rule</button></div>
+          </form></template>
+          <div class="table-wrap"><table><thead><tr><th>Dir</th><th>Action</th><th>Source</th><th>Proto / Port</th><th>Comment</th><th>Action</th></tr></thead><tbody>
+          ${fw.map((r) => `<tr><td>${esc(r.direction)}</td><td><strong>${esc(r.action)}</strong></td><td><code>${esc(r.target_ip || "any")}</code></td><td>${esc(r.macro_name || `${r.protocol}:${r.port || "any"}`)}</td><td>${esc(r.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-peer-node="${esc(peer.name)}" data-peer-method="DELETE" data-peer-path="/api/v1/firewall/${encodeURIComponent(r.id)}">Delete</button></td></tr>`).join("") || peerFallbackRow(6, `No node firewall rules on '${esc(peer.name)}'.`)}
           </tbody></table></div></section>`;
       } else if (state.tab === "replication") {
         const reps = Array.isArray(pd) ? pd : [];
@@ -433,7 +475,13 @@ export function renderPeerView(t, host, toolbar) {
           ${ptasks.slice(0, 30).map((tk) => `<tr data-task-view="${esc(tk.id)}" data-task-node="${esc(peer.name)}" tabindex="0" style="cursor:pointer;"><td>${formatTime(tk.started_at)}</td><td><code>${esc(tk.action)}</code></td><td><code>${esc(tk.target)}</code></td><td><span class="status-tag status-${tk.status === "ok" || tk.status === "running" ? "running" : "stopped"}">${esc(tk.status)}</span></td><td>${esc(tk.output || "-")}</td></tr>`).join("") || peerFallbackRow(5, "No remote tasks found.")}
           </tbody></table></div></section>`;
       } else {
-        html = `<section class="panel"><div class="panel-head"><h2>Peer Node '${esc(peer.name)}' (${esc(peer.endpoint || "")})</h2><span class="status-tag status-${peer.online ? "running" : "stopped"}">${peer.online ? "Online" : "Offline"}</span></div>
+        html = `<section class="panel"><div class="panel-head"><h2>Peer Node '${esc(peer.name)}' (${esc(peer.endpoint || "")})</h2><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-quick-modal="peer-sys-edit" data-modal-title="Edit DNS / Hosts / Timezone on ${esc(peer.name)}">Edit System</button><span class="status-tag status-${peer.online ? "running" : "stopped"}">${peer.online ? "Online" : "Offline"}</span></div></div>
+          <template data-modal-tpl="peer-sys-edit"><form id="peer-proxy-form" data-peer-node="${esc(peer.name)}" data-peer-method="POST" data-peer-path="/api/v1/node/system-info">
+            <div class="field-group"><label>DNS Servers (blank = unchanged)</label><input name="dns" placeholder="1.1.1.1, 8.8.8.8" /></div>
+            <div class="field-group"><label>Timezone (blank = unchanged)</label><input name="timezone" placeholder="Asia/Jakarta" /></div>
+            <div class="field-group"><label>/etc/hosts (blank = unchanged)</label><textarea name="hosts" rows="4" placeholder="127.0.0.1 localhost"></textarea></div>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Save</button></div>
+          </form></template>
           <div class="gauge-grid" style="margin-bottom:12px;">
             ${renderRingGauge("CPU", pt.cpu_usage_pct || 0, `${pt.cpu_cores || 0} Cores`, "var(--accent)")}
             ${renderRingGauge("Memory", pct(pt.mem_used_bytes, pt.mem_total_bytes), `${formatBytes(pt.mem_used_bytes)} / ${formatBytes(pt.mem_total_bytes)}`, "var(--indigo)")}
@@ -474,7 +522,12 @@ export function renderPeerView(t, host, toolbar) {
           <div id="inline-vnc-screen" class="vnc-screen" style="height:460px;"></div>
           <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${running ? `Click 'Connect noVNC' to stream VM ${esc(pId)} from peer '${esc(pNode)}'.` : `Start VM ${esc(pId)} on peer '${esc(pNode)}' first.`}</p></section>`;
       } else if (state.tab === "hardware" && isVm) {
-        html = `<section class="panel"><div class="panel-head"><h2>Remote VM Hardware on '${esc(pNode)}'</h2></div>
+        html = `<section class="panel"><div class="panel-head"><h2>Remote VM Hardware on '${esc(pNode)}'</h2><button type="button" class="btn-secondary btn-xs" data-quick-modal="peer-vm-edit" data-modal-title="Edit VM ${esc(pId)} on ${esc(pNode)}">Edit</button></div>
+          <template data-modal-tpl="peer-vm-edit"><form id="peer-proxy-form" data-peer-node="${esc(pNode)}" data-peer-method="PUT" data-peer-path="${base}">
+            <div class="field-row"><div class="field-group"><label>Cores</label><input name="cores" type="number" min="1" max="128" value="${obj?.cores || 1}" /></div><div class="field-group"><label>Memory (MiB)</label><input name="memory_mb" type="number" min="128" value="${obj?.memory_mb || 1024}" /></div></div>
+            <div class="field-row"><div class="field-group"><label>Bridge</label><input name="bridge" value="${esc(obj?.bridge || "vmbr0")}" /></div><div class="field-group"><label>NIC Model</label><select name="nic_model"><option value="virtio" ${(obj?.nic_model || "virtio") === "virtio" ? "selected" : ""}>virtio</option><option value="e1000" ${obj?.nic_model === "e1000" ? "selected" : ""}>e1000</option><option value="rtl8139" ${obj?.nic_model === "rtl8139" ? "selected" : ""}>rtl8139</option></select></div></div>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Save</button></div>
+          </form></template>
           <table class="kv-table"><tbody>
             <tr><td>Processors</td><td>${obj?.cores || 1} core(s) [<code>${esc(obj?.cpu_type || "host")}</code>]</td></tr>
             <tr><td>Memory</td><td>${obj?.memory_mb || "-"} MiB</td></tr>
@@ -483,7 +536,11 @@ export function renderPeerView(t, host, toolbar) {
             <tr><td>BIOS / ISO</td><td>${esc(obj?.bios || "seabios")} · <code>${esc(obj?.iso || "none")}</code></td></tr>
           </tbody></table></section>`;
       } else if (state.tab === "resources" && !isVm) {
-        html = `<section class="panel"><div class="panel-head"><h2>Remote CT Resources on '${esc(pNode)}'</h2></div>
+        html = `<section class="panel"><div class="panel-head"><h2>Remote CT Resources on '${esc(pNode)}'</h2><button type="button" class="btn-secondary btn-xs" data-quick-modal="peer-ct-edit" data-modal-title="Edit CT ${esc(pId)} on ${esc(pNode)}">Edit</button></div>
+          <template data-modal-tpl="peer-ct-edit"><form id="peer-proxy-form" data-peer-node="${esc(pNode)}" data-peer-method="PUT" data-peer-path="${base}">
+            <div class="field-row"><div class="field-group"><label>Cores</label><input name="cores" type="number" min="1" max="128" value="${obj?.cores || 1}" /></div><div class="field-group"><label>Memory (MiB)</label><input name="memory_max_mb" type="number" min="64" value="${obj?.memory_max_mb || 512}" /></div><div class="field-group"><label>Swap (MiB)</label><input name="swap_max_mb" type="number" min="0" value="${obj?.swap_max_mb || 0}" /></div></div>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Save</button></div>
+          </form></template>
           <table class="kv-table"><tbody>
             <tr><td>Memory / Swap</td><td>${obj?.memory_max_mb || "-"} MiB / ${obj?.swap_max_mb || 0} MiB</td></tr>
             <tr><td>Cores</td><td>${obj?.cores || 1}</td></tr>
@@ -491,7 +548,12 @@ export function renderPeerView(t, host, toolbar) {
             <tr><td>Network</td><td><code>${esc(obj?.bridge || "vmbr0")}</code> · <code>${esc(obj?.ipv4 || "DHCP")}</code></td></tr>
           </tbody></table></section>`;
       } else if (state.tab === "options") {
-        html = `<section class="panel"><div class="panel-head"><h2>Remote Guest Options on '${esc(pNode)}'</h2></div>
+        html = `<section class="panel"><div class="panel-head"><h2>Remote Guest Options on '${esc(pNode)}'</h2><button type="button" class="btn-secondary btn-xs" data-quick-modal="peer-opt-edit" data-modal-title="Edit Options on ${esc(pNode)}">Edit</button></div>
+          <template data-modal-tpl="peer-opt-edit"><form id="peer-proxy-form" data-peer-node="${esc(pNode)}" data-peer-method="PUT" data-peer-path="${base}">
+            <div class="field-row"><label class="check-row"><input type="checkbox" name="onboot" value="1" ${obj?.onboot ? "checked" : ""} /> Start at boot</label><label class="check-row"><input type="checkbox" name="protection" value="1" ${obj?.protection ? "checked" : ""} /> Protection</label></div>
+            <div class="field-group"><label>Startup order</label><input name="startup_order" type="number" min="0" value="${esc(obj?.startup_order || 0)}" /></div>
+            <div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Save</button></div>
+          </form></template>
           <table class="kv-table"><tbody>
             <tr><td>Start at boot</td><td>${obj?.onboot ? "Yes" : "No"}</td></tr>
             <tr><td>Protection</td><td>${obj?.protection ? "Protected" : "No"}</td></tr>

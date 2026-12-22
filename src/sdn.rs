@@ -24,6 +24,10 @@ pub struct SdnVnet {
     pub dhcp_range: String,
     #[serde(default)]
     pub snat: bool,
+    #[serde(default)]
+    pub bgp_asn: u32,
+    #[serde(default)]
+    pub evpn_peers: String,
 }
 
 fn default_vxlan_kind() -> String {
@@ -41,6 +45,8 @@ pub struct AddVnetRequest {
     pub cidr: Option<String>,
     pub dhcp_range: Option<String>,
     pub snat: Option<bool>,
+    pub bgp_asn: Option<u32>,
+    pub evpn_peers: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +193,12 @@ pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
         return Err("Invalid SDN peers/uplink value".into());
     }
     let dhcp_range = validate_dhcp_range(req.dhcp_range.as_deref().unwrap_or(""))?;
+    let evpn_peers = req.evpn_peers.unwrap_or_default().trim().to_string();
+    if evpn_peers.starts_with('-')
+        || !evpn_peers.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | ':' | '-' | '_'))
+    {
+        return Err("Invalid EVPN peer list".into());
+    }
     let item = SdnVnet {
         name,
         zone: req
@@ -200,6 +212,8 @@ pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
         cidr: cidr_s,
         dhcp_range,
         snat: req.snat.unwrap_or(false),
+        bgp_asn: req.bgp_asn.unwrap_or(0),
+        evpn_peers,
     };
     list.push(item.clone());
     save_vnets(&list)?;
@@ -361,10 +375,184 @@ pub fn apply_sdn() -> Result<(), String> {
         let _ = fs::write("/etc/cero-ve/sdn-nat.nft", "table ip cero_sdn_nat\ndelete table ip cero_sdn_nat\n");
         let _ = Command::new("nft").args(["-f", "/etc/cero-ve/sdn-nat.nft"]).status();
     }
+    let frr_cfg = render_frr_config(&vnets);
+    if !frr_cfg.is_empty() {
+        let _ = fs::create_dir_all("/etc/cero-ve");
+        if let Err(e) = fs::write("/etc/cero-ve/frr.conf", &frr_cfg) {
+            errs.push(format!("write /etc/cero-ve/frr.conf: {e}"));
+        }
+        if std::path::Path::new("/etc/frr").is_dir()
+            && Command::new("which").arg("vtysh").output().map(|o| o.status.success()).unwrap_or(false)
+        {
+            if let Err(e) = fs::write("/etc/frr/frr.conf", &frr_cfg) {
+                errs.push(format!("write /etc/frr/frr.conf: {e}"));
+            } else {
+                let _ = Command::new("systemctl").args(["reload-or-restart", "frr"]).status();
+            }
+        }
+    } else {
+        let _ = fs::remove_file("/etc/cero-ve/frr.conf");
+    }
     if !errs.is_empty() {
         return Err(errs.join("; "));
     }
     Ok(())
+}
+
+pub fn render_frr_config(vnets: &[SdnVnet]) -> String {
+    let mut by_asn: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+    for v in vnets {
+        if v.bgp_asn == 0 {
+            continue;
+        }
+        let peers = by_asn.entry(v.bgp_asn).or_default();
+        for raw in v.evpn_peers.split(',') {
+            let p = raw.trim();
+            if !p.is_empty() && !peers.iter().any(|x| x == p) {
+                peers.push(p.to_string());
+            }
+        }
+    }
+    if by_asn.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("frr defaults traditional\nservice integrated-vtysh-config\n!\n");
+    for (asn, peers) in by_asn {
+        out.push_str(&format!("router bgp {asn}\n no bgp ebgp-requires-policy\n"));
+        for p in &peers {
+            out.push_str(&format!(" neighbor {p} remote-as {asn}\n"));
+        }
+        out.push_str(" !\n address-family l2vpn evpn\n");
+        for p in &peers {
+            out.push_str(&format!("  neighbor {p} activate\n"));
+        }
+        out.push_str("  advertise-all-vni\n exit-address-family\n!\n");
+    }
+    out.push_str("line vty\n!\n");
+    out
+}
+
+pub fn enable_frr_bgpd_line(daemons_txt: &str, enable: bool) -> String {
+    let target = if enable { "bgpd=yes" } else { "bgpd=no" };
+    let mut found = false;
+    let mut lines: Vec<String> = daemons_txt
+        .lines()
+        .map(|ln| {
+            let t = ln.trim();
+            if t.starts_with("bgpd=") || t.starts_with("bgpd =") {
+                found = true;
+                target.to_string()
+            } else {
+                ln.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(target.to_string());
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+pub fn apply_frr_live() -> Result<String, String> {
+    let frr_cfg = render_frr_config(&list_vnets());
+    let _ = fs::create_dir_all("/etc/cero-ve");
+    if frr_cfg.is_empty() {
+        let _ = fs::remove_file("/etc/cero-ve/frr.conf");
+        return Err("No VNets with BGP ASN > 0 configured; add BGP ASN under VNets & Subnets first".into());
+    }
+    fs::write("/etc/cero-ve/frr.conf", &frr_cfg)
+        .map_err(|e| format!("write /etc/cero-ve/frr.conf: {e}"))?;
+    let installed = Command::new("which")
+        .arg("vtysh")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !installed {
+        return Err("FRR (vtysh) not installed on host; generated config saved to /etc/cero-ve/frr.conf".into());
+    }
+    let tmp = "/run/cero-frr-check.conf";
+    fs::write(tmp, &frr_cfg).map_err(|e| format!("write temp FRR config: {e}"))?;
+    let dry = Command::new("vtysh")
+        .args(["--dryrun", "-f", tmp])
+        .output()
+        .map_err(|e| format!("vtysh dryrun failed: {e}"))?;
+    let _ = fs::remove_file(tmp);
+    if !dry.status.success() {
+        let msg = String::from_utf8_lossy(&dry.stderr).trim().to_string();
+        let out = String::from_utf8_lossy(&dry.stdout).trim().to_string();
+        return Err(format!("FRR config validation failed: {}", if msg.is_empty() { out } else { msg }));
+    }
+    let daemons_path = std::path::Path::new("/etc/frr/daemons");
+    if daemons_path.exists() {
+        let cur = fs::read_to_string(daemons_path).unwrap_or_default();
+        let next = enable_frr_bgpd_line(&cur, true);
+        if next != cur {
+            fs::write(daemons_path, next).map_err(|e| format!("write /etc/frr/daemons: {e}"))?;
+        }
+    }
+    let _ = fs::create_dir_all("/etc/frr");
+    fs::write("/etc/frr/frr.conf", &frr_cfg)
+        .map_err(|e| format!("write /etc/frr/frr.conf: {e}"))?;
+    let _ = Command::new("systemctl").args(["enable", "--now", "frr"]).status();
+    let rel = Command::new("systemctl")
+        .args(["reload-or-restart", "frr"])
+        .output()
+        .map_err(|e| format!("reload frr failed: {e}"))?;
+    if !rel.status.success() {
+        return Err(String::from_utf8_lossy(&rel.stderr).trim().to_string());
+    }
+    Ok("FRR BGP/EVPN validated, bgpd enabled, and frr reloaded".into())
+}
+
+pub fn frr_status() -> serde_json::Value {
+    let installed = Command::new("which")
+        .arg("vtysh")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let active = if installed {
+        Command::new("systemctl")
+            .args(["is-active", "frr"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active")
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let bgpd_enabled = fs::read_to_string("/etc/frr/daemons")
+        .ok()
+        .map(|s| s.lines().any(|l| l.trim().eq_ignore_ascii_case("bgpd=yes")))
+        .unwrap_or(false);
+    let bgp_summary = if active {
+        Command::new("vtysh")
+            .args(["-c", "show bgp l2vpn evpn summary"])
+            .output()
+            .ok()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if s.is_empty() { String::from_utf8_lossy(&o.stderr).trim().to_string() } else { s }
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let generated = render_frr_config(&list_vnets());
+    let path = if installed && std::path::Path::new("/etc/frr/frr.conf").exists() {
+        "/etc/frr/frr.conf"
+    } else {
+        "/etc/cero-ve/frr.conf"
+    };
+    let on_disk = fs::read_to_string(path).unwrap_or_default();
+    serde_json::json!({
+        "installed": installed,
+        "active": active,
+        "bgpd_enabled": bgpd_enabled,
+        "bgp_summary": bgp_summary,
+        "path": path,
+        "config": if !generated.is_empty() { generated } else { on_disk },
+    })
 }
 
 pub fn list_sdn_ipam() -> Vec<SdnIpamEntry> {
@@ -450,6 +638,54 @@ pub fn list_sdn_ipam() -> Vec<SdnIpamEntry> {
     }
 
     out
+}
+
+pub fn allocate_next_ip(cidr: &str, used_ips: &[String]) -> Result<String, String> {
+    let Some((ip_s, pfx_s)) = cidr.trim().split_once('/') else {
+        return Err("VNet CIDR must be IPv4/prefix (e.g. 10.99.0.1/24)".into());
+    };
+    let gw_ip: std::net::Ipv4Addr = ip_s.trim().parse().map_err(|_| "Invalid VNet IPv4 address".to_string())?;
+    let pfx: u32 = pfx_s.trim().parse().map_err(|_| "Invalid VNet prefix".to_string())?;
+    if pfx > 30 {
+        return Err("IPAM allocation requires subnet prefix /30 or wider".into());
+    }
+    let mask = if pfx == 0 { 0 } else { !0u32 << (32 - pfx) };
+    let net = u32::from(gw_ip) & mask;
+    let bcast = net | !mask;
+    let mut used = std::collections::HashSet::new();
+    used.insert(gw_ip);
+    for raw in used_ips {
+        let bare = raw.split('/').next().unwrap_or(raw).trim();
+        if let Ok(ip) = bare.parse::<std::net::Ipv4Addr>() {
+            used.insert(ip);
+        }
+    }
+    let mut cur = net.saturating_add(1);
+    while cur < bcast {
+        let cand = std::net::Ipv4Addr::from(cur);
+        if !used.contains(&cand) {
+            return Ok(cand.to_string());
+        }
+        cur = cur.saturating_add(1);
+    }
+    Err(format!("No free IPv4 addresses left in {cidr}"))
+}
+
+pub fn allocate_sdn_ip(vnet_name: &str) -> Result<String, String> {
+    let clean = sanitize_tag(vnet_name)?;
+    let vnet = list_vnets()
+        .into_iter()
+        .find(|v| v.name == clean)
+        .ok_or_else(|| format!("VNet '{clean}' not found"))?;
+    if vnet.cidr.trim().is_empty() {
+        return Err(format!("VNet '{clean}' has no CIDR configured"));
+    }
+    let used: Vec<String> = list_sdn_ipam()
+        .into_iter()
+        .filter(|e| e.vnet == clean)
+        .map(|e| e.ip)
+        .collect();
+    allocate_next_ip(&vnet.cidr, &used)
 }
 
 fn now_secs() -> u64 {
@@ -606,5 +842,47 @@ mod tests {
         assert!(super::ip_matches_cidr("10.0.0.1", "10.0.0.1/32"));
         assert!(!super::ip_matches_cidr("10.0.0.10", "10.0.0.1/32"));
         assert!(super::ip_matches_cidr("10.10.20.55/24", "10.10.20.0/24"));
+    }
+
+    #[test]
+    fn allocates_next_free_sdn_ip() {
+        let used = vec!["10.99.0.2/24".to_string(), "dhcp".to_string()];
+        assert_eq!(super::allocate_next_ip("10.99.0.1/24", &used).unwrap(), "10.99.0.3");
+        assert!(super::allocate_next_ip("10.99.0.1/31", &[]).is_err());
+        let full = vec!["10.99.0.2".to_string()];
+        assert!(super::allocate_next_ip("10.99.0.1/30", &full).is_err());
+    }
+
+    #[test]
+    fn toggles_frr_bgpd_daemon_flag() {
+        let orig = "zebra=yes\nbgpd=no\nospfd=no\n";
+        let on = super::enable_frr_bgpd_line(orig, true);
+        assert!(on.contains("bgpd=yes"));
+        assert!(!on.contains("bgpd=no"));
+        let appended = super::enable_frr_bgpd_line("zebra=yes\n", true);
+        assert!(appended.contains("bgpd=yes"));
+    }
+
+    #[test]
+    fn renders_frr_evpn_config() {
+        let vnets = vec![super::SdnVnet {
+            name: "vnet100".into(),
+            zone: "evpn-zone".into(),
+            zone_kind: "vxlan".into(),
+            vni: 100,
+            s_vlan: 0,
+            peers: String::new(),
+            cidr: "10.100.0.1/24".into(),
+            dhcp_range: String::new(),
+            snat: false,
+            bgp_asn: 65010,
+            evpn_peers: "10.0.0.2, 10.0.0.3".into(),
+        }];
+        let cfg = super::render_frr_config(&vnets);
+        assert!(cfg.contains("router bgp 65010"));
+        assert!(cfg.contains("neighbor 10.0.0.2 remote-as 65010"));
+        assert!(cfg.contains("neighbor 10.0.0.3 activate"));
+        assert!(cfg.contains("advertise-all-vni"));
+        assert!(super::render_frr_config(&[]).is_empty());
     }
 }

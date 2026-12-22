@@ -1,17 +1,17 @@
-import { $, api, applyUiLang, bumpAuthEpoch, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222h";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222h";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222h";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222h";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222h";
-import { renderVmView } from "./ui/views_vm.js?v=20261222h";
-import { renderCtView } from "./ui/views_ct.js?v=20261222h";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222h";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222h";
-import { bindWizards } from "./ui/wizards.js?v=20261222h";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222h";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222h";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261222h";
-import { initComponents } from "./ui/components.js?v=20261222h";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222i";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222i";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222i";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261222i";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222i";
+import { renderVmView } from "./ui/views_vm.js?v=20261222i";
+import { renderCtView } from "./ui/views_ct.js?v=20261222i";
+import { renderStorageView } from "./ui/views_storage.js?v=20261222i";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222i";
+import { bindWizards } from "./ui/wizards.js?v=20261222i";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222i";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222i";
+import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261222i";
+import { initComponents } from "./ui/components.js?v=20261222i";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -147,10 +147,23 @@ async function refreshAll(silent = false) {
       }
     }
     if (!state.dcOptions) lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(() => {}));
+    if (!state.machineTypes) {
+      lazy.push(api("/vms/machine-types").then((r) => {
+        state.machineTypes = r.data || ["q35", "pc", "pc-q35-9.2", "pc-i440fx-9.2"];
+        const sel = $("#vm-machine");
+        if (sel && Array.isArray(state.machineTypes) && state.machineTypes.length) {
+          const cur = sel.value || "q35";
+          sel.innerHTML = state.machineTypes.map((m) => `<option value="${esc(m)}" ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("");
+        }
+      }).catch(() => {}));
+    }
     if (sc === "datacenter" && tb === "options") lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(() => {}));
     if (sc === "node" && tb === "options") {
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
       lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
+    }
+    if (sc === "node" && tb === "pci") {
+      lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(() => {}));
     }
     if ((sc === "vm" || sc === "ct" || sc === "storage") && tb === "permissions") {
       lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(() => {}));
@@ -190,12 +203,16 @@ async function refreshAll(silent = false) {
     if (sc === "datacenter" && tb === "backup") {
       lazy.push(api("/schedules").then((r) => { state.schedules = r.data || []; }).catch(() => {}));
       lazy.push(api("/backups/remote-config").then((r) => { state.remoteBackup = r.data || {}; }).catch(() => {}));
+      lazy.push(api("/backups/pbs-jobs").then((r) => { state.pbsJobs = r.data || []; }).catch(() => {}));
       lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
     }
     if ((sc === "datacenter" || sc === "node" || sc === "vm" || sc === "ct") && tb === "replication") lazy.push(api("/replication").then((r) => { state.replications = r.data || []; }).catch(() => {}));
-    if (sc === "datacenter" && (tb === "summary" || tb === "sdn")) {
+    if (sc === "datacenter" && (tb === "summary" || tb === "sdn" || tb === "firewall")) {
       lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(() => {}));
-      if (tb === "sdn") lazy.push(api("/sdn/ipam").then((r) => { state.sdnIpam = r.data || []; }).catch(() => {}));
+      if (tb === "sdn") {
+        lazy.push(api("/sdn/ipam").then((r) => { state.sdnIpam = r.data || []; }).catch(() => {}));
+        if (state.sdnSubTab === "frr") lazy.push(api("/sdn/frr").then((r) => { state.frrConfig = r.data || null; }).catch(() => {}));
+      }
     }
     if (sc === "datacenter" && tb === "permissions") {
       lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(() => {}));
@@ -207,12 +224,14 @@ async function refreshAll(silent = false) {
       lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
       lazy.push(api("/security/policy").then((r) => { state.secPolicy = r.data || { enforce_2fa: false }; }).catch(() => {}));
       lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(() => {}));
+      lazy.push(api("/auth/webauthn/credentials").then((r) => { state.webauthnCreds = r.data || []; }).catch(() => {}));
     }
     if (state.treeView === "pool") lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
     if (sc === "datacenter" && tb === "storage") {
       lazy.push(api("/storage/zfs").then((r) => { state.zfsPools = r.data || []; state.zfsSnaps = r.snapshots || []; }).catch(() => {}));
       lazy.push(api("/storage/lvmthin").then((r) => { state.lvmThin = r.data || []; }).catch(() => {}));
       lazy.push(api("/storage/iscsi").then((r) => { state.iscsi = r.data || []; }).catch(() => {}));
+      lazy.push(api("/esxi/sources").then((r) => { state.esxiSources = r.data || []; }).catch(() => {}));
     }
     if (sc === "datacenter" && tb === "acme") {
       lazy.push(api("/acme").then((r) => { state.acme = r.data || state.acme; }).catch(() => {}));
@@ -260,6 +279,9 @@ async function refreshAll(silent = false) {
       lazy.push(api("/ceph/status").then((r) => { state.ceph = r.data || null; }).catch(() => {}));
       lazy.push(api("/ceph/pools").then((r) => { state.cephPools = r.data || []; }).catch(() => {}));
       lazy.push(api("/ceph/osds").then((r) => { state.cephOsds = r.data || []; }).catch(() => {}));
+      if (["log", "osds", "rgw"].includes(state.cephSubTab)) {
+        lazy.push(api("/ceph/diagnostics").then((r) => { state.cephDiag = r.data || null; }).catch(() => {}));
+      }
     }
     if (sc === "node" && tb === "certificates") lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
     if (sc === "vm" && tb === "hardware") {
@@ -363,9 +385,203 @@ async function refreshAll(silent = false) {
   }
 }
 
+function syncLoginRealmUi() {
+  const realmVal = $("#login-realm")?.value || "pam";
+  const isOidc = realmVal.startsWith("oidc:");
+  state.loginOpenId = isOidc;
+  const userRow = $("#login-user-row");
+  const passRow = $("#login-pass-row");
+  const saveWrap = $("#login-save-wrap");
+  const userIn = $("#login-user");
+  const passIn = $("#login-pass");
+  if (userRow) userRow.hidden = isOidc;
+  if (passRow) passRow.hidden = isOidc;
+  if (saveWrap) saveWrap.hidden = isOidc;
+  if (userIn) userIn.disabled = isOidc;
+  if (passIn) passIn.disabled = isOidc;
+  const submit = $("#login-submit-btn");
+  if (submit && submit.getAttribute("aria-busy") !== "true") {
+    submit.textContent = isOidc
+      ? (state.uiLang === "id" ? "Login (pengalihan OpenID)" : "Login (OpenID redirect)")
+      : "Login";
+  }
+}
+
+function setLoginBusy(busy) {
+  const submit = $("#login-submit-btn");
+  if (submit) {
+    submit.disabled = busy;
+    submit.setAttribute("aria-busy", busy ? "true" : "false");
+    submit.textContent = busy
+      ? (state.uiLang === "id" ? "Mohon tunggu..." : "Please wait...")
+      : (state.loginOpenId
+          ? (state.uiLang === "id" ? "Login (pengalihan OpenID)" : "Login (OpenID redirect)")
+          : "Login");
+  }
+}
+
+function clearLoginInvalid() {
+  ["#login-user", "#login-pass"].forEach((s) => $(s)?.removeAttribute("aria-invalid"));
+}
+
+function showLoginError(msg, markInvalid = false) {
+  const errEl = $("#login-error");
+  if (errEl) {
+    const prefix = state.uiLang === "id" ? "Login gagal: " : "Login failed: ";
+    const text = String(msg || "");
+    errEl.textContent = text.toLowerCase().startsWith("login ") ? text : prefix + text;
+    errEl.hidden = false;
+  }
+  if (markInvalid) {
+    ["#login-user", "#login-pass"].forEach((s) => {
+      const el = $(s);
+      if (el && !el.disabled) el.setAttribute("aria-invalid", "true");
+    });
+  }
+}
+
+function syncTfaSubmitLabel() {
+  const btn = $("#tfa-submit-btn");
+  if (!btn || btn.getAttribute("aria-busy") === "true") return;
+  const isId = state.uiLang === "id";
+  btn.textContent = state.tfaActiveTab === "webauthn"
+    ? (isId ? "Mulai tantangan WebAuthn" : "Start WebAuthn challenge")
+    : (isId ? "Konfirmasi Faktor Kedua" : "Confirm Second Factor");
+}
+
+function selectTfaTab(tab, autoRun = false) {
+  state.tfaActiveTab = tab;
+  try { localStorage.setItem("cero-tfa-last-tab", tab); } catch {}
+  ["webauthn", "totp", "recovery"].forEach((k) => {
+    const btn = $(`#tfa-tab-${k}`);
+    const panel = $(`#tfa-panel-${k}`);
+    if (btn) btn.setAttribute("aria-selected", k === tab ? "true" : "false");
+    if (panel) panel.hidden = k !== tab;
+  });
+  const errEl = $("#tfa-error");
+  if (errEl) errEl.hidden = true;
+  ["#tfa-totp-input", "#tfa-recovery-input"].forEach((s) => $(s)?.removeAttribute("aria-invalid"));
+  syncTfaSubmitLabel();
+  if (tab === "totp") $("#tfa-totp-input")?.focus();
+  else if (tab === "recovery") $("#tfa-recovery-input")?.focus();
+  else if (tab === "webauthn" && autoRun) runTfaWebauthn();
+}
+
+function closeTfaModal(refocusLogin = true) {
+  state.tfaPending = null;
+  const scr = $("#tfa-screen");
+  if (scr) scr.hidden = true;
+  const waWait = $("#tfa-wa-waiting");
+  if (waWait) waWait.hidden = true;
+  const errEl = $("#tfa-error");
+  if (errEl) errEl.hidden = true;
+  if ($("#tfa-totp-input")) $("#tfa-totp-input").value = "";
+  if ($("#tfa-recovery-input")) $("#tfa-recovery-input").value = "";
+  if (refocusLogin) $("#login-pass")?.focus();
+}
+
+async function finishTfaLogin(res) {
+  const uname = res.username || state.tfaPending?.username || "root";
+  if ($("#login-save-user")?.checked) localStorage.setItem("cero-saved-user", uname);
+  else localStorage.removeItem("cero-saved-user");
+  closeTfaModal(false);
+  if ($("#login-pass")) $("#login-pass").value = "";
+  bumpAuthEpoch();
+  state.refreshing = false;
+  state.authChecked = true;
+  if (res.username) state.currentUser = res.username;
+  if (res.role) state.currentRole = res.role;
+  state.authed = true;
+  renderAuth();
+  await refreshAll();
+  maybeEnterPopoutMode();
+}
+
+async function runTfaWebauthn() {
+  const pending = state.tfaPending;
+  const errEl = $("#tfa-error");
+  const waWait = $("#tfa-wa-waiting");
+  const submit = $("#tfa-submit-btn");
+  if (!pending) return;
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) {
+    if (errEl) {
+      errEl.textContent = state.uiLang === "id"
+        ? "WebAuthn memerlukan HTTPS (atau localhost) pada browser yang didukung."
+        : "WebAuthn requires HTTPS (or localhost) in a supported browser.";
+      errEl.hidden = false;
+    }
+    return;
+  }
+  try {
+    if (errEl) errEl.hidden = true;
+    if (waWait) waWait.hidden = false;
+    if (submit) { submit.disabled = true; submit.setAttribute("aria-busy", "true"); }
+    let opt = pending.webauthn;
+    if (!opt || opt.used) {
+      const start = await api("/auth/tfa/webauthn-start", "POST", { tfa_ticket: pending.tfa_ticket });
+      opt = start.data;
+    }
+    pending.webauthn = { ...opt, used: true };
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64uToBytes(opt.challenge),
+        rpId: opt.rpId,
+        allowCredentials: (opt.allowCredentials || []).map((c) => ({ type: "public-key", id: b64uToBytes(c.id) })),
+        timeout: opt.timeout || 60000,
+      },
+    });
+    const res = await api("/auth/tfa", "POST", {
+      tfa_ticket: pending.tfa_ticket,
+      method: "webauthn",
+      challenge: opt.challenge,
+      id: bytesToB64u(assertion.rawId),
+      clientDataJSON: bytesToB64u(assertion.response.clientDataJSON),
+      authenticatorData: bytesToB64u(assertion.response.authenticatorData),
+      signature: bytesToB64u(assertion.response.signature),
+    });
+    await finishTfaLogin(res);
+  } catch (err) {
+    if (errEl) { errEl.textContent = err.message || "WebAuthn verification failed."; errEl.hidden = false; }
+  } finally {
+    if (waWait) waWait.hidden = true;
+    if (submit) { submit.disabled = false; submit.setAttribute("aria-busy", "false"); syncTfaSubmitLabel(); }
+  }
+}
+
+function openTfaModal(res) {
+  const ch = res.challenge || {};
+  const hasWa = Boolean(ch.webauthn);
+  const hasTotp = Boolean(ch.totp);
+  const recCount = typeof ch.recovery === "number" ? ch.recovery : null;
+  const hasRec = recCount !== null && recCount > 0;
+  state.tfaPending = { tfa_ticket: res.tfa_ticket, username: res.username, webauthn: ch.webauthn || null, hasWa, hasTotp, hasRec };
+  if ($("#tfa-tab-webauthn")) $("#tfa-tab-webauthn").disabled = !hasWa;
+  if ($("#tfa-tab-totp")) $("#tfa-tab-totp").disabled = !hasTotp;
+  if ($("#tfa-tab-recovery")) $("#tfa-tab-recovery").disabled = !hasRec;
+  const recInfo = $("#tfa-recovery-info");
+  if (recInfo) {
+    if (recCount !== null && recCount <= 3) {
+      recInfo.textContent = state.uiLang === "id"
+        ? `Tersisa ${recCount} kunci pemulihan. Buat ulang setelah login.`
+        : `${recCount} recovery key(s) remaining. Generate a new set after login.`;
+      recInfo.hidden = false;
+    } else {
+      recInfo.hidden = true;
+    }
+  }
+  const scr = $("#tfa-screen");
+  if (scr) scr.hidden = false;
+  const savedTab = (() => { try { return localStorage.getItem("cero-tfa-last-tab") || ""; } catch { return ""; } })();
+  const avail = { webauthn: hasWa, totp: hasTotp, recovery: hasRec };
+  const initial = avail[savedTab] ? savedTab : (hasWa ? "webauthn" : (hasTotp ? "totp" : "recovery"));
+  selectTfaTab(initial, true);
+}
+
 function renderAuth() {
   const showLogin = state.authChecked && !state.authed;
-  $("#login-screen").hidden = !showLogin;
+  const loginScreen = $("#login-screen");
+  const wasHidden = loginScreen?.hidden !== false;
+  if (loginScreen) loginScreen.hidden = !showLogin;
   const boot = $("#boot-screen");
   if (boot) boot.hidden = state.authChecked;
   const shell = $("#app-shell");
@@ -388,6 +604,27 @@ function renderAuth() {
     const avLg = $("#profile-avatar-lg"); if (avLg) avLg.textContent = initial;
     const nm = $("#profile-name"); if (nm) nm.textContent = `${user}@${host}`;
     const sub = $("#profile-sub"); if (sub) sub.textContent = state.currentRole || "Administrator";
+  }
+  document.body.classList.toggle("auth-locked", showLogin);
+  if (showLogin && wasHidden) {
+    syncLoginRealmUi();
+    requestAnimationFrame(() => {
+      if (loginScreen && !loginScreen.contains(document.activeElement)) {
+        const userEl = $("#login-user");
+        const passEl = $("#login-pass");
+        if (state.loginOpenId) $("#login-realm")?.focus();
+        else if (userEl?.value.trim()) passEl?.focus();
+        else userEl?.focus();
+      }
+    });
+  }
+  if ($("#logout-btn")) $("#logout-btn").hidden = !state.authed;
+  const pill = $("#user-pill");
+  if (pill) {
+    const host = state.telemetry?.hostname || "cerove";
+    pill.textContent = state.authed
+      ? `${state.currentUser || "root"}@${host} (${state.currentRole || "Administrator"})`
+      : "Not logged in";
   }
   const role = state.currentRole || "Administrator";
   const canCreate = state.authed && role !== "PVEAuditor";
@@ -498,6 +735,12 @@ function renderMain() {
   }
   syncVmNetModeFields($("#edit-vm-form"));
   syncCtNetModeFields($("#ct-edit-form"));
+  enhanceDataTables(mainEl);
+  applyDomI18n(document.querySelector(".pve-context-pane") || document);
+  applyDomI18n(mainEl);
+  applyDomI18n(toolbar);
+  const dock = $("#pve-tasks-dock");
+  if (dock) applyDomI18n(dock);
 }
 
 
@@ -633,6 +876,94 @@ function bindTopbarMenus() {
 }
 
 function bindEvents() {
+  $("#login-realm")?.addEventListener("change", syncLoginRealmUi);
+  $("#login-lang")?.addEventListener("change", (e) => applyUiLang(e.target.value));
+  ["#login-user", "#login-pass"].forEach((s) => {
+    $(s)?.addEventListener("input", clearLoginInvalid);
+  });
+  ["#tfa-totp-input", "#tfa-recovery-input"].forEach((s) => {
+    $(s)?.addEventListener("input", () => $(s)?.removeAttribute("aria-invalid"));
+  });
+  ["webauthn", "totp", "recovery"].forEach((k) => {
+    $(`#tfa-tab-${k}`)?.addEventListener("click", () => {
+      if (!$(`#tfa-tab-${k}`)?.disabled) selectTfaTab(k, false);
+    });
+  });
+  $("#tfa-cancel-btn")?.addEventListener("click", () => closeTfaModal(true));
+  $("#tfa-screen")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeTfaModal(true); return; }
+    if (e.key !== "Tab") return;
+    const modal = $("#tfa-modal");
+    if (!modal) return;
+    const items = [...modal.querySelectorAll('button, input, select')]
+      .filter((el) => !el.disabled && !el.closest("[hidden]") && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  });
+  $("#tfa-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.tfaPending) return;
+    if (state.tfaActiveTab === "webauthn") {
+      await runTfaWebauthn();
+      return;
+    }
+    const inputEl = state.tfaActiveTab === "totp" ? $("#tfa-totp-input") : $("#tfa-recovery-input");
+    const code = (inputEl?.value || "").trim();
+    const errEl = $("#tfa-error");
+    if (!code) {
+      if (errEl) { errEl.textContent = state.uiLang === "id" ? "Kode verifikasi wajib diisi." : "Verification code is required."; errEl.hidden = false; }
+      inputEl?.setAttribute("aria-invalid", "true");
+      inputEl?.focus();
+      return;
+    }
+    const submit = $("#tfa-submit-btn");
+    if (errEl) errEl.hidden = true;
+    if (submit) { submit.disabled = true; submit.setAttribute("aria-busy", "true"); submit.textContent = state.uiLang === "id" ? "Mohon tunggu..." : "Please wait..."; }
+    try {
+      const res = await api("/auth/tfa", "POST", {
+        tfa_ticket: state.tfaPending.tfa_ticket,
+        method: state.tfaActiveTab,
+        code,
+      });
+      await finishTfaLogin(res);
+    } catch (err) {
+      if (errEl) { errEl.textContent = err.message || "Invalid verification code."; errEl.hidden = false; }
+      inputEl?.setAttribute("aria-invalid", "true");
+      inputEl?.focus();
+    } finally {
+      if (submit) { submit.disabled = false; submit.setAttribute("aria-busy", "false"); syncTfaSubmitLabel(); }
+    }
+  });
+  $("#login-user")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !$("#login-pass")?.value) {
+      e.preventDefault();
+      $("#login-pass")?.focus();
+    }
+  });
+  $("#login-screen")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const form = $("#login-form");
+    if (!form) return;
+    const items = [...form.querySelectorAll('input, select, button, a[href]')]
+      .filter((el) => !el.disabled && !el.closest("[hidden]") && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !form.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !form.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
   bindTopbarMenus();
   $("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -640,23 +971,27 @@ function bindEvents() {
     const realmVal = String(fd.get("realm") || "pam");
     if (realmVal.startsWith("oidc:")) {
       const oidcRealm = realmVal.slice(5);
+      setLoginBusy(true);
       window.location.href = `/api/v1/auth/oidc/start?realm=${encodeURIComponent(oidcRealm)}`;
       return;
     }
     $("#login-error").hidden = true;
+    clearLoginInvalid();
     const uname = String(fd.get("username") || "root").trim();
+    setLoginBusy(true);
     try {
       const loginRes = await api("/auth/login", "POST", {
         username: uname,
         password: String(fd.get("password")),
-        totp_code: String(fd.get("totp_code") || ""),
         realm: realmVal,
       });
+      if (loginRes.tfa_required && loginRes.tfa_ticket) {
+        openTfaModal(loginRes);
+        return;
+      }
       if ($("#login-save-user")?.checked) localStorage.setItem("cero-saved-user", uname);
       else localStorage.removeItem("cero-saved-user");
-      $("#login-totp-group").hidden = true;
       $("#login-pass").value = "";
-      if ($("#login-totp")) $("#login-totp").value = "";
       bumpAuthEpoch();
       state.refreshing = false;
       state.authChecked = true;
@@ -667,12 +1002,9 @@ function bindEvents() {
       await refreshAll();
       maybeEnterPopoutMode();
     } catch (err) {
-      if (err.totpRequired) {
-        $("#login-totp-group").hidden = false;
-        $("#login-totp")?.focus();
-      }
-      $("#login-error").textContent = err.message;
-      $("#login-error").hidden = false;
+      showLoginError(err.message, true);
+    } finally {
+      setLoginBusy(false);
     }
   });
 
@@ -705,6 +1037,49 @@ function bindEvents() {
         return;
       }
     }
+    const inTypingCtx = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName || "") || Boolean(e.target?.closest?.("[contenteditable], .xterm"));
+    if (!inTypingCtx && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
+      if (e.key === "?") {
+        e.preventDefault();
+        if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan Cero VE" : "Cero VE Help";
+        if ($("#hm-body")) $("#hm-body").innerHTML = renderHelpContent(state.scopeType, state.tab);
+        $("#help-modal")?.showModal();
+        return;
+      }
+      if (e.key === "f") {
+        const flt = $("#main-content")?.querySelector("[data-table-filter], #dc-search-input, #task-filter-query, #pbs-ns-filter");
+        if (flt) {
+          e.preventDefault();
+          flt.focus();
+          flt.select?.();
+          return;
+        }
+      }
+      if (e.key === "r") {
+        e.preventDefault();
+        refreshAll();
+        flash(state.uiLang === "id" ? "Memuat ulang..." : "Refreshing...");
+        return;
+      }
+      if (e.key === "j" || e.key === "k") {
+        const rows = [...($("#main-content")?.querySelectorAll("tbody tr") || [])].filter((tr) => !tr.hidden && !(tr.children.length === 1 && tr.children[0].colSpan > 1));
+        if (rows.length) {
+          e.preventDefault();
+          const curIdx = rows.findIndex((tr) => tr.classList.contains("kb-row-focus"));
+          const nextIdx = e.key === "j" ? Math.min(rows.length - 1, curIdx + 1) : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+          rows.forEach((tr) => tr.classList.remove("kb-row-focus"));
+          rows[nextIdx].classList.add("kb-row-focus");
+          rows[nextIdx].setAttribute("tabindex", "0");
+          rows[nextIdx].focus();
+          return;
+        }
+      }
+    }
+    if ((e.key === "Enter" || e.key === " ") && e.target?.matches?.("th.sortable-th[data-sort-tbody], th.sortable-th[data-sort-table]")) {
+      e.preventDefault();
+      e.target.click();
+      return;
+    }
     if (e.key === "Escape") {
       if ($("#vnc-modal")?.open && getActiveRfb()) return;
       clearActiveRfb();
@@ -732,6 +1107,12 @@ function bindEvents() {
         e.preventDefault();
         const [kind, key] = editTr.dataset.rowEdit.split("|");
         openRowEditor(kind, key);
+        return;
+      }
+      const taskTr = e.target.closest("tr[data-task-view]");
+      if (taskTr && !e.target.closest("button,a,input,select,textarea")) {
+        e.preventDefault();
+        openTaskViewer(taskTr.dataset.taskView, taskTr.dataset.taskNode || "");
         return;
       }
     }
@@ -1035,10 +1416,13 @@ function bindEvents() {
 
   document.addEventListener("input", (e) => {
     if (e.target.dataset?.tableFilter) {
-      const tbody = document.getElementById(e.target.dataset.tableFilter);
+      const fid = e.target.dataset.tableFilter;
+      state.tableFilters[fid] = e.target.value;
+      const tbody = document.getElementById(fid);
       const q = e.target.value.trim().toLowerCase();
       if (tbody) {
         tbody.querySelectorAll("tr").forEach((tr) => {
+          if (tr.children.length === 1 && tr.children[0].colSpan > 1) return;
           tr.hidden = Boolean(q) && !tr.textContent.toLowerCase().includes(q);
         });
       }
@@ -1052,6 +1436,13 @@ function bindEvents() {
       const pos = e.target.selectionStart ?? e.target.value.length;
       renderMain();
       const inp = $("#task-filter-query");
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    }
+    if (e.target.id === "pbs-ns-filter") {
+      state.pbsFilterNs = e.target.value;
+      const pos = e.target.selectionStart ?? e.target.value.length;
+      renderMain();
+      const inp = $("#pbs-ns-filter");
       if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
     }
   });
@@ -1072,6 +1463,12 @@ function bindEvents() {
       searchPop.hidden = true;
     }
 
+    if (e.target.id === "open-help-btn") {
+      if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan Cero VE" : "Cero VE Help";
+      if ($("#hm-body")) $("#hm-body").innerHTML = renderHelpContent(state.scopeType, state.tab);
+      $("#help-modal")?.showModal();
+      return;
+    }
     if (e.target.closest?.("#open-settings-btn")) {
       const modal = $("#user-settings-modal");
       if ($("#usm-theme")) $("#usm-theme").value = document.documentElement.getAttribute("data-theme") || "light";
@@ -1090,15 +1487,19 @@ function bindEvents() {
       syncThemeToggle(th);
       applyUiLang(lang);
       $("#user-settings-modal")?.close();
+      renderAll();
       flash("Settings saved.");
       return;
     }
     if (e.target.id === "usm-reset-layout-btn") {
-      ["cero-w-tree", "cero-w-ctx", "cero-h-dock", "cero-dock-collapsed", "cero-tree-collapsed", "cero-ctx-expanded"].forEach((k) => {
+      ["cero-w-tree", "cero-w-ctx", "cero-h-dock", "cero-dock-collapsed", "cero-tree-collapsed", "cero-ctx-expanded", "cero-hidden-cols", "cero-col-widths"].forEach((k) => {
         try { localStorage.removeItem(k); } catch {}
       });
       state.collapsedNodes = {};
       state.expandedCtxGroups = {};
+      state.hiddenCols = {};
+      state.colWidths = {};
+      state.tableFilters = {};
       state.dockCollapsed = false;
       $("#app-shell")?.classList.remove("dock-collapsed");
       $("#app-shell")?.style.removeProperty("--tree-w");
@@ -1116,6 +1517,10 @@ function bindEvents() {
       const col = Number(sortTbodyTh.dataset.sortColIdx || 0);
       if (tbody) {
         const asc = sortTbodyTh.dataset.sortDir !== "asc";
+        sortTbodyTh.closest("tr")?.querySelectorAll("th[data-sort-tbody]").forEach((h) => {
+          h.setAttribute("aria-sort", h === sortTbodyTh ? (asc ? "ascending" : "descending") : "none");
+          if (h !== sortTbodyTh) delete h.dataset.sortDir;
+        });
         sortTbodyTh.dataset.sortDir = asc ? "asc" : "desc";
         const rows = [...tbody.querySelectorAll("tr")];
         rows.sort((a, b) => {
@@ -1456,6 +1861,10 @@ function bindEvents() {
       state.dcSearchKind = e.target.value;
       renderMain();
     }
+    if (e.target.id === "fw-vnet-select") {
+      state.fwVnet = e.target.value;
+      renderMain();
+    }
   });
 
   document.addEventListener("input", (e) => {
@@ -1506,6 +1915,9 @@ async function boot() {
     const cachedPeers = JSON.parse(sessionStorage.getItem("cero-cluster-peers") || "null");
     if (Array.isArray(cachedPeers)) state.clusterPeers = cachedPeers;
   } catch {}
+  $("#clm-storage")?.addEventListener("change", updateCloneSpaceWarn);
+  $("#clm-linked")?.addEventListener("change", updateCloneSpaceWarn);
+  $("#mgm-target")?.addEventListener("change", updateMigrateSpaceWarn);
   bindEvents();
   initComponents();
   initSplitters();
@@ -1519,12 +1931,9 @@ async function boot() {
     const realms = Array.isArray(j.data) ? j.data : [];
     const sel = $("#login-realm");
     if (sel && realms.length) {
-      sel.innerHTML = `<option value="pam">Linux PAM / Local</option>` + realms.map((r) => `<option value="${r.kind === "oidc" ? `oidc:${esc(r.name)}` : esc(r.name)}">${esc(r.name)} (${esc((r.kind || "").toUpperCase())})</option>`).join("");
-    }
-    const wrap = $("#oidc-login-wrap");
-    const oidcRealms = realms.filter((r) => r.kind === "oidc");
-    if (wrap && oidcRealms.length) {
-      wrap.innerHTML = oidcRealms.map((r) => `<a class="btn-secondary" style="width:100%;text-align:center;" href="/api/v1/auth/oidc/start?realm=${encodeURIComponent(r.name)}">Sign in with SSO (${esc(r.name)})</a>`).join("");
+      const pamTxt = state.uiLang === "id" ? "Autentikasi standar Linux PAM" : "Linux PAM standard authentication";
+      sel.innerHTML = `<option value="pam">${pamTxt}</option>` + realms.map((r) => `<option value="${r.kind === "oidc" ? `oidc:${esc(r.name)}` : esc(r.name)}">${esc(r.name)} (${esc((r.kind || "").toUpperCase())})</option>`).join("");
+      syncLoginRealmUi();
     }
   }).catch(() => {});
   await refreshAll();

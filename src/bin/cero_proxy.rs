@@ -163,6 +163,30 @@ where
         return;
     }
 
+    // Ticketed SPICE HTTP CONNECT tunnel: CONNECT <hex-ticket>.spice:<port> HTTP/1.1
+    if let Some(spice_ticket) = match_spice_connect(first_line) {
+        match lookup_spice_ticket_port(target, &spice_ticket).await {
+            Some(port) if (6100..=6600).contains(&port) => {
+                match TcpStream::connect(("127.0.0.1", port)).await {
+                    Ok(mut spice_up) => {
+                        let ok = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+                        if client.write_all(ok).await.is_err() {
+                            return;
+                        }
+                        let _ = copy_bidirectional(&mut client, &mut spice_up).await;
+                    }
+                    Err(_) => {
+                        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    }
+                }
+            }
+            _ => {
+                let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            }
+        }
+        return;
+    }
+
     // Serve embedded static UI directly from non-root cero-proxy (no-cache for HTML/CSS/JS; cache immutable media/fonts)
     if let Some((ct, body)) = match_static_asset(first_line) {
         let cc = if matches!(ct, "font/woff2" | "image/png") {
@@ -191,6 +215,7 @@ where
                 return;
             }
             let _ = copy_bidirectional(&mut client, &mut upstream).await;
+            let _ = client.shutdown().await;
         }
         Err(_) => {
             let msg = r#"{"error":"cero-daemon (127.0.0.1:85) is not running"}"#;
@@ -214,6 +239,12 @@ fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
         .map(|p| p + 4)
         .unwrap_or(raw.len());
     let (head, body) = raw.split_at(header_end);
+    let head_lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let is_upgrade = head_lower.windows(9).any(|w| w == b"\nupgrade:")
+        || head_lower.windows(19).any(|w| w == b"connection: upgrade");
+    // Single-shot forwarding: force Connection: close on non-upgrade
+    // requests so every request carries fresh X-Forwarded-* headers.
+    let conn_close = if is_upgrade { "" } else { "\r\nConnection: close" };
     let mut out = Vec::with_capacity(raw.len() + 64);
     let mut first = true;
     for line in head.split(|b| *b == b'\n') {
@@ -221,7 +252,7 @@ fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
         if first {
             out.extend_from_slice(line);
             out.extend_from_slice(
-                format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}").as_bytes(),
+                format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}{conn_close}").as_bytes(),
             );
             first = false;
             continue;
@@ -230,6 +261,7 @@ fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
         if lower.starts_with(b"x-forwarded-for:")
             || lower.starts_with(b"x-forwarded-proto:")
             || lower.starts_with(b"x-real-ip:")
+            || (!is_upgrade && lower.starts_with(b"connection:"))
         {
             continue;
         }
@@ -264,5 +296,59 @@ mod tests {
         assert!(!text.contains("1.2.3.4"));
         assert!(out.ends_with(&[0x00, 0xff, 0xfe, 0x01]));
         assert!(text.contains("Host: x\r\n"));
+    }
+}
+
+fn match_spice_connect(first_line: &str) -> Option<String> {
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?;
+    let authority = parts.next()?;
+    if method != "CONNECT" {
+        return None;
+    }
+    let host = authority.split(':').next()?;
+    let ticket = host.strip_suffix(".spice")?;
+    if ticket.len() >= 32 && ticket.len() <= 64 && ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(ticket.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+async fn lookup_spice_ticket_port(daemon_addr: &str, ticket: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect(daemon_addr).await.ok()?;
+    let req = format!(
+        "GET /internal/spice-ticket/{ticket} HTTP/1.1\r\nHost: {daemon_addr}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.ok()?;
+    let mut buf = Vec::with_capacity(512);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), stream.read_to_end(&mut buf)).await.ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    if !text.starts_with("HTTP/1.1 200") && !text.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    let body = text.split("\r\n\r\n").nth(1)?;
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    v.get("port")?.as_u64().and_then(|p| u16::try_from(p).ok())
+}
+
+#[cfg(test)]
+mod upstream_proxy_tests {
+    use super::inject_forwarded_headers;
+
+    #[test]
+    fn injects_forwarded_and_close_except_websocket() {
+        let req = b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
+        let out = String::from_utf8(inject_forwarded_headers(req, "10.0.0.1", "https")).unwrap();
+        assert!(out.contains("X-Forwarded-For: 10.0.0.1\r\n"));
+        assert!(out.contains("Connection: close\r\n"));
+        assert!(!out.to_ascii_lowercase().contains("keep-alive"));
+        let ws = b"GET /ws/shell HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        let ws_out = String::from_utf8(inject_forwarded_headers(ws, "10.0.0.1", "https")).unwrap();
+        assert!(ws_out.contains("Connection: Upgrade\r\n"));
+        assert!(!ws_out.contains("Connection: close\r\n"));
+        let bin = b"POST /upload HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n\xff\xfe\x00\x80";
+        let bin_out = inject_forwarded_headers(bin, "10.0.0.1", "https");
+        assert!(bin_out.ends_with(b"\r\n\r\n\xff\xfe\x00\x80"));
     }
 }

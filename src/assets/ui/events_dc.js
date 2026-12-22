@@ -1,5 +1,5 @@
-import { $, api, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId } from "./core.js?v=20261222h";
-import { renderContextNav } from "./tree.js?v=20261222h";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222i";
+import { renderContextNav } from "./tree.js?v=20261222i";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -20,6 +20,9 @@ export async function handleDcClick(e, ctx) {
     const sdnSub = e.target.closest("[data-sdn-sub]");
     if (sdnSub) {
       state.sdnSubTab = sdnSub.dataset.sdnSub;
+      if (state.sdnSubTab === "frr" && !state.frrConfig) {
+        api("/sdn/frr").then((r) => { state.frrConfig = r.data || null; renderMain(); }).catch(() => {});
+      }
       renderContextNav();
       renderMain();
       return true;
@@ -223,6 +226,60 @@ export async function handleDcClick(e, ctx) {
       catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
+    if (e.target.id === "webauthn-reg-btn") {
+      if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+        await uiAlert("WebAuthn Unavailable", "Browser does not support WebAuthn on this origin (requires HTTPS or localhost).");
+        return true;
+      }
+      const label = (await uiPrompt("Register Security Key", "Key label (e.g. YubiKey 5C)", "Security Key")) || "";
+      if (!label.trim()) return true;
+      try {
+        const start = await api("/auth/webauthn/register/start", "POST");
+        const opt = start.data;
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64uToBytes(opt.challenge),
+            rp: opt.rp,
+            user: { ...opt.user, id: b64uToBytes(opt.user.id) },
+            pubKeyCredParams: opt.pubKeyCredParams,
+            timeout: opt.timeout || 60000,
+            attestation: "none",
+          },
+        });
+        await api("/auth/webauthn/register/finish", "POST", {
+          label: label.trim(),
+          challenge: opt.challenge,
+          clientDataJSON: bytesToB64u(cred.response.clientDataJSON),
+          attestationObject: bytesToB64u(cred.response.attestationObject),
+        });
+        flash(`Security key '${label.trim()}' registered.`);
+        await refreshAll();
+      } catch (err) {
+        state.error = err.message || String(err);
+        renderMain();
+      }
+      return true;
+    }
+    const waDel = e.target.closest("[data-webauthn-del]");
+    if (waDel) {
+      if (!(await uiConfirm("Remove Security Key", "Remove this WebAuthn security key?"))) return true;
+      try {
+        await api(`/auth/webauthn/credentials/${encodeURIComponent(waDel.dataset.webauthnDel)}`, "DELETE");
+        flash("Security key removed.");
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const gotoFwVnet = e.target.closest("[data-goto-fw-vnet]");
+    if (gotoFwVnet) {
+      state.scopeType = "datacenter";
+      state.tab = "firewall";
+      state.fwSubTab = "vnet";
+      state.fwVnet = gotoFwVnet.dataset.gotoFwVnet || "";
+      renderContextNav();
+      renderMain();
+      return true;
+    }
     const realmDel = e.target.closest("[data-realm-del]");
     if (realmDel) {
       try { await api(`/realms/${encodeURIComponent(realmDel.dataset.realmDel)}`, "DELETE"); await refreshAll(); }
@@ -307,6 +364,162 @@ export async function handleDcClick(e, ctx) {
     if (cpuDel) {
       try { await api(`/cluster/cpu-models/${encodeURIComponent(cpuDel.dataset.cpumodelDel)}`, "DELETE"); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const matcherTest = e.target.closest("[data-matcher-test]");
+    if (matcherTest) {
+      flash(`Testing matcher '${matcherTest.dataset.matcherTest}'...`);
+      try {
+        const r = await api("/notifications/test", "POST", { matcher: matcherTest.dataset.matcherTest });
+        flash(`Matcher '${matcherTest.dataset.matcherTest}' delivered via: ${(r.delivered || []).join(", ")}`);
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const notifTargetTest = e.target.closest("[data-notif-test-target]");
+    if (notifTargetTest) {
+      const tgt = notifTargetTest.dataset.notifTestTarget;
+      flash(`Testing notification target '${tgt}'...`);
+      try {
+        const r = await api("/notifications/test", "POST", { target: tgt });
+        flash(`Test '${tgt}' delivered via: ${(r.delivered || []).join(", ")}`);
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (e.target.id === "frr-refresh-btn") {
+      try {
+        const r = await api("/sdn/frr");
+        state.frrConfig = r.data || null;
+        renderMain();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (e.target.id === "frr-copy-btn") {
+      const txt = state.frrConfig?.config || "";
+      navigator.clipboard?.writeText(txt).catch(() => {});
+      flash(txt ? "FRR config copied." : "No FRR config to copy.");
+      return true;
+    }
+    if (e.target.id === "sdn-frr-btn") {
+      try {
+        const r = await api("/sdn/frr");
+        state.frrConfig = r.data || {};
+        state.sdnSubTab = "frr";
+        renderMain();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (e.target.id === "frr-apply-btn") {
+      try {
+        const r = await api("/sdn/frr/apply", "POST", {});
+        state.frrConfig = r.data || state.frrConfig;
+        flash(r.message || "FRR applied.");
+        renderMain();
+      } catch (err) { await uiAlert("Apply FRR Failed", err.message); await refreshAll(); }
+      return true;
+    }
+    if (e.target.id === "pbs-list-btn") {
+      try {
+        const r = await api("/backups/pbs-snapshots");
+        state.pbsSnapshots = r.data || { installed: false, configured: false, snapshots: [] };
+        renderMain();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const pbsRun = e.target.closest("[data-pbs-job-run]");
+    if (pbsRun) {
+      const id = pbsRun.dataset.pbsJobRun;
+      try {
+        const r = await api(`/backups/pbs-jobs/${encodeURIComponent(id)}/run`, "POST", {});
+        flash(r.message || `PBS job ${id} triggered.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; await refreshAll(); }
+      return true;
+    }
+    const pbsDel = e.target.closest("[data-pbs-job-del]");
+    if (pbsDel) {
+      const id = pbsDel.dataset.pbsJobDel;
+      if (!(await uiConfirm("Delete PBS Job", `Delete PBS job #${id}?`))) return true;
+      try {
+        await api(`/backups/pbs-jobs/${encodeURIComponent(id)}`, "DELETE");
+        flash(`PBS job #${id} deleted.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const esxiBrowse = e.target.closest("[data-esxi-browse]");
+    if (esxiBrowse) {
+      const name = esxiBrowse.dataset.esxiBrowse;
+      try {
+        const r = await api(`/esxi/sources/${encodeURIComponent(name)}/vms`);
+        state.esxiSelectedSource = name;
+        state.esxiVms = r.data || [];
+        renderMain();
+      } catch (err) { state.error = err.message; state.esxiVms = null; renderMain(); }
+      return true;
+    }
+    const esxiDel = e.target.closest("[data-esxi-del]");
+    if (esxiDel) {
+      const name = esxiDel.dataset.esxiDel;
+      if (!(await uiConfirm("Delete ESXi Source", `Delete ESXi source '${name}'?`))) return true;
+      try {
+        await api(`/esxi/sources/${encodeURIComponent(name)}`, "DELETE");
+        if (state.esxiSelectedSource === name) { state.esxiSelectedSource = ""; state.esxiVms = null; }
+        flash(`ESXi source '${name}' deleted.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const esxiImp = e.target.closest("[data-esxi-import-idx]");
+    if (esxiImp) {
+      const vm = (state.esxiVms || [])[Number(esxiImp.dataset.esxiImportIdx)];
+      if (!vm || !state.esxiSelectedSource) return true;
+      const storage = await uiPrompt("Import ESXi VM", `Target storage pool for '${vm.name}':`, "local");
+      if (storage === null) return true;
+      try {
+        flash(`Importing ESXi VM '${vm.name}' (qemu-img convert)...`);
+        const r = await api(`/esxi/sources/${encodeURIComponent(state.esxiSelectedSource)}/import`, "POST", {
+          vmx_path: vm.vmx_path,
+          disk_path: vm.disks?.[0] || null,
+          name: vm.name,
+          storage: storage.trim() || "local",
+          cores: vm.vcpus,
+          memory_mb: vm.memory_mb,
+        });
+        flash(`Imported ESXi VM '${vm.name}' as VM ${r.vmid}.`);
+        await refreshAll();
+      } catch (err) { await uiAlert("ESXi Import Failed", err.message); }
+      return true;
+    }
+    if (e.target.id === "corosync-conf-btn") {
+      try {
+        const r = await api("/cluster/corosync-conf");
+        const d = r.data || {};
+        if ($("#cp-title")) $("#cp-title").textContent = `Corosync Configuration (${d.exists ? "live" : "preview"})`;
+        if ($("#cp-body")) {
+          const hdr = `Path: ${d.path || "/etc/corosync/corosync.conf"} | Present: ${d.exists ? "yes" : "no"}\n\n`;
+          $("#cp-body").textContent = hdr + (d.conf || d.message || "(No cluster configured.)");
+        }
+        $("#config-preview-modal")?.showModal();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const gotoAcl = e.target.closest("[data-goto-acl]");
+    if (gotoAcl) {
+      state.scopeType = "datacenter";
+      state.tab = "permissions";
+      state.permSubTab = "acls";
+      renderAll();
+      const pInp = document.querySelector('#acl-form input[name="path"]');
+      if (pInp) { pInp.value = gotoAcl.dataset.gotoAcl; pInp.focus(); }
+      return true;
+    }
+    const sdnAlloc = e.target.closest("[data-sdn-alloc]");
+    if (sdnAlloc) {
+      const vnet = sdnAlloc.dataset.sdnAlloc;
+      try {
+        const r = await api("/sdn/ipam/allocate", "POST", { vnet });
+        await uiAlert(`Next Free IP on '${vnet}': ${r.ip}`, "SDN IPAM Allocate");
+      } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
     const matcherDel = e.target.closest("[data-matcher-del]");
@@ -571,7 +784,14 @@ export async function handleDcSubmit(e, formId, ctx) {
       const devices = String(fd.get("devices") || "").split(",").map((s) => s.trim()).filter(Boolean);
       if (!(await uiConfirm("Create ZFS Pool", `WARNING: Creating ZFS pool will erase ${devices.join(", ")}. Continue?`))) return true;
       try {
-        const r = await api("/storage/zfs", "POST", { name: String(fd.get("name")), raid_level: String(fd.get("raid_level") || "single"), devices });
+        const r = await api("/storage/zfs", "POST", {
+          name: String(fd.get("name")),
+          raid_level: String(fd.get("raid_level") || "single"),
+          ashift: Number(fd.get("ashift") || 12),
+          compression: String(fd.get("compression") || "lz4"),
+          checksum: String(fd.get("checksum") || "on"),
+          devices,
+        });
         e.target.reset(); flash(r.message || "ZFS pool created."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
@@ -669,6 +889,33 @@ export async function handleDcSubmit(e, formId, ctx) {
       return true;
       return true;
     }
+    if (formId === "prune-run-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const dry_run = fd.get("dry_run") === "1";
+      const storage = String(fd.get("storage") || "local");
+      if (!dry_run && !(await uiConfirm(`Permanently delete unretained backups on '${storage}'?`, "Run Backup Prune"))) return true;
+      try {
+        const r = await api("/backups/prune", "POST", {
+          storage,
+          dry_run,
+          keep_last: Number(fd.get("keep_last") || 0),
+          keep_daily: Number(fd.get("keep_daily") || 0),
+          keep_weekly: Number(fd.get("keep_weekly") || 0),
+          keep_monthly: Number(fd.get("keep_monthly") || 0),
+          keep_yearly: Number(fd.get("keep_yearly") || 0),
+        });
+        const pruned = r.pruned || [];
+        const kept = r.kept || [];
+        const outEl = $("#prune-run-result");
+        const msg = `${dry_run ? "[Dry-Run] " : ""}Storage '${storage}': keep ${kept.length}, ${dry_run ? "would prune" : "pruned"} ${pruned.length}${pruned.length ? ` (${pruned.join(", ")})` : ""}.`;
+        state.lastPruneResult = msg;
+        if (outEl) outEl.textContent = msg;
+        flash(msg);
+        if (!dry_run) await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
     if (formId === "prune-sim-form") {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -719,6 +966,8 @@ export async function handleDcSubmit(e, formId, ctx) {
           smtp_to: String(fd.get("smtp_to") || ""),
           notify_on_backup: fd.get("notify_on_backup") === "1",
           notify_on_ha: fd.get("notify_on_ha") === "1",
+          subject_template: String(fd.get("subject_template") || "").trim(),
+          body_template: String(fd.get("body_template") || "").trim(),
           matchers: state.notifications?.matchers || [],
         });
         flash("Notification settings saved."); await refreshAll();
@@ -746,6 +995,22 @@ export async function handleDcSubmit(e, formId, ctx) {
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
+    if (formId === "realm-sync-form") {
+      e.preventDefault();
+      const rname = e.target.dataset.realmName || "";
+      const fd = new FormData(e.target);
+      try {
+        const res = await api(`/realms/${encodeURIComponent(rname)}/sync`, "POST", {
+          dry_run: fd.get("dry_run") === "1",
+          bind_dn: String(fd.get("bind_dn") || "") || null,
+          bind_password: String(fd.get("bind_password") || "") || null,
+        });
+        const d = res.data || {};
+        flash(`Realm '${rname}': found ${d.users_found || 0} user(s), added ${d.users_added || 0}, groups updated ${d.groups_updated || 0}${d.dry_run ? " (dry-run)" : ""}.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
     if (formId === "realm-form") {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -756,6 +1021,8 @@ export async function handleDcSubmit(e, formId, ctx) {
           endpoint: String(fd.get("endpoint")),
           base_dn_or_client: String(fd.get("base_dn_or_client")),
           client_secret: String(fd.get("client_secret") || "") || null,
+          ca_cert_path: String(fd.get("ca_cert_path") || "").trim() || null,
+          tls_verify: fd.get("tls_verify") === "1",
         });
         e.target.reset(); flash("External auth realm added."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
@@ -785,6 +1052,8 @@ export async function handleDcSubmit(e, formId, ctx) {
           encryption_key: String(fd.get("encryption_key") || ""),
           auto_encrypt: fd.get("auto_encrypt") === "1",
           auto_sync: fd.get("auto_sync") === "1",
+          tls_verify: fd.get("tls_verify") === "1",
+          ca_cert_path: String(fd.get("ca_cert_path") || "").trim(),
         });
         flash("Remote backup & encryption settings saved."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
@@ -886,6 +1155,8 @@ export async function handleDcSubmit(e, formId, ctx) {
           peers: String(fd.get("peers") || ""),
           cidr: String(fd.get("cidr") || ""),
           dhcp_range: String(fd.get("dhcp_range") || ""),
+          bgp_asn: Number(fd.get("bgp_asn") || 0),
+          evpn_peers: String(fd.get("evpn_peers") || "").trim(),
           snat: fd.get("snat") === "1",
         });
         e.target.reset(); flash("SDN VNet saved. Click 'Apply SDN' to activate."); await refreshAll();
@@ -1000,32 +1271,92 @@ export async function handleDcSubmit(e, formId, ctx) {
         if (!(await uiConfirmId(msg, host, `Bulk ${label} ${selected.length} Guest(s)?`, `Bulk ${label}`))) return true;
       }
       $("#bulk-modal")?.close();
-      flash(`Running bulk ${act} on ${selected.length} guest(s)...`);
-      if (act === "backup") {
-        let ok = 0; const errs = [];
-        for (const item of selected) {
-          const [kind, id] = item.split(":");
-          try {
+      const resModal = $("#bulk-results-modal");
+      const bar = $("#brm-bar");
+      const sum = $("#brm-summary");
+      const tbody = $("#brm-tbody");
+      if ($("#brm-title")) $("#brm-title").textContent = `Bulk ${act} Progress (${selected.length} guest${selected.length === 1 ? "" : "s"})`;
+      if (bar) bar.style.width = "0%";
+      if (sum) sum.textContent = `Running 0 / ${selected.length}...`;
+      if (tbody) {
+        tbody.innerHTML = selected.map((item, i) => `<tr id="brm-row-${i}"><td><code>${esc(item)}</code></td><td><span class="status-tag status-stopped">pending</span></td><td>-</td></tr>`).join("");
+      }
+      resModal?.showModal();
+      let ok = 0;
+      const errs = [];
+      for (let i = 0; i < selected.length; i += 1) {
+        const item = selected[i];
+        const [kind, id] = item.split(":");
+        const row = document.getElementById(`brm-row-${i}`);
+        try {
+          if (act === "backup") {
             const path = kind === "vm" ? `/vms/${id}/backup` : `/containers/${encodeURIComponent(id)}/backup`;
             await api(path, "POST");
-            ok += 1;
-          } catch (err) { errs.push(`${item}: ${err.message || "failed"}`); }
+          } else {
+            const payload = {
+              action: act,
+              vms: kind === "vm" ? [Number(id)] : [],
+              cts: kind === "ct" ? [id] : [],
+              target_node: targetNode || null,
+            };
+            const r = await api("/cluster/bulk", "POST", payload);
+            if ((r.errors || []).length) throw new Error(r.errors.join("; "));
+          }
+          ok += 1;
+          if (row) row.innerHTML = `<td><code>${esc(item)}</code></td><td><span class="status-tag status-running">ok</span></td><td>Done</td>`;
+        } catch (err) {
+          const msg = err.message || "failed";
+          errs.push(`${item}: ${msg}`);
+          if (row) row.innerHTML = `<td><code>${esc(item)}</code></td><td><span class="status-tag status-stopped">error</span></td><td>${esc(msg)}</td>`;
         }
-        if (errs.length) state.error = `Bulk ${act}: ${ok} ok, ${errs.length} failed (${errs.join("; ")})`;
-        flash(`Bulk ${act} finished: ${ok} ok${errs.length ? `, ${errs.length} failed` : ""}.`);
-      } else {
-        const vms = selected.filter((s) => s.startsWith("vm:")).map((s) => Number(s.slice(3)));
-        const cts = selected.filter((s) => s.startsWith("ct:")).map((s) => s.slice(3));
-        try {
-          const r = await api("/cluster/bulk", "POST", { action: act, vms, cts, target_node: targetNode || null });
-          const errs = r.errors || [];
-          const ok = r.succeeded || 0;
-          if (errs.length) state.error = `Bulk ${act}: ${ok} ok, ${errs.length} failed (${errs.join("; ")})`;
-          flash(`Bulk ${act} finished: ${ok} ok${errs.length ? `, ${errs.length} failed` : ""}.`);
-        } catch (err) { state.error = err.message; renderMain(); }
+        if (bar) bar.style.width = `${Math.round(((i + 1) / selected.length) * 100)}%`;
+        if (sum) sum.textContent = `Completed ${i + 1} / ${selected.length}: ${ok} ok, ${errs.length} failed`;
       }
+      if (errs.length) state.error = `Bulk ${act}: ${ok} ok, ${errs.length} failed (${errs.join("; ")})`;
+      flash(`Bulk ${act} finished: ${ok} ok${errs.length ? `, ${errs.length} failed` : ""}.`);
       await refreshAll();
       return true;
+    }
+    if (formId === "pbs-job-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/backups/pbs-jobs", "POST", {
+          kind: String(fd.get("kind") || "verify"),
+          repository: String(fd.get("repository") || "").trim() || null,
+          namespace: String(fd.get("namespace") || "").trim() || null,
+          source_repo: String(fd.get("source_repo") || "").trim() || null,
+          interval_hours: Number(fd.get("interval_hours") || 24),
+          keep_last: Number(fd.get("keep_last") || 5),
+          keep_daily: Number(fd.get("keep_daily") || 0),
+          keep_weekly: Number(fd.get("keep_weekly") || 0),
+          keep_monthly: Number(fd.get("keep_monthly") || 0),
+          enabled: fd.get("enabled") === "1",
+        });
+        e.target.closest("dialog")?.close();
+        flash("PBS job created.");
+        await refreshAll();
+      } catch (err) { await uiAlert("Add PBS Job Failed", err.message); }
+      return true;
+    }
+    if (formId === "esxi-src-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/esxi/sources", "POST", {
+          name: String(fd.get("name") || "").trim(),
+          host: String(fd.get("host") || "").trim(),
+          port: Number(fd.get("port") || 443),
+          username: String(fd.get("username") || "").trim(),
+          password: String(fd.get("password") || ""),
+          datastore_path: String(fd.get("datastore_path") || "").trim(),
+          ca_cert_path: String(fd.get("ca_cert_path") || "").trim() || null,
+          insecure_tls: fd.get("insecure_tls") === "1",
+        });
+        e.target.closest("dialog")?.close();
+        flash("ESXi source saved.");
+        await refreshAll();
+      } catch (err) { await uiAlert("Save ESXi Source Failed", err.message); }
       return true;
     }
     if (formId === "edit-pool-form") {

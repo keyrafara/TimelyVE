@@ -88,11 +88,17 @@ export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
 apt-get update
 apt-get install -y --no-install-recommends \
-  linux-image-amd64 initramfs-tools zstd xz-utils bzip2 busybox e2fsprogs \
+  linux-image-amd64 linux-headers-amd64 build-essential dkms zfs-dkms zfsutils-linux zfs-initramfs \
+  initramfs-tools zstd xz-utils bzip2 busybox e2fsprogs \
   ca-certificates curl wget gnupg rsync jq openssh-server sudo iproute2 ifupdown2 isc-dhcp-client bridge-utils \
-  grub-common grub2-common grub-pc-bin grub-efi-amd64-bin \
+  grub-common grub2-common grub-pc-bin grub-efi-amd64-bin efibootmgr \
   qemu-system-x86 qemu-utils novnc libjs-xterm ovmf swtpm swtpm-tools lxc lxcfs uidmap nftables genisoimage openssl pciutils usbutils nfs-common cifs-utils \
-  smartmontools hdparm mdadm btrfs-progs xfsprogs ntfs-3g samba lzop
+  smartmontools hdparm mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs ntfs-3g samba lzop
+
+KVER=$(ls /lib/modules | sort -V | tail -n1)
+dkms autoinstall -k "$KVER"
+find "/lib/modules/${KVER}" -name 'zfs.ko*' | grep -q .
+update-initramfs -u -k "$KVER"
 
 mkdir -p /etc/ssh/sshd_config.d
 echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-cero-root.conf
@@ -114,8 +120,13 @@ echo "=== [2/4] Compressing Ultra-Lightweight Base Image ==="
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend
 rm -rf "$BASE_ROOT"
 
-echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI + Rust TUI Fallback) ==="
+echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI Installer) ==="
 debootstrap --arch=amd64 trixie "$LIVE_ROOT" http://deb.debian.org/debian
+cat <<'EOF' > "${LIVE_ROOT}/etc/apt/sources.list"
+deb http://deb.debian.org/debian trixie main contrib non-free-firmware
+deb http://deb.debian.org/debian trixie-updates main contrib non-free-firmware
+deb http://security.debian.org/debian-security trixie-security main contrib non-free-firmware
+EOF
 echo 'Acquire::ForceIPv4 "true";' > "${LIVE_ROOT}/etc/apt/apt.conf.d/99force-ipv4"
 echo "cero-installer" > "${LIVE_ROOT}/etc/hostname"
 
@@ -128,11 +139,17 @@ export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
 apt-get update
 apt-get install -y --no-install-recommends \
-  zstd busybox e2fsprogs initramfs-tools parted dosfstools \
-  squashfs-tools util-linux eject iproute2 kbd ncurses-term \
-  linux-image-amd64 live-boot \
+  zstd busybox e2fsprogs lvm2 thin-provisioning-tools xfsprogs btrfs-progs \
+  linux-image-amd64 linux-headers-amd64 build-essential dkms zfs-dkms zfsutils-linux efibootmgr \
+  initramfs-tools parted dosfstools \
+  squashfs-tools util-linux eject iproute2 kbd ncurses-term tzdata \
+  live-boot \
   xserver-xorg-core xserver-xorg-video-fbdev xserver-xorg-video-vesa \
   xserver-xorg-input-libinput xinit openbox chromium fonts-dejavu-core
+KVER=$(ls /lib/modules | sort -V | tail -n1)
+dkms autoinstall -k "$KVER"
+find "/lib/modules/${KVER}" -name 'zfs.ko*' | grep -q .
+update-initramfs -u -k "$KVER"
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 CHROOT_LIVE
@@ -152,12 +169,9 @@ chmod 0755 "${LIVE_ROOT}/usr/local/bin/cero-kiosk"
 
 cat <<'EOF' > "${LIVE_ROOT}/usr/local/bin/cero-installer-launch"
 #!/bin/sh
-if grep -q 'cero_tui=1' /proc/cmdline; then
-  exec /usr/bin/cero-installer
-fi
-/usr/bin/cero-installer --web >/var/log/cero-installer-web.log 2>&1 &
+/usr/bin/cero-installer >/var/log/cero-installer-web.log 2>&1 &
 sleep 2
-xinit /usr/local/bin/cero-kiosk -- :0 vt1 || exec /usr/bin/cero-installer
+exec xinit /usr/local/bin/cero-kiosk -- :0 vt1
 EOF
 chmod 0755 "${LIVE_ROOT}/usr/local/bin/cero-installer-launch"
 
@@ -189,13 +203,8 @@ set timeout=5
 set color_normal=light-gray/black
 set color_highlight=black/light-cyan
 
-menuentry "Install Cero VE Native (Graphical GUI Installer - Hostname: cerove)" {
+menuentry "Install Cero VE Native (Graphical GUI Installer)" {
     linux /live/vmlinuz boot=live quiet splash
-    initrd /live/initrd.img
-}
-
-menuentry "Install Cero VE Native (Terminal TUI Installer)" {
-    linux /live/vmlinuz boot=live cero_tui=1
     initrd /live/initrd.img
 }
 EOF

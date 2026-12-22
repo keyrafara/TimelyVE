@@ -18,6 +18,10 @@ pub struct AuthRealm {
     #[serde(default)]
     pub client_secret: String,
     pub default_role: String,
+    #[serde(default)]
+    pub tls_verify: bool,
+    #[serde(default)]
+    pub ca_cert_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +32,8 @@ pub struct AddRealmRequest {
     pub base_dn_or_client: String,
     pub client_secret: Option<String>,
     pub default_role: Option<String>,
+    pub tls_verify: Option<bool>,
+    pub ca_cert_path: Option<String>,
 }
 
 fn default_acme_challenge() -> String {
@@ -345,6 +351,112 @@ pub fn create_cephfs(name: &str) -> Result<String, String> {
     Ok(format!("Created CephFS '{clean}' + MDS on {host}"))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateCephPoolRequest {
+    pub size: Option<u32>,
+    pub min_size: Option<u32>,
+    pub pg_num: Option<u32>,
+}
+
+pub fn validate_ceph_osd_action(action: &str, weight: Option<f64>) -> Result<(), String> {
+    match action {
+        "out" | "in" | "down" | "destroy" => Ok(()),
+        "reweight" => match weight {
+            Some(w) if w.is_finite() && (0.0..=100.0).contains(&w) => Ok(()),
+            _ => Err("CRUSH reweight requires a finite weight between 0.0 and 100.0".into()),
+        },
+        _ => Err("Unsupported OSD action (use out, in, down, reweight, or destroy)".into()),
+    }
+}
+
+pub fn validate_ceph_pool_update(req: &UpdateCephPoolRequest) -> Result<(), String> {
+    if req.size.is_none() && req.min_size.is_none() && req.pg_num.is_none() {
+        return Err("Provide at least one of size, min_size, or pg_num".into());
+    }
+    if let Some(s) = req.size {
+        if !(1..=8).contains(&s) {
+            return Err("Pool size must be between 1 and 8".into());
+        }
+        if let Some(ms) = req.min_size {
+            if ms < 1 || ms > s {
+                return Err("Pool min_size must be between 1 and size".into());
+            }
+        }
+    } else if let Some(ms) = req.min_size {
+        if !(1..=8).contains(&ms) {
+            return Err("Pool min_size must be between 1 and 8".into());
+        }
+    }
+    if let Some(pg) = req.pg_num {
+        if !(8..=512).contains(&pg) {
+            return Err("Pool pg_num must be between 8 and 512".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn ceph_osd_action(osd_id: u32, action: &str, weight: Option<f64>) -> Result<String, String> {
+    validate_ceph_osd_action(action, weight)?;
+    let osd_name = format!("osd.{osd_id}");
+    let run = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("ceph").args(args).output().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Ceph CLI not installed on host".to_string()
+            } else {
+                format!("ceph command failed: {e}")
+            }
+        })?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let id_s = osd_id.to_string();
+    match action {
+        "out" => { run(&["osd", "out", &id_s])?; Ok(format!("Marked {osd_name} out")) }
+        "in" => { run(&["osd", "in", &id_s])?; Ok(format!("Marked {osd_name} in")) }
+        "down" => { run(&["osd", "down", &id_s])?; Ok(format!("Marked {osd_name} down")) }
+        "reweight" => {
+            let w_s = format!("{:.4}", weight.unwrap_or(1.0));
+            run(&["osd", "crush", "reweight", &osd_name, &w_s])?;
+            Ok(format!("Reweighted {osd_name} to {w_s}"))
+        }
+        "destroy" => {
+            let _ = run(&["osd", "out", &id_s]);
+            let _ = run(&["osd", "down", &id_s]);
+            run(&["osd", "purge", &id_s, "--yes-i-really-mean-it"])?;
+            Ok(format!("Purged {osd_name}"))
+        }
+        _ => Err("Unsupported OSD action".into()),
+    }
+}
+
+pub fn update_ceph_pool(name: &str, req: UpdateCephPoolRequest) -> Result<String, String> {
+    let clean = sanitize_tag(name)?;
+    validate_ceph_pool_update(&req)?;
+    let mut changed = Vec::new();
+    let run_set = |key: &str, val: String| -> Result<(), String> {
+        let out = Command::new("ceph")
+            .args(["osd", "pool", "set", &clean, key, &val])
+            .output()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "Ceph CLI not installed on host".to_string()
+                } else {
+                    format!("ceph pool set failed: {e}")
+                }
+            })?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(())
+    };
+    if let Some(s) = req.size { run_set("size", s.to_string())?; changed.push(format!("size={s}")); }
+    if let Some(ms) = req.min_size { run_set("min_size", ms.to_string())?; changed.push(format!("min_size={ms}")); }
+    if let Some(pg) = req.pg_num { run_set("pg_num", pg.to_string())?; changed.push(format!("pg_num={pg}")); }
+    Ok(format!("Updated Ceph pool '{clean}': {}", changed.join(", ")))
+}
+
 pub fn delete_ceph_pool(name: &str) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
     let _ = Command::new("ceph")
@@ -494,8 +606,53 @@ pub fn init_corosync() -> Result<String, String> {
     }
     fs::write("/etc/corosync/corosync.conf", &conf)
         .map_err(|e| format!("Failed writing /etc/corosync/corosync.conf: {e}"))?;
+    let _ = Command::new("systemctl").args(["enable", "corosync"]).status();
     let _ = Command::new("systemctl").args(["restart", "corosync"]).status();
     Ok(conf)
+}
+
+pub fn read_or_render_corosync_conf() -> serde_json::Value {
+    let path = "/etc/corosync/corosync.conf";
+    if let Ok(text) = fs::read_to_string(path) {
+        return serde_json::json!({ "path": path, "exists": true, "conf": text });
+    }
+    match render_corosync_conf() {
+        Ok(preview) => serde_json::json!({ "path": path, "exists": false, "conf": preview }),
+        Err(e) => serde_json::json!({ "path": path, "exists": false, "conf": "", "message": e }),
+    }
+}
+
+pub fn ceph_crush_and_logs() -> serde_json::Value {
+    let installed = Command::new("which")
+        .arg("ceph")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !installed {
+        return serde_json::json!({
+            "installed": false,
+            "crush": "",
+            "logs": "",
+            "message": "Ceph CLI not installed on host"
+        });
+    }
+    let crush = Command::new("ceph")
+        .args(["osd", "tree"])
+        .output()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() { String::from_utf8_lossy(&o.stderr).trim().to_string() } else { s }
+        })
+        .unwrap_or_default();
+    let logs = Command::new("ceph")
+        .args(["log", "last", "30"])
+        .output()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() { String::from_utf8_lossy(&o.stderr).trim().to_string() } else { s }
+        })
+        .unwrap_or_default();
+    serde_json::json!({ "installed": true, "crush": crush, "logs": logs, "message": "ok" })
 }
 
 // --- External Auth Realms (LDAP / AD / OIDC) ---
@@ -526,6 +683,7 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
     if list.iter().any(|r| r.name == name) {
         return Err(format!("Realm '{name}' already exists"));
     }
+    let ca_cert_path = crate::auth::validate_ca_cert_path(req.ca_cert_path.as_deref().unwrap_or(""))?;
     let item = AuthRealm {
         name,
         kind,
@@ -533,6 +691,8 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
         base_dn_or_client: req.base_dn_or_client.trim().to_string(),
         client_secret: req.client_secret.unwrap_or_default().trim().to_string(),
         default_role: req.default_role.unwrap_or_else(|| "PVEAuditor".into()),
+        tls_verify: req.tls_verify.unwrap_or(!ca_cert_path.is_empty()),
+        ca_cert_path,
     };
     list.push(item.clone());
     save_realms(&list)?;
@@ -657,6 +817,18 @@ pub async fn renew_acme_cert() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_ceph_osd_and_pool_ops() {
+        assert!(validate_ceph_osd_action("out", None).is_ok());
+        assert!(validate_ceph_osd_action("reweight", Some(1.5)).is_ok());
+        assert!(validate_ceph_osd_action("reweight", Some(-0.1)).is_err());
+        assert!(validate_ceph_osd_action("reweight", None).is_err());
+        assert!(validate_ceph_osd_action("format", None).is_err());
+        assert!(validate_ceph_pool_update(&UpdateCephPoolRequest { size: Some(3), min_size: Some(2), pg_num: Some(64) }).is_ok());
+        assert!(validate_ceph_pool_update(&UpdateCephPoolRequest { size: Some(2), min_size: Some(3), pg_num: None }).is_err());
+        assert!(validate_ceph_pool_update(&UpdateCephPoolRequest { size: None, min_size: None, pg_num: None }).is_err());
+    }
 
     #[test]
     fn picks_ceph_mon_ip_by_subnet() {

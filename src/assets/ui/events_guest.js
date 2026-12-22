@@ -1,5 +1,64 @@
-import { $, api, esc, flash, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222h";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222h";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222i";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222i";
+
+export function updateCloneSpaceWarn() {
+  const warn = $("#clm-space-warn");
+  if (!warn) return;
+  const kind = $("#clm-kind")?.value;
+  const srcId = $("#clm-source")?.value;
+  const linked = $("#clm-linked")?.value === "1";
+  const tgtPoolId = $("#clm-storage")?.value || "";
+  if (linked) { warn.hidden = true; warn.textContent = ""; return; }
+  const guest = kind === "vm"
+    ? state.vms.find((v) => String(v.id) === String(srcId))
+    : state.containers.find((c) => c.name === srcId);
+  const needBytes = (guest?.disk_gb || 0) * 1024 * 1024 * 1024;
+  const poolId = tgtPoolId || guest?.storage || "local";
+  const pool = state.pools.find((p) => p.id === poolId);
+  const freeBytes = pool && pool.total_bytes > 0 ? Math.max(0, pool.total_bytes - (pool.used_bytes || 0)) : 0;
+  if (needBytes > 0 && freeBytes > 0 && needBytes > freeBytes) {
+    warn.textContent = `Warning: '${poolId}' has ${formatBytes(freeBytes)} free, clone disk requires ${formatBytes(needBytes)}.`;
+    warn.hidden = false;
+  } else {
+    warn.hidden = true;
+    warn.textContent = "";
+  }
+}
+
+export function updateMigrateSpaceWarn() {
+  const warn = $("#mgm-space-warn");
+  if (!warn) return;
+  const kind = $("#mgm-kind")?.value;
+  const srcId = $("#mgm-source")?.value;
+  const tgtNode = $("#mgm-target")?.value || "";
+  const localHost = state.telemetry?.hostname || "cerove";
+  const peer = tgtNode === localHost
+    ? { telemetry: state.telemetry }
+    : (state.clusterPeers || []).find((p) => p.name === tgtNode);
+  const pt = peer?.telemetry;
+  const guest = kind === "vm"
+    ? state.vms.find((v) => String(v.id) === String(srcId))
+    : state.containers.find((c) => c.name === srcId);
+  if (!guest || !pt) { warn.hidden = true; warn.textContent = ""; return; }
+  const msgs = [];
+  const needDisk = (guest.disk_gb || 0) * 1024 * 1024 * 1024;
+  const freeDisk = pt.disk_total_bytes > 0 ? Math.max(0, pt.disk_total_bytes - (pt.disk_used_bytes || 0)) : 0;
+  if (needDisk > 0 && freeDisk > 0 && needDisk > freeDisk) {
+    msgs.push(`disk ${formatBytes(needDisk)} > target free ${formatBytes(freeDisk)}`);
+  }
+  const needRam = ((guest.memory_mb || guest.memory_max_mb || 0)) * 1024 * 1024;
+  const freeRam = pt.mem_total_bytes > 0 ? Math.max(0, pt.mem_total_bytes - (pt.mem_used_bytes || 0)) : 0;
+  if (needRam > 0 && freeRam > 0 && needRam > freeRam) {
+    msgs.push(`RAM ${formatBytes(needRam)} > target available ${formatBytes(freeRam)}`);
+  }
+  if (msgs.length) {
+    warn.textContent = `Warning on '${tgtNode}': ${msgs.join("; ")}.`;
+    warn.hidden = false;
+  } else {
+    warn.hidden = true;
+    warn.textContent = "";
+  }
+}
 
 export async function handleGuestClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -81,6 +140,30 @@ export async function handleGuestClick(e, ctx) {
       const n = popVncBtn.dataset.popoutNode || "";
       const qs = n ? `&node=${encodeURIComponent(n)}` : "";
       window.open(`/?vnc=${encodeURIComponent(popVncBtn.dataset.popoutVnc)}${qs}`, "_blank", "width=1024,height=720");
+      return true;
+    }
+    const spiceBtn = e.target.closest("[data-vm-spice]");
+    if (spiceBtn) {
+      const vid = Number(spiceBtn.dataset.vmSpice);
+      try {
+        const res = await api(`/vms/${vid}/spice-ticket`, "POST");
+        const vv = res.data?.vv || "";
+        const port = res.data?.port || (6100 + (vid % 500));
+        if (!vv) throw new Error("Empty SPICE ticket response");
+        const blob = new Blob([vv], { type: "application/x-virt-viewer;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `cero-vm-${vid}.vv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        flash(`Downloaded ticketed cero-vm-${vid}.vv via SPICE proxy (valid 60s, port ${port}).`);
+      } catch (err) {
+        state.error = err.message;
+        renderMain();
+      }
       return true;
     }
     const peerShBtn = e.target.closest("[data-peer-shell]");
@@ -378,6 +461,7 @@ export async function handleGuestClick(e, ctx) {
       if ($("#clm-name")) $("#clm-name").value = `vm-${id}-clone`;
       if ($("#clm-mode-wrap")) $("#clm-mode-wrap").hidden = false;
       if ($("#clm-storage")) $("#clm-storage").innerHTML = [`<option value="">Same as source</option>`, ...pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)} (${esc(p.kind)})</option>`)].join("");
+      updateCloneSpaceWarn();
       $("#clone-modal")?.showModal();
       return true;
     }
@@ -404,6 +488,7 @@ export async function handleGuestClick(e, ctx) {
           ? allNodes.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.online ? "Online" : "Offline"})</option>`).join("")
           : `<option value="">-- Join a peer in Datacenter -> Cluster first --</option>`;
       }
+      updateMigrateSpaceWarn();
       $("#migrate-modal")?.showModal();
       return true;
     }
@@ -418,6 +503,7 @@ export async function handleGuestClick(e, ctx) {
       if ($("#clm-name")) $("#clm-name").value = `${name}-clone`;
       if ($("#clm-mode-wrap")) $("#clm-mode-wrap").hidden = true;
       if ($("#clm-storage")) $("#clm-storage").innerHTML = [`<option value="">Same / local</option>`, ...pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)} (${esc(p.kind)})</option>`)].join("");
+      updateCloneSpaceWarn();
       $("#clone-modal")?.showModal();
       return true;
     }
@@ -466,6 +552,7 @@ export async function handleGuestClick(e, ctx) {
           ? allNodes.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.online ? "Online" : "Offline"})</option>`).join("")
           : `<option value="">-- Join a peer in Datacenter -> Cluster first --</option>`;
       }
+      updateMigrateSpaceWarn();
       $("#migrate-modal")?.showModal();
       return true;
     }
