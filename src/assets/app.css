@@ -401,6 +401,20 @@ input[type="range"]:focus-visible { outline: 3px solid var(--ink); outline-offse
 }
 .bar-fill, .progress-fill { display: block; height: 100%; background: var(--ink); transition: width 0.3s ease-out; }
 .progress-fill { background: var(--blue); }
+
+/* --- Create wizard staged progress (Creating -> Provisioning -> Running) --- */
+.create-progress { margin: 12px 0 4px; padding: 12px; border: 3px solid var(--border); border-radius: var(--r-sm); background: var(--surface); }
+.create-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; }
+.create-step { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 700; color: var(--text-muted); }
+.create-step .create-dot { width: 12px; height: 12px; border-radius: 50%; border: 3px solid var(--border); background: var(--smoke); flex: 0 0 auto; }
+.create-step.active { color: var(--text); }
+.create-step.active .create-dot { background: var(--blue); animation: create-pulse 1s ease-in-out infinite alternate; }
+.create-step.done { color: var(--text); }
+.create-step.done .create-dot { background: var(--ink); }
+.create-step.failed { color: var(--danger); }
+.create-step.failed .create-dot { background: var(--danger); animation: none; }
+@keyframes create-pulse { from { transform: scale(1); } to { transform: scale(1.25); } }
+.create-progress .progress-bar { margin-top: 0; }
 .tree-usage-fill { display: block; width: 100%; background: var(--text-muted); }
 .tree-usage-fill.warn { background: var(--warn); }
 .tree-usage-fill.crit { background: var(--danger); }

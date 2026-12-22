@@ -81,12 +81,12 @@ use cero_core::kvm::{
     qmp_hotplug_disk, qmp_hotplug_memory, qmp_hotplug_nic, qmp_hotplug_vcpu,
     qmp_live_delete_snapshot, qmp_live_rollback, qmp_live_snapshot_opts, qmp_monitor_command,
     qmp_shutdown, qmp_simple_action, record_snapshot_meta, remove_vm_extra_disk,
-    resize_vm_disk_idx, revert_vm_pending, rollback_snapshot, sanitize_tag, set_sriov_numvfs, start_vm, stop_vm,
+    create_vm_staged, resize_vm_disk_idx, revert_vm_pending, rollback_snapshot, sanitize_tag, set_sriov_numvfs, start_vm, stop_vm,
     update_vm, upsert_custom_cpu_model, upsert_mapping, vm_serial_path, CloudInitConfig, CreateVmRequest, CustomCpuModel, ResourceMapping,
     UpdateVmRequest,
 };
 use cero_core::lxc::{
-    clone_container_opts, container_action, convert_ct_to_template, create_container,
+    clone_container_opts, container_action, convert_ct_to_template, create_container, create_container_staged,
     create_ct_snapshot_named, delete_ct_snapshot, delete_lxc_template_in,
     download_lxc_template_in, download_lxc_template_url_in, list_containers, list_ct_snapshots,
     list_local_lxc_templates_in, list_lxc_templates_in, move_ct_volume_opts, pull_oci_template_in,
@@ -744,6 +744,7 @@ async fn main() {
         .route("/api/v1/vms/{id}/snapshots/{name}", delete(api_delete_snap))
         .route("/api/v1/vms/{id}/snapshots/{name}/rollback", post(api_rollback_snap))
         .route("/api/v1/containers", get(api_list_cts).post(api_create_ct))
+        .route("/api/v1/create-jobs/{id}", get(api_get_create_job))
         .route("/api/v1/containers/{name}", put(api_update_ct))
         .route("/api/v1/containers/{name}/config", get(api_get_ct_config))
         .route("/api/v1/containers/{name}/status", get(api_get_ct_status))
@@ -2974,10 +2975,80 @@ async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl
     }
 }
 
-async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
+
+// ---- Staged create jobs (wizard progress: creating -> provisioning) ----
+// Opt-in via ?job=1 on POST /containers and /vms; default blocking API
+// behavior is unchanged for other clients. Stage values come from the real
+// create path (template extract / disk provision, then identity/config).
+#[derive(Clone, serde::Serialize)]
+struct CreateJob {
+    stage: String,
+    done: bool,
+    error: Option<String>,
+    result_id: Option<u32>,
+}
+static CREATE_JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, CreateJob>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static CREATE_JOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn create_job_new() -> String {
+    let id = format!("cj{}", CREATE_JOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let mut map = CREATE_JOBS.lock().unwrap();
+    if map.len() > 64 {
+        map.retain(|_, j| !j.done);
+    }
+    map.insert(id.clone(), CreateJob { stage: "creating".into(), done: false, error: None, result_id: None });
+    id
+}
+fn create_job_stage(id: &str, stage: &str) {
+    if let Some(j) = CREATE_JOBS.lock().unwrap().get_mut(id) {
+        if !j.done { j.stage = stage.to_string(); }
+    }
+}
+fn create_job_finish(id: &str, error: Option<String>, result_id: Option<u32>) {
+    if let Some(j) = CREATE_JOBS.lock().unwrap().get_mut(id) {
+        j.done = true;
+        j.error = error;
+        j.result_id = result_id;
+        if j.error.is_none() { j.stage = "created".into(); }
+    }
+}
+#[derive(Deserialize, Default)]
+struct CreateJobQuery { job: Option<String> }
+async fn api_get_create_job(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
+    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    match CREATE_JOBS.lock().unwrap().get(&id).cloned() {
+        Some(j) => Json(json!({ "data": j })).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "create job not found" }))).into_response(),
+    }
+}
+
+async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
     let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let _ = info;
     let name = req.name.clone();
+    if q.job.as_deref() == Some("1") {
+        let job_id = create_job_new();
+        let jid = job_id.clone();
+        let tasks = state.tasks.clone();
+        tokio::spawn(async move {
+            let jid2 = jid.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                create_vm_staged(req, &|s| create_job_stage(&jid2, s))
+            }).await.unwrap_or_else(|e| Err(format!("vm-create task panicked: {e}")));
+            match &res {
+                Ok(vm) => {
+                    tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await;
+                    create_job_finish(&jid, None, Some(vm.config.id));
+                }
+                Err(e) => {
+                    tasks.record_instant("vm-create", &name, &Err(e.clone())).await;
+                    create_job_finish(&jid, Some(e.clone()), None);
+                }
+            }
+        });
+        return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
+    }
     match create_vm(req) {
         Ok(vm) => { state.tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await; (StatusCode::CREATED, Json(json!({ "data": vm }))).into_response() }
         Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
@@ -3279,9 +3350,32 @@ async fn api_list_cts(State(state): State<AppState>, headers: HeaderMap) -> impl
     }
 }
 
-async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<CreateContainerRequest>) -> impl IntoResponse {
+async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateContainerRequest>) -> impl IntoResponse {
     if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
     let name = req.name.clone();
+    if q.job.as_deref() == Some("1") {
+        let job_id = create_job_new();
+        let jid = job_id.clone();
+        let tasks = state.tasks.clone();
+        tokio::spawn(async move {
+            let tid = tasks.start("ct-create", &name).await;
+            let jid2 = jid.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                create_container_staged(req, &|s| create_job_stage(&jid2, s))
+            }).await.unwrap_or_else(|e| Err(format!("ct-create task panicked: {e}")));
+            match res {
+                Ok(()) => {
+                    tasks.finish(&tid, true, format!("Created LXC container '{name}'")).await;
+                    create_job_finish(&jid, None, None);
+                }
+                Err(e) => {
+                    tasks.finish(&tid, false, e.clone()).await;
+                    create_job_finish(&jid, Some(e), None);
+                }
+            }
+        });
+        return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
+    }
     let tid = state.tasks.start("ct-create", &name).await;
     let res = tokio::task::spawn_blocking(move || create_container(req))
         .await
