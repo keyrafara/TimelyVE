@@ -1196,6 +1196,62 @@ fn read_ct_dns(name: &str, rootfs_path: &str) -> String {
     "use host settings".into()
 }
 
+
+/// Install a first-boot unit into a fresh CT rootfs so every new instance
+/// comes up SSH-ready: openssh-server installed+enabled, PermitRootLogin yes.
+/// UsePAM no because pam_unix/unix_chkpwd password checks fail inside these
+/// LXC guests (setgid helper blocked); sshd then verifies shadow directly.
+/// Root password itself is set separately via chpasswd into guest shadow;
+/// nothing plaintext is stored here. Unit disables itself after success and
+/// retries on next boot if the install failed (e.g. no network yet).
+pub fn install_first_boot_ssh(rootfs: &Path) {
+    let script = r#"#!/bin/sh
+# Timely Cloud first-boot SSH setup (runs once, retries until success)
+set -u
+if [ ! -x /usr/sbin/sshd ]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq openssh-server || exit 1
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache openssh-server || exit 1
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y openssh-server || exit 1
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y openssh-server || exit 1
+  else
+    exit 1
+  fi
+fi
+mkdir -p /etc/ssh/sshd_config.d /run/sshd
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\nUsePAM no\n' > /etc/ssh/sshd_config.d/99-timely-cloud.conf
+if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
+  sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+  grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
+fi
+ssh-keygen -A >/dev/null 2>&1 || true
+systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || /usr/sbin/sshd || exit 1
+touch /etc/cero-ssh-ready
+systemctl disable cero-ssh-setup.service 2>/dev/null || true
+"#;
+    let unit = "[Unit]\nDescription=Timely Cloud first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/cero-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/cero-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
+    let sbin = rootfs.join("usr/local/sbin");
+    let units = rootfs.join("etc/systemd/system");
+    let wants = units.join("multi-user.target.wants");
+    if fs::create_dir_all(&sbin).is_err() || fs::create_dir_all(&wants).is_err() { return; }
+    let script_path = sbin.join("cero-ssh-setup");
+    if fs::write(&script_path, script).is_err() { return; }
+    let _ = fs::write(units.join("cero-ssh-setup.service"), unit);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
+        let link = wants.join("cero-ssh-setup.service");
+        let _ = fs::remove_file(&link);
+        let _ = std::os::unix::fs::symlink("../cero-ssh-setup.service", &link);
+    }
+}
+
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
     let name = sanitize_tag(&req.name)?;
     let ct_dir = format!("/var/lib/lxc/{name}");
@@ -1398,6 +1454,7 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
             }
         }
     }
+    install_first_boot_ssh(Path::new(&orig_rootfs));
     // Shift rootfs UID/GIDs by +100000 when creating an unprivileged container
     if req.unprivileged.unwrap_or(false) {
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);

@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222g";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222h";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -163,7 +163,7 @@ export function renderTree() {
       const collapsed = Boolean(state.collapsedNodes?.[nd.name]);
       items.push(`<div class="tree-row tree-indent-1 ${isActive(nodeSc, nd.name) && state.tab !== "network" ? "active" : ""}">
         <button type="button" class="tree-caret" data-toggle-node="${esc(nd.name)}" aria-expanded="${!collapsed}" aria-label="Toggle ${esc(nd.name)}">${ico(collapsed ? "chevRight" : "chevDown", "ico-caret")}</button>
-        <button type="button" class="tree-item-btn" data-scope="${nodeSc}" data-id="${esc(nd.name)}">${ico("node", nd.online ? "ico-ok" : "ico-muted")}<span>${esc(nd.name)}${nd.online ? "" : " (offline)"}</span></button>
+        <button type="button" class="tree-item-btn" data-scope="${nodeSc}" data-id="${esc(nd.name)}">${ico("node", nd.online ? "ico-ok" : "ico-muted")}<span>${esc(nd.name)}${nd.online ? "" : " (offline)"}</span><span class="badge node-badge">NODE</span></button>
       </div>`);
       if (!collapsed) {
         const nVms = (nd.vms || []).filter((v) => matchGuest(v.id, v.name, v.tags));

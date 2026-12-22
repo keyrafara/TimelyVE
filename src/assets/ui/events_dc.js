@@ -1,5 +1,5 @@
-import { $, api, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId } from "./core.js?v=20261222g";
-import { renderContextNav } from "./tree.js?v=20261222g";
+import { $, api, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId } from "./core.js?v=20261222h";
+import { renderContextNav } from "./tree.js?v=20261222h";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -993,6 +993,12 @@ export async function handleDcSubmit(e, formId, ctx) {
       const selected = [...document.querySelectorAll(".bm-check:checked")].map((b) => b.value);
       if (!selected.length) return true;
       if (act === "migrate" && !targetNode) { await uiAlert("Target Required", "Specify Target Cluster Peer node."); return true; }
+      if (act === "shutdown" || act === "stop" || act === "reboot") {
+        const host = state.telemetry?.hostname || "cerove";
+        const label = act === "stop" ? "Force Stop" : act === "shutdown" ? "Shutdown" : "Restart";
+        const msg = `Bulk ${label} will ${act === "reboot" ? "restart" : "power off"} ${selected.length} selected guest(s) on node '${host}': ${selected.join(", ")}.\n\nType the node name to confirm.`;
+        if (!(await uiConfirmId(msg, host, `Bulk ${label} ${selected.length} Guest(s)?`, `Bulk ${label}`))) return true;
+      }
       $("#bulk-modal")?.close();
       flash(`Running bulk ${act} on ${selected.length} guest(s)...`);
       if (act === "backup") {

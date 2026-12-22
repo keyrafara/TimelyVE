@@ -187,6 +187,106 @@ pub struct NodeTelemetry {
     pub energy_kwh: Option<f64>,
     #[serde(default)]
     pub power_source: Option<String>,
+    /// Host WAN IPv4 (default-route source address).
+    #[serde(default)]
+    pub wan_ipv4: String,
+    /// Public IPv4 as seen from the internet (cached external lookup, may be empty offline).
+    #[serde(default)]
+    pub public_ipv4: String,
+    /// True when IPv4 inbound is impossible: WAN in CGNAT 100.64.0.0/10,
+    /// or WAN is private/different from the public address (shared NAT).
+    #[serde(default)]
+    pub ipv4_cgnat: bool,
+    /// DNAT port forwards on this host: "dport>guest_ip:guest_port" entries.
+    #[serde(default)]
+    pub port_forwards: Vec<String>,
+}
+
+pub fn ipv4_in_cgnat_range(ip: &str) -> bool {
+    let parts: Vec<u8> = ip.split('.').filter_map(|x| x.parse().ok()).collect();
+    parts.len() == 4 && parts[0] == 100 && (64..=127).contains(&parts[1])
+}
+
+fn ipv4_is_private(ip: &str) -> bool {
+    let p: Vec<u8> = ip.split('.').filter_map(|x| x.parse().ok()).collect();
+    if p.len() != 4 { return false; }
+    p[0] == 10 || (p[0] == 172 && (16..=31).contains(&p[1])) || (p[0] == 192 && p[1] == 168)
+        || p[0] == 127 || ipv4_in_cgnat_range(ip)
+}
+
+fn detect_wan_ipv4() -> String {
+    // UDP connect trick: no packet is sent, kernel picks the route source.
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn detect_public_ipv4() -> String {
+    // Cached external lookup (1h), refreshed in background; fail gracefully.
+    static CACHE: OnceLock<Mutex<(u64, String, bool)>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new((0, String::new(), false)));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (ts, val, refreshing) = { let g = cache.lock().unwrap(); (g.0, g.1.clone(), g.2) };
+    if now.saturating_sub(ts) > 3600 && !refreshing {
+        if let Ok(mut g) = cache.lock() { g.2 = true; }
+        let cache2 = CACHE.get().unwrap();
+        std::thread::spawn(move || {
+            let mut found = String::new();
+            for url in ["https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"] {
+                if let Ok(out) = Command::new("curl").args(["-4", "-fsS", "--max-time", "4", url]).output() {
+                    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if txt.split('.').count() == 4 && txt.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                        found = txt; break;
+                    }
+                }
+            }
+            if let Ok(mut g) = cache2.lock() {
+                if !found.is_empty() { g.1 = found; }
+                g.0 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                g.2 = false;
+            }
+        });
+    }
+    val
+}
+
+fn detect_port_forwards() -> Vec<String> {
+    // Parse host DNAT rules (e.g. shaq-guest-fw): -A PREROUTING ... --dport 2201 -j DNAT --to-destination 10.99.0.156:22
+    let mut out = Vec::new();
+    for cmd in [["iptables", "-t", "nat", "-S", "PREROUTING"], ["iptables-legacy", "-t", "nat", "-S", "PREROUTING"]] {
+        if let Ok(o) = Command::new(cmd[0]).args(&cmd[1..]).output() {
+            if !o.status.success() { continue; }
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                if !line.contains("DNAT") { continue; }
+                let toks: Vec<&str> = line.split_whitespace().collect();
+                let get = |flag: &str| toks.windows(2).find(|w| w[0] == flag).map(|w| w[1].to_string());
+                if let (Some(dport), Some(dest)) = (get("--dport"), get("--to-destination")) {
+                    let entry = format!("{dport}>{dest}");
+                    if !out.contains(&entry) { out.push(entry); }
+                }
+            }
+            if !out.is_empty() { break; }
+        }
+    }
+    out
+}
+
+fn detect_ipv4_access() -> (String, String, bool, Vec<String>) {
+    let wan = detect_wan_ipv4();
+    let public = detect_public_ipv4();
+    let forwards = detect_port_forwards();
+    // CGNAT/shared when WAN itself is in 100.64.0.0/10, or the host sits on a
+    // private LAN with no DNAT forwards proving an inbound IPv4 path (home
+    // behind ISP CGNAT). Cloud 1:1 NAT (private WAN, public IP, DNAT
+    // forwards present, e.g. Oracle) is NOT CGNAT: inbound works.
+    let cgnat = ipv4_in_cgnat_range(&wan)
+        || (!wan.is_empty() && ipv4_is_private(&wan) && forwards.is_empty());
+    (wan, public, cgnat, forwards)
 }
 
 pub fn collect_telemetry() -> NodeTelemetry {
@@ -213,6 +313,7 @@ pub fn collect_telemetry() -> NodeTelemetry {
     let boot_mode = detect_boot_mode();
     let bridges = detect_bridges();
     let (power_watts, energy_kwh, power_source) = read_power_usage();
+    let (wan_ipv4, public_ipv4, ipv4_cgnat, port_forwards) = detect_ipv4_access();
 
     NodeTelemetry {
         hostname,
@@ -236,6 +337,10 @@ pub fn collect_telemetry() -> NodeTelemetry {
         power_watts,
         energy_kwh,
         power_source,
+        wan_ipv4,
+        public_ipv4,
+        ipv4_cgnat,
+        port_forwards,
     }
 }
 
@@ -772,5 +877,16 @@ mod tests {
         assert_eq!(t.power_watts, None);
         assert_eq!(t.energy_kwh, None);
         assert_eq!(t.power_source, None);
+        assert!(!t.ipv4_cgnat);
+        assert!(t.port_forwards.is_empty());
+    }
+
+    #[test]
+    fn detects_cgnat_range() {
+        assert!(ipv4_in_cgnat_range("100.64.0.1"));
+        assert!(ipv4_in_cgnat_range("100.127.255.254"));
+        assert!(!ipv4_in_cgnat_range("100.128.0.1"));
+        assert!(!ipv4_in_cgnat_range("168.110.211.45"));
+        assert!(!ipv4_in_cgnat_range("192.168.18.26"));
     }
 }

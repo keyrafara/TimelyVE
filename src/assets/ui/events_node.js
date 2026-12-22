@@ -1,6 +1,6 @@
-import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222g";
-import { connectShell } from "./console.js?v=20261222g";
-import { renderContextNav } from "./tree.js?v=20261222g";
+import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222h";
+import { connectShell } from "./console.js?v=20261222h";
+import { renderContextNav } from "./tree.js?v=20261222h";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -45,9 +45,17 @@ export async function handleNodeClick(e, ctx) {
       return true;
     }
     const nodePwr = e.target.closest("[data-node-power]");
-    if (nodePwr && (await uiConfirm("Host Power Action", `Are you sure you want to ${nodePwr.dataset.nodePower} host '${state.telemetry?.hostname || "cerove"}'?`))) {
-      try { await api(`/node/power/${nodePwr.dataset.nodePower}`, "POST"); flash(`Host ${nodePwr.dataset.nodePower} initiated.`); }
-      catch (err) { state.error = err.message; renderMain(); }
+    if (nodePwr) {
+      const act = nodePwr.dataset.nodePower;
+      const host = state.telemetry?.hostname || "cerove";
+      const verb = act === "shutdown" ? "Shutdown" : "Reboot";
+      const consequence = act === "shutdown"
+        ? `This powers OFF the whole node '${host}'. Every VM and container on it goes down, and this panel goes down with it. The node will NOT come back by itself: someone must start it again from the physical machine or the provider console.`
+        : `This reboots the whole node '${host}'. Every VM and container on it is interrupted, and this panel is unreachable until the node finishes booting.`;
+      if (await uiConfirmId(`${consequence}\n\nType the node name to confirm.`, host, `${verb} Node '${host}'?`, `${verb} Node`)) {
+        try { await api(`/node/power/${act}`, "POST"); flash(`Node ${act} initiated.`); }
+        catch (err) { state.error = err.message; renderMain(); }
+      }
       return true;
     }
     const dSub = e.target.closest("[data-disk-sub]");
