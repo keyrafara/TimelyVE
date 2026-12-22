@@ -94,6 +94,7 @@ use cero_core::lxc::{
     template_catalog_stale, templates_cache_dir_for, update_container, CreateContainerRequest,
     UpdateContainerRequest,
 };
+use cero_core::nat::{add_nauval_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use cero_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
     list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
@@ -547,6 +548,8 @@ async fn main() {
     if !list_vnets().is_empty() {
         let _ = apply_sdn();
     }
+    // NAT gateway: re-apply managed port forwards after reboot.
+    std::thread::spawn(nat_apply_all);
 
     let app = Router::new()
         .route("/", get(|| async { serve_web_asset("/") }))
@@ -625,6 +628,10 @@ async fn main() {
         .route("/api/v1/acme", get(api_get_acme).put(api_save_acme))
         .route("/api/v1/acme/renew", post(api_renew_acme))
         .route("/api/v1/network", get(api_list_network))
+        .route("/api/v1/nat", get(api_nat_overview).post(api_nat_add))
+        .route("/api/v1/nat/bundle", post(api_nat_bundle))
+        .route("/api/v1/nat/{id}", delete(api_nat_delete))
+        .route("/api/v1/nat/{id}/toggle", post(api_nat_toggle))
         .route("/api/v1/network/bridge", post(api_add_bridge))
         .route("/api/v1/network/bond", post(api_add_bond))
         .route("/api/v1/network/vlan", post(api_add_vlan))
@@ -850,6 +857,86 @@ async fn security_middleware(
         HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"),
     );
     res
+}
+
+// ---- NAT gateway mini control panel (admin only) ----
+fn nat_guests() -> Vec<NatGuest> {
+    let mut guests = Vec::new();
+    if let Ok(cts) = list_containers() {
+        for c in cts {
+            if c.is_template { continue; }
+            let ip = c.ipv4.split(',').next().unwrap_or("").trim().split('/').next().unwrap_or("").to_string();
+            guests.push(NatGuest { kind: "ct".into(), name: c.name, id: c.ctid, state: c.state, ipv4: ip });
+        }
+    }
+    if let Ok(vms) = list_vms() {
+        for v in vms {
+            if v.config.is_template { continue; }
+            let ip = v.guest_ips.iter().find(|i| i.split('.').count() == 4).cloned().unwrap_or_default();
+            guests.push(NatGuest { kind: "vm".into(), name: v.config.name, id: v.config.id, state: v.status, ipv4: ip });
+        }
+    }
+    guests
+}
+
+async fn api_nat_overview(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    let data = tokio::task::spawn_blocking(|| nat_overview(nat_guests())).await.unwrap();
+    Json(json!({ "data": data })).into_response()
+}
+
+async fn api_nat_add(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AddNatRuleRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    match tokio::task::spawn_blocking(move || nat_add_rule(&req)).await.unwrap() {
+        Ok(rule) => {
+            record_audit(&info.username, "nat-add", &rule.id, true, &format!("{}:{}->{}/{}", rule.public_port, rule.proto, rule.guest_ip, rule.guest_port));
+            Json(json!({ "data": rule })).into_response()
+        }
+        Err(e) => {
+            record_audit(&info.username, "nat-add", "nat", false, &e);
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NatBundleRequest { #[serde(default)] guest_kind: String, #[serde(default)] guest_name: String, guest_ip: String }
+
+async fn api_nat_bundle(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<NatBundleRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    match tokio::task::spawn_blocking(move || nat_bundle(&req.guest_kind, &req.guest_name, &req.guest_ip)).await.unwrap() {
+        Ok(rules) => {
+            record_audit(&info.username, "nat-bundle", "nat", true, &format!("created={}", rules.len()));
+            Json(json!({ "data": rules })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NatToggleRequest { enabled: bool }
+
+async fn api_nat_toggle(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(req): Json<NatToggleRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    match tokio::task::spawn_blocking(move || nat_set_enabled(&id, req.enabled)).await.unwrap() {
+        Ok(rule) => {
+            record_audit(&info.username, "nat-toggle", &rule.id, true, &format!("enabled={}", rule.enabled));
+            Json(json!({ "data": rule })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_nat_delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let id2 = id.clone();
+    match tokio::task::spawn_blocking(move || nat_delete_rule(&id2)).await.unwrap() {
+        Ok(()) => {
+            record_audit(&info.username, "nat-delete", &id, true, "");
+            Json(json!({ "data": { "deleted": id } })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn require_auth(

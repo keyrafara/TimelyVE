@@ -6,6 +6,7 @@ pub mod esxi;
 pub mod firewall;
 pub mod kvm;
 pub mod lxc;
+pub mod nat;
 pub mod network;
 pub mod raid;
 pub mod sdn;

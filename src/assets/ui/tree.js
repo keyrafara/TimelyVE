@@ -270,6 +270,7 @@ export function getContextTabs() {
       },
       { key: "updates", label: "Updates" },
       { key: "firewall", label: "Firewall" },
+      { key: "natgateway", label: "NAT Gateway" },
       {
         key: "disks", label: "Disks", subKey: "diskSubTab", subVal: "physical",
         children: [

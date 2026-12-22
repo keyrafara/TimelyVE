@@ -276,7 +276,7 @@ fn detect_port_forwards() -> Vec<String> {
     out
 }
 
-fn detect_ipv4_access() -> (String, String, bool, Vec<String>) {
+pub fn detect_ipv4_access() -> (String, String, bool, Vec<String>) {
     let wan = detect_wan_ipv4();
     let public = detect_public_ipv4();
     let forwards = detect_port_forwards();
