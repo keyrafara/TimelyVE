@@ -1,5 +1,5 @@
 [Unit]
-Description=Cero VE High Availability Watchdog (Proxmox pve-ha equivalent)
+Description=Timely Cloud High Availability Watchdog (Proxmox pve-ha equivalent)
 After=network-online.target cero-daemon.service
 Wants=network-online.target
 

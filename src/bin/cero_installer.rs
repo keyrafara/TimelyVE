@@ -25,7 +25,7 @@ use ratatui::Terminal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-// CeroSphere Brand Guidelines v1.1 exact RGB palette
+// Timely Cloud installer palette
 const DEEP_NAVY: Color = Color::Rgb(9, 13, 22);     // #090D16
 const SURFACE: Color = Color::Rgb(16, 22, 36);      // #101624
 const INDIGO: Color = Color::Rgb(91, 110, 245);     // #5B6EF5
@@ -34,19 +34,20 @@ const PAPER: Color = Color::Rgb(245, 247, 250);     // #F5F7FA
 const SLATE: Color = Color::Rgb(139, 150, 175);     // #8B96AF
 const DANGER: Color = Color::Rgb(248, 113, 113);    // #F87171
 
-const FIXED_HOSTNAME: &str = "cerove";
+const FIXED_HOSTNAME: &str = "timelycloud";
 const SQUASHFS_PATH: &str = "/run/live/medium/live/cero-ve-base.squashfs";
 
 const INSTALLER_HTML: &str = include_str!("../assets/installer.html");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
 const CERO_LOGO: &[&str] = &[
-    "   ██████╗███████╗██████╗  ██████╗    ██╗   ██╗███████╗",
-    "  ██╔════╝██╔════╝██╔══██╗██╔═══██╗   ██║   ██║██╔════╝",
-    "  ██║     █████╗  ██████╔╝██║   ██║   ██║   ██║█████╗  ",
-    "  ██║     ██╔══╝  ██╔══██╗██║   ██║   ╚██╗ ██╔╝██╔══╝  ",
-    "  ╚██████╗███████╗██║  ██║╚██████╔╝    ╚████╔╝ ███████╗",
-    "   ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝      ╚═══╝  ╚══════╝",
+    "  ████████╗██╗███╗   ███╗███████╗██╗  ██╗   ██╗",
+    "  ╚══██╔══╝██║████╗ ████║██╔════╝██║  ╚██╗ ██╔╝",
+    "     ██║   ██║██╔████╔██║█████╗  ██║   ╚████╔╝ ",
+    "     ██║   ██║██║╚██╔╝██║██╔══╝  ██║    ╚██╔╝  ",
+    "     ██║   ██║██║ ╚═╝ ██║███████╗███████╗██║   ",
+    "     ╚═╝   ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝╚═╝   ",
+    "        C L O U D   H Y P E R V I S O R",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -345,7 +346,7 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
 
     on_progress(25, "Formatting EFI (FAT32) and Root (ext4)...");
     run_cmd("mkfs.vfat", &["-F32", &efi_part])?;
-    run_cmd("mkfs.ext4", &["-F", "-L", "cerove-root", &root_part])?;
+    run_cmd("mkfs.ext4", &["-F", "-L", "timelycloud-root", &root_part])?;
 
     on_progress(35, "Mounting target partitions...");
     fs::create_dir_all("/target").map_err(|e| e.to_string())?;
@@ -353,10 +354,10 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
     fs::create_dir_all("/target/boot/efi").map_err(|e| e.to_string())?;
     run_cmd("mount", &[&efi_part, "/target/boot/efi"])?;
 
-    on_progress(45, "Extracting Cero VE Native offline SquashFS image...");
+    on_progress(45, "Extracting Timely Cloud offline image...");
     run_cmd("unsquashfs", &["-f", "-d", "/target", SQUASHFS_PATH])?;
 
-    on_progress(75, "Configuring hostname cerove, vmbr0 network, fstab & root...");
+    on_progress(75, "Configuring hostname timelycloud, vmbr0 network, fstab & root...");
     fs::write("/target/etc/hostname", format!("{}\n", p.hostname)).map_err(|e| e.to_string())?;
 
     let ip_for_hosts = if p.static_mode {
@@ -439,7 +440,7 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
                 "/usr/sbin/grub-install",
                 "--target=x86_64-efi",
                 "--efi-directory=/boot/efi",
-                "--bootloader-id=cerove",
+                "--bootloader-id=timelycloud",
                 "--recheck",
                 "--removable",
             ],
@@ -496,7 +497,7 @@ async fn run_web_installer() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8090")
         .await
         .expect("failed to bind installer web GUI on 127.0.0.1:8090");
-    println!("Cero VE GUI Installer backend ready on http://127.0.0.1:8090");
+    println!("Timely Cloud GUI Installer backend ready on http://127.0.0.1:8090");
     axum::serve(listener, app).await.expect("installer server error");
 }
 
@@ -647,8 +648,8 @@ fn draw_ui(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Inst
             .map(|l| Line::from(Span::styled(*l, Style::default().fg(TEAL).add_modifier(Modifier::BOLD))))
             .collect();
         header_lines.push(Line::from(vec![
-            Span::styled("  CEROSPHERE ", Style::default().fg(INDIGO).add_modifier(Modifier::BOLD)),
-            Span::styled("• Cero VE Native Rust Installer (Debian 13 Trixie) • Hostname: ", Style::default().fg(SLATE)),
+            Span::styled("  TIMELY CLOUD ", Style::default().fg(INDIGO).add_modifier(Modifier::BOLD)),
+            Span::styled("• Timely Cloud Rust Installer (Debian 13 Trixie) • Hostname: ", Style::default().fg(SLATE)),
             Span::styled(&app.hostname, Style::default().fg(PAPER).add_modifier(Modifier::BOLD)),
         ]));
         let header = Paragraph::new(header_lines).alignment(Alignment::Center).block(
@@ -665,8 +666,8 @@ fn draw_ui(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Inst
             Step::SelectDisk => " [Up/Down] Select Disk    [Enter] Next    [Esc] Back ",
             Step::ConfigureSystem => " [Tab/Up/Down] Switch Field    [Space] Toggle DHCP/Static    [Enter] Next    [Esc] Back ",
             Step::Confirm => " [Enter] INSTALL (Erase Target Disk)    [Esc] Back ",
-            Step::Installing => " Installing Cero VE offline... Please wait. ",
-            Step::Done => " [Enter] Reboot into Cero VE now ",
+            Step::Installing => " Installing Timely Cloud offline... Please wait. ",
+            Step::Done => " [Enter] Reboot into Timely Cloud now ",
             Step::Failed(_) => " [Enter] Back to Start    [q] Drop to Shell ",
         };
         let footer = Paragraph::new(footer_text)
@@ -687,10 +688,10 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
         Step::Welcome => {
             let text = vec![
                 Line::from(""),
-                Line::from(Span::styled("Welcome to Cero VE Native Installer", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled("Welcome to Timely Cloud Installer", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
                 Line::from(""),
-                Line::from("• Engine     : Cero VE Native (100% Rust KVM/QEMU + LXC, ZERO Proxmox/Perl)"),
-                Line::from("• Web UI     : Embedded Responsive CeroSphere UI on http://<IP>:8006"),
+                Line::from("• Engine     : Timely Cloud (100% Rust KVM/QEMU + LXC, based on Cero VE)"),
+                Line::from("• Web UI     : Timely Cloud panel on https://<IP>:8006"),
                 Line::from(format!("• Hostname   : {} (fixed)", app.hostname)),
                 Line::from(format!("• Network    : Automatic vmbr0 bridge via {}", app.nic_name)),
                 Line::from("• Mode       : 100% Offline SquashFS (~2 minutes)"),
@@ -763,7 +764,7 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
         }
         Step::Installing => {
             let inner = Layout::default().direction(Direction::Vertical).margin(1).constraints([Constraint::Length(3), Constraint::Min(5)]).split(area);
-            f.render_widget(block.title(" Installing Cero VE "), area);
+            f.render_widget(block.title(" Installing Timely Cloud "), area);
             let gauge = Gauge::default()
                 .block(Block::default().borders(Borders::ALL).title(app.progress_msg.as_str()))
                 .gauge_style(Style::default().fg(TEAL).bg(DEEP_NAVY))
@@ -775,7 +776,7 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
         Step::Done => {
             let lines = vec![
                 Line::from(""),
-                Line::from(Span::styled("Cero VE Installation Successful!", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled("Timely Cloud Installation Successful!", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
                 Line::from("• Open http://<SERVER-IP>:8006 after reboot."),
                 Line::from("• Press [Enter] to reboot now."),
             ];

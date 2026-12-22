@@ -1,5 +1,5 @@
 [Unit]
-Description=Cero VE Guest Auto-Start and Graceful Shutdown (Proxmox pve-guests equivalent)
+Description=Timely Cloud Guest Auto-Start and Graceful Shutdown (Proxmox pve-guests equivalent)
 After=network-online.target remote-fs.target zfs.target cero-daemon.service
 Wants=network-online.target
 

@@ -20,15 +20,15 @@ fi
 
 # Generate self-signed TLS certificate for native HTTPS on :8006
 if [ ! -f /etc/cero-ve/tls/cert.pem ] && command -v openssl >/dev/null 2>&1; then
-  HOST_SAN="DNS:cerove,DNS:localhost,IP:127.0.0.1"
+  HOST_SAN="DNS:timelycloud,DNS:localhost,IP:127.0.0.1"
   HN=$(hostname -s 2>/dev/null || true)
-  [ -n "$HN" ] && [ "$HN" != "cerove" ] && HOST_SAN="${HOST_SAN},DNS:${HN}"
+  [ -n "$HN" ] && [ "$HN" != "timelycloud" ] && HOST_SAN="${HOST_SAN},DNS:${HN}"
   PRIMARY_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   [ -n "$PRIMARY_IP" ] && HOST_SAN="${HOST_SAN},IP:${PRIMARY_IP}"
   openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout /etc/cero-ve/tls/key.pem \
     -out /etc/cero-ve/tls/cert.pem \
-    -days 3650 -subj "/CN=cerove/O=CeroSphere/OU=Cero VE" \
+    -days 3650 -subj "/CN=timelycloud/O=Timely Cloud/OU=Timely Cloud" \
     -addext "subjectAltName=${HOST_SAN}" >/dev/null 2>&1 || true
   chown -R cero:cero /etc/cero-ve/tls || true
   chmod 0600 /etc/cero-ve/tls/key.pem || true
@@ -40,7 +40,7 @@ if ! grep -q '^allow all' /etc/qemu/bridge.conf 2>/dev/null; then
 fi
 chmod 0644 /etc/qemu/bridge.conf
 
-# Configure Cero VE official APT repository + Debian 13 Security/Updates (no subscription)
+# Configure upstream Cero VE APT repository + Debian 13 Security/Updates (no subscription)
 # shortcut: trusted=yes avoids GPG private key management in CI; upgrade to Signed-By keyring for public mirrors
 if [ "$IS_UBUNTU" -eq 0 ] && [ -d /etc/apt/sources.list.d ]; then
   echo "deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./" > /etc/apt/sources.list.d/cero-ve.list
@@ -63,9 +63,26 @@ if [ ! -f /etc/cero-ve/admin.conf ]; then
   ( umask 077; printf 'user=root\npass=%s\n' "$ADMIN_PW" > /etc/cero-ve/admin.conf )
   chmod 0600 /etc/cero-ve/admin.conf
   echo "============================================================"
-  echo "Cero VE panel login created: user 'root', password: $ADMIN_PW"
+  echo "Timely Cloud panel login created: user 'root', password: $ADMIN_PW"
   echo "Change it after first login (Datacenter > Permissions > Users)."
   echo "============================================================"
+fi
+
+# Guest Host identity: every CT shows "Host: Timely Cloud" (fastfetch/DMI).
+# The daemon also self-heals this on CT create/start; installing it here
+# covers fresh .deb/.iso installs before the first guest exists.
+mkdir -p /var/lib/cero-ve/dmi
+printf 'Timely Cloud\n' > /var/lib/cero-ve/dmi/product_name
+printf 'Timely\n' > /var/lib/cero-ve/dmi/sys_vendor
+printf '\n' > /var/lib/cero-ve/dmi/product_version
+if [ -f /usr/share/lxc/config/common.conf ] && ! grep -q 'cero-ve/dmi/product_name' /usr/share/lxc/config/common.conf; then
+  cat >> /usr/share/lxc/config/common.conf <<'DMI_EOF'
+
+# Timely Cloud guest Host identity (managed by Timely Cloud)
+lxc.mount.entry = /var/lib/cero-ve/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0
+lxc.mount.entry = /var/lib/cero-ve/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0
+lxc.mount.entry = /var/lib/cero-ve/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0
+DMI_EOF
 fi
 
 # Guest networking on a host bridge: bridged frames must not be pushed

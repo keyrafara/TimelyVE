@@ -1260,6 +1260,7 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
 /// "creating" while the template rootfs is downloaded/extracted,
 /// "provisioning" while network/password/SSH/identity/config are applied.
 pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)) -> Result<(), String> {
+    ensure_timely_cloud_dmi();
     stage("creating");
     let name = sanitize_tag(&req.name)?;
     let ct_dir = format!("/var/lib/lxc/{name}");
@@ -1726,6 +1727,43 @@ pub fn shift_dir_uids(root: &Path, offset: u32) {
     }
     #[cfg(not(unix))]
     let _ = (root, offset);
+}
+
+/// Guest Host identity: every CT shows "Host: Timely Cloud" (fastfetch/DMI)
+/// on any host, fresh install or not. Bind-mounts DMI identity files over
+/// /sys/devices/virtual/dmi/id/* via LXC common.conf; idempotent and
+/// self-healing if an lxc package update overwrites common.conf.
+pub fn ensure_timely_cloud_dmi() {
+    let dmi_dir = Path::new("/var/lib/cero-ve/dmi");
+    if fs::create_dir_all(dmi_dir).is_err() {
+        return;
+    }
+    for (file, value) in [
+        ("product_name", "Timely Cloud\n"),
+        ("sys_vendor", "Timely\n"),
+        ("product_version", "\n"),
+    ] {
+        let path = dmi_dir.join(file);
+        if fs::read_to_string(&path).unwrap_or_default() != value {
+            let _ = fs::write(&path, value);
+        }
+    }
+    let common = Path::new("/usr/share/lxc/config/common.conf");
+    if let Ok(cur) = fs::read_to_string(common) {
+        if !cur.contains("cero-ve/dmi/product_name") {
+            let mut next = cur;
+            if !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(
+                "\n# Timely Cloud guest Host identity (managed by Timely Cloud)\n\
+                 lxc.mount.entry = /var/lib/cero-ve/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0\n\
+                 lxc.mount.entry = /var/lib/cero-ve/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0\n\
+                 lxc.mount.entry = /var/lib/cero-ve/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0\n",
+            );
+            let _ = fs::write(common, next);
+        }
+    }
 }
 
 fn ensure_root_subids() {
@@ -3343,6 +3381,9 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 let _ = fs::write(&cfg_path, format!("{}\n", out_lines.join("\n")));
             }
         }
+    }
+    if action == "start" || action == "reboot" {
+        ensure_timely_cloud_dmi();
     }
     if action == "start" {
         ensure_root_subids();
