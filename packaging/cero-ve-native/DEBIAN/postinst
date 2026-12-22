@@ -4,7 +4,7 @@ set -euo pipefail
 mkdir -p /var/lib/cero-ve/vms /var/lib/cero-ve/images /var/lib/cero-ve/isos /var/lib/cero-ve/backups /var/lib/cero-ve/template/cache /etc/cero-ve/tls /etc/qemu /run/cero-ve
 
 # Distro detection: Ubuntu hosts use netplan/systemd-networkd, not ifupdown.
-# Debian-only bits (Cero APT repo, Debian sources seed, if-up.d banner)
+# Debian-only bits (Debian sources seed, if-up.d banner)
 # are skipped there; everything else is distro-neutral.
 DISTRO_ID=""
 if [ -r /etc/os-release ]; then
@@ -40,11 +40,7 @@ if ! grep -q '^allow all' /etc/qemu/bridge.conf 2>/dev/null; then
 fi
 chmod 0644 /etc/qemu/bridge.conf
 
-# Configure upstream Cero VE APT repository + Debian 13 Security/Updates (no subscription)
-# shortcut: trusted=yes avoids GPG private key management in CI; upgrade to Signed-By keyring for public mirrors
-if [ "$IS_UBUNTU" -eq 0 ] && [ -d /etc/apt/sources.list.d ]; then
-  echo "deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./" > /etc/apt/sources.list.d/cero-ve.list
-fi
+# TimelyVE updates ship as Timely Cloud releases; no third-party APT repo.
 # Never overwrite an existing sources.list on a running system; only seed
 # Debian defaults when the file is missing or empty (fresh ISO installs).
 if [ "$IS_UBUNTU" -eq 0 ] && [ ! -s /etc/apt/sources.list ] && [ ! -e /etc/apt/sources.list.d/debian.sources ]; then

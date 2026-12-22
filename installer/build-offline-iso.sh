@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cero VE Pro Offline SquashFS ISO Builder (Debian 13 Trixie + PVE 9 + Rust TUI Installer)
+# TimelyVE Pro Offline SquashFS ISO Builder (Debian 13 Trixie + PVE 9 + Rust TUI Installer)
 VERSION="${1:-0.1.0}"
 DEB_PATH="${2:-build/cero-ve.deb}"
 INSTALLER_BIN="${3:-build/cero-installer}"
@@ -69,7 +69,7 @@ umount_chroot() {
   umount -lf "$root" 2>/dev/null || true
 }
 
-echo "=== [1/4] Bootstrapping Cero VE Base OS (Debian 13 Trixie + PVE 9) ==="
+echo "=== [1/4] Bootstrapping TimelyVE Base OS (Debian 13 Trixie + PVE 9) ==="
 if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
   ln -sf /usr/share/debootstrap/scripts/sid /usr/share/debootstrap/scripts/trixie
 fi
@@ -185,12 +185,12 @@ set timeout=5
 set color_normal=light-gray/black
 set color_highlight=black/light-cyan
 
-menuentry "Install Cero VE (Offline Rust Installer - Hostname: cerove)" {
+menuentry "Install TimelyVE (Offline Rust Installer - Hostname: cerove)" {
     linux /live/vmlinuz boot=live quiet splash
     initrd /live/initrd.img
 }
 
-menuentry "Install Cero VE (Verbose Debug Mode)" {
+menuentry "Install TimelyVE (Verbose Debug Mode)" {
     linux /live/vmlinuz boot=live
     initrd /live/initrd.img
 }

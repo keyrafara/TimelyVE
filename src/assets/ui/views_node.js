@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222n";
-import { renderShellPane } from "./console.js?v=20261222n";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222o";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222o";
+import { renderShellPane } from "./console.js?v=20261222o";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -43,7 +43,7 @@ export function renderNodeView(t, host, toolbar) {
               <tr><td>CPU(s)</td><td>${t?.cpu_cores || 0} x <code>${esc(t?.cpu_model || "x86_64")}</code> (${t?.cpu_sockets || 1} Socket)</td></tr>
               <tr><td>Kernel Version</td><td><code>${esc(t?.kernel || "-")}</code></td></tr>
               <tr><td>Boot Mode</td><td><code>${esc(t?.boot_mode || "BIOS/UEFI")}</code></td></tr>
-              <tr><td>Cero VE Version</td><td><code>cero-ve ${esc(state.version || "1.0.0")} (100% Rust)</code></td></tr>
+              <tr><td>TimelyVE Version</td><td><code>timelyve ${esc(state.version || "1.0.0")} (100% Rust)</code></td></tr>
               <tr><td>Uptime &amp; Load</td><td>${formatUptime(t?.uptime_secs)} · Load: <code>${esc(loads)}</code></td></tr>
             </tbody></table>
             <table class="kv-table"><tbody>
@@ -221,9 +221,9 @@ export function renderNodeView(t, host, toolbar) {
               <div class="field-group" style="margin:0;"><label>Label</label>
                 <input name="label" placeholder="ssh / web / mc" /></div>
               <button type="submit" class="btn-primary">Add Forward</button>
-              <button type="button" class="btn-secondary" id="nat-bundle-btn">Add Full Nauval Pack</button>
+              <button type="button" class="btn-secondary" id="nat-bundle-btn">Add Full Timely Port Pack</button>
             </div>
-            <p class="helper-text">Native nauval allocation, no external script: normal targets get a random free public port 1000-2500, Minecraft Java 10000-10500, Bedrock UDP 10501-10600, anti-collision against listening sockets, existing NAT rules, and the allocation DB. Panel port 8006 can never be forwarded.</p>
+            <p class="helper-text">Native Timely allocation, no external script: normal targets get a random free public port 1000-2500, Minecraft Java 10000-10500, Bedrock UDP 10501-10600, anti-collision against listening sockets, existing NAT rules, and the allocation DB. Panel port 8006 can never be forwarded.</p>
             <div class="action-row">
               <span class="helper-text" style="margin:0;">Quick guest ports:</span>
               ${[22, 3000, 3300, 4000, 5000, 5173, 5432, 6379, 8000, 8080, 8800, 8888, 3030, 25565].map((gp) => `<button type="button" class="btn-secondary btn-xs" data-nat-preset="${gp}">${gp}</button>`).join("")}
@@ -274,7 +274,7 @@ export function renderNodeView(t, host, toolbar) {
         </div>
         ${usub === "packages" ? `<section class="panel"><div class="panel-head"><h2>APT Package Updates</h2>
         <div class="action-row">${renderTableFilter("tbl-apt", "Filter packages...")}${state.upgrading ? `<span class="status-tag status-running">Upgrading in background...</span>` : ""}<button type="button" class="btn-secondary btn-sm" id="refresh-apt-btn">Refresh (apt-get update)</button><button type="button" class="btn-primary btn-sm" id="upgrade-apt-btn" ${state.upgrading ? "disabled" : ""}>${state.upgrading ? "Upgrading..." : "Upgrade All"}</button></div></div>
-        <p class="helper-text">Cero VE Repository: <code>deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./</code> + Debian 13 <code>trixie-security</code> (No-Subscription, Free Forever)</p>
+        <p class="helper-text">TimelyVE updates ship with Timely Cloud releases; Debian 13 <code>trixie-security</code> stays enabled for host packages.</p>
         <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-apt" data-sort-col-idx="0">Upgradable Packages (${state.updates.length})</th><th>Changelog</th></tr></thead>
         <tbody id="tbl-apt">${state.updates.map((u) => { const pkgName = String(u).trim().split(/[\s/]+/)[0]; return `<tr><td><code>${esc(u)}</code></td><td><button type="button" class="btn-secondary btn-xs" data-apt-changelog="${esc(pkgName)}">Changelog</button></td></tr>`; }).join("") || `<tr><td colspan="2">System is up to date.</td></tr>`}</tbody></table></div>
         ${state.upgrading || state.upgradeLog.length ? `<div style="margin-top:12px;"><div class="metric-label"><span>Live Upgrade Log (systemd-run)</span><span>${state.upgrading ? "Running" : "Last Run"}</span></div><div class="shell-box" data-scroll-key="node-upgrade-log" data-auto-follow="1" style="height:200px;">${esc(state.upgradeLog.join("\n") || "Starting apt-get upgrade...")}</div></div>` : ""}</section>` : ""}
@@ -286,7 +286,7 @@ export function renderNodeView(t, host, toolbar) {
           </div></div>
           <form id="apt-repo-form" class="field-row" style="margin-bottom:10px;align-items:end;">
             <div class="field-group" style="margin:0;flex:1;"><label>APT Line (deb ...)</label><input name="line" required placeholder="deb http://deb.debian.org/debian trixie main contrib non-free-firmware" /></div>
-            <div class="field-group" style="margin:0;"><label>List File Name</label><input name="filename" placeholder="cero-custom" /></div>
+            <div class="field-group" style="margin:0;"><label>List File Name</label><input name="filename" placeholder="timely-custom" /></div>
             <button type="submit" class="btn-secondary">Add Repository</button>
           </form>
           <div class="table-wrap"><table><thead><tr><th>Enabled</th><th>Type</th><th>URI</th><th>Suites</th><th>Components</th><th>File</th><th>Toggle</th></tr></thead>
@@ -332,7 +332,7 @@ export function renderNodeView(t, host, toolbar) {
         ${csub === "cephfs" ? `<section class="panel"><div class="panel-head"><h2>CephFS / Metadata Servers (MDS)</h2>${c.installed ? `<button type="button" class="btn-primary btn-sm" data-quick-modal="ceph-fs-add" data-modal-title="Create CephFS">Create CephFS</button>` : ""}</div>
           ${c.installed ? `<template data-modal-tpl="ceph-fs-add"><form id="ceph-fs-form" class="field-row" style="align-items:end;"><div class="field-group" style="margin:0;"><label>Create CephFS (MDS + Shared Storage)</label><input name="name" required placeholder="cephfs" /></div><button type="submit" class="btn-primary">Create CephFS</button></form></template>` : `<p class="helper-text">Install Ceph in the Status tab to create CephFS.</p>`}
           <div class="shell-box" style="height:180px;">${esc(String(c.summary || "").split("\n").filter((ln) => /mds|fs:|cephfs/i.test(ln)).join("\n") || "No active CephFS / MDS entries reported.")}</div></section>` : ""}
-        ${csub === "rgw" ? `<section class="panel"><div class="panel-head"><h2>Ceph Object Gateway (RGW / S3)</h2><span class="status-tag status-stopped">Not in PVE 9 / Cero VE</span></div>
+        ${csub === "rgw" ? `<section class="panel"><div class="panel-head"><h2>Ceph Object Gateway (RGW / S3)</h2><span class="status-tag status-stopped">Not in PVE 9 / TimelyVE</span></div>
           <p class="helper-text">Proxmox VE 9.3.1 does not ship a Ceph RGW module in its Web UI or API2 either. For S3 object backups, configure an external S3/MinIO/R2 endpoint under Datacenter -&gt; Backup -&gt; Remote Backup Target.</p></section>` : ""}
         ${csub === "log" ? `<section class="panel"><div class="panel-head"><h2>Ceph CRUSH Tree &amp; Cluster Logs</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="ceph-diag-refresh-btn">Refresh Logs</button><button type="button" class="btn-secondary btn-sm" id="ceph-diag-btn">Pop-out Modal</button></div></div>
           <div class="shell-box" data-scroll-key="node-ceph-diag" style="height:320px;">${esc(cd ? (cd.installed ? `=== ceph osd tree ===\n${cd.crush || "(empty)"}\n\n=== ceph log last 30 ===\n${cd.logs || "(empty)"}` : (cd.message || "Ceph CLI not installed on host.")) : "Click 'Refresh Logs' to load CRUSH tree and cluster log.")}</div></section>` : ""}`;
@@ -357,7 +357,7 @@ export function renderNodeView(t, host, toolbar) {
         <tbody>${(state.sriov?.mdev || []).map((m) => `<tr><td><code>${esc(m.uuid)}</code></td><td><code>${esc(m.parent)}</code></td><td><code>${esc(m.mdev_type)}</code></td></tr>`).join("") || `<tr><td colspan="3">No active mediated devices (vGPU/mdev).</td></tr>`}</tbody></table></div></section>`;
     } else if (state.tab === "smb") {
       const s = state.smb || { installed: false, active: false, shares: [], users: [] };
-      const hostIp = window.location.hostname || "cerove";
+      const hostIp = window.location.hostname || "timelyve";
       html = `<section class="panel">
         <div class="panel-head">
           <h2>NAS / SMB Shares (Samba)</h2>
@@ -371,7 +371,7 @@ export function renderNodeView(t, host, toolbar) {
         <p class="helper-text">Windows / Mac / Mobile Path: <code>\\\\${esc(hostIp)}\\&lt;share-name&gt;</code> &nbsp;|&nbsp; Workgroup: <code>WORKGROUP</code></p>
         ${state.openDrawer === "smb-add" ? `<form id="smb-share-form" class="drawer-form field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>Share Name</label><input name="name" required placeholder="media" /></div>
-          <div class="field-group" style="margin:0;"><label>Directory / Mounted Disk</label><input name="path" required placeholder="/mnt/cero-disks/media" list="mounted-paths-list" /><datalist id="mounted-paths-list">${state.pools.map((p) => `<option value="${esc(p.mountpoint)}"></option>`).join("")}</datalist></div>
+          <div class="field-group" style="margin:0;"><label>Directory / Mounted Disk</label><input name="path" required placeholder="/mnt/timely-disks/media" list="mounted-paths-list" /><datalist id="mounted-paths-list">${state.pools.map((p) => `<option value="${esc(p.mountpoint)}"></option>`).join("")}</datalist></div>
           <div class="field-group" style="margin:0;"><label>Access</label><select name="guest_ok"><option value="1">Public (Guest)</option><option value="0">Private (SMB User)</option></select></div>
           <div class="field-group" style="margin:0;"><label>Permission</label><select name="read_only"><option value="0">Read / Write</option><option value="1">Read Only</option></select></div>
           <div class="field-group" style="margin:0;"><label>Valid Users (if Private)</label><input name="valid_users" placeholder="nasadmin" /></div>

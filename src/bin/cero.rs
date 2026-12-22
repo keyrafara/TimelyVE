@@ -33,7 +33,7 @@ async fn main() -> ExitCode {
         "status" => {
             let t = collect_telemetry();
             println!(
-                "Cero VE v{} | host={} | kernel={} | cpu={:.1}% ({} cores) | mem={}/{} MiB | kvm={}",
+                "TimelyVE v{} | host={} | kernel={} | cpu={:.1}% ({} cores) | mem={}/{} MiB | kvm={}",
                 env!("CARGO_PKG_VERSION"),
                 t.hostname,
                 t.kernel,
@@ -649,7 +649,7 @@ fn parse_id(raw: Option<&String>) -> Result<u32, String> {
 
 fn print_help() {
     println!(
-        "cero v{} - Official Cero VE Administration CLI (replaces qm/pct/pvesm/pvecm)\n\n\
+        "cero v{} - Official TimelyVE Administration CLI (replaces qm/pct/pvesm/pvecm)\n\n\
          Commands:\n\
          \x20 cero status\n\
          \x20 cero vm [list|start|stop|shutdown|pause|resume|reset|hibernate|move-disk|delete|snapshot|clone|migrate|backup] ...\n\

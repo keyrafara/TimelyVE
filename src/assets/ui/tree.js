@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222n";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222o";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -11,7 +11,7 @@ function setHtmlIfChanged(el, html) {
 }
 
 export function renderTree() {
-  const host = state.telemetry?.hostname || "cerove";
+  const host = state.telemetry?.hostname || "timelyve";
   const q = state.search.toLowerCase();
   const matchGuest = (id, name, tags) => !q || String(name).toLowerCase().includes(q) || String(id).includes(q) || (tags || []).some((tg) => tg.toLowerCase().includes(q));
   const vms = state.vms.filter((v) => matchGuest(v.id, v.name, v.tags));
@@ -429,7 +429,7 @@ export function renderContextNav() {
 }
 
 export function renderTasksDock() {
-  const localHost = state.telemetry?.hostname || "cerove";
+  const localHost = state.telemetry?.hostname || "timelyve";
   const list = (state.clusterTasks && state.clusterTasks.length) ? state.clusterTasks : state.tasks;
   const runningCount = list.filter((t) => String(t.status || "").toLowerCase() === "running").length;
   document.querySelectorAll("[data-dock-tab]").forEach((b) => {
@@ -440,7 +440,7 @@ export function renderTasksDock() {
   });
   if (state.dockTab === "log") {
     const logs = list.slice(0, 20).map(
-      (t) => `<tr><td>${formatTime(t.started_at)}</td><td>${esc(t.node || localHost)}</td><td>cero-daemon</td><td><code>${esc(t.action)}</code> on <code>${esc(t.target)}</code> -> ${esc(t.status)} ${esc(t.output || "")}</td></tr>`
+      (t) => `<tr><td>${formatTime(t.started_at)}</td><td>${esc(t.node || localHost)}</td><td>panel daemon</td><td><code>${esc(t.action)}</code> on <code>${esc(t.target)}</code> -> ${esc(t.status)} ${esc(t.output || "")}</td></tr>`
     );
     setHtmlIfChanged($("#dock-tasks-body"), `
       <table>
@@ -470,9 +470,9 @@ export function renderTasksDock() {
 export function initSplitters() {
   const shell = $("#app-shell");
   if (!shell) return;
-  const savedTree = localStorage.getItem("cero-w-tree");
-  const savedCtx = localStorage.getItem("cero-w-ctx");
-  const savedDock = localStorage.getItem("cero-h-dock");
+  const savedTree = localStorage.getItem("timely-w-tree");
+  const savedCtx = localStorage.getItem("timely-w-ctx");
+  const savedDock = localStorage.getItem("timely-h-dock");
   if (savedTree) shell.style.setProperty("--tree-w", savedTree);
   if (savedCtx) shell.style.setProperty("--ctx-w", savedCtx);
   if (savedDock) shell.style.setProperty("--dock-h", savedDock);
@@ -495,9 +495,9 @@ export function initSplitters() {
       el.addEventListener("pointerup", onUp);
     });
   };
-  wireDrag($("#split-tree"), "x", "--tree-w", "cero-w-tree", 160, 420, (e) => e.clientX);
-  wireDrag($("#split-ctx"), "x", "--ctx-w", "cero-w-ctx", 140, 320, (e) => e.clientX - parseInt(getComputedStyle(shell).getPropertyValue("--tree-w"), 10) - 4);
-  wireDrag($("#split-dock"), "y", "--dock-h", "cero-h-dock", 70, 360, (e) => window.innerHeight - e.clientY);
+  wireDrag($("#split-tree"), "x", "--tree-w", "timely-w-tree", 160, 420, (e) => e.clientX);
+  wireDrag($("#split-ctx"), "x", "--ctx-w", "timely-w-ctx", 140, 320, (e) => e.clientX - parseInt(getComputedStyle(shell).getPropertyValue("--tree-w"), 10) - 4);
+  wireDrag($("#split-dock"), "y", "--dock-h", "timely-h-dock", 70, 360, (e) => window.innerHeight - e.clientY);
 }
 
 export function renderSearchPopover(query) {
@@ -509,7 +509,7 @@ export function renderSearchPopover(query) {
     pop.innerHTML = "";
     return;
   }
-  const host = state.telemetry?.hostname || "cerove";
+  const host = state.telemetry?.hostname || "timelyve";
   const results = [];
   if (host.toLowerCase().includes(q) || "node".includes(q)) {
     results.push({ scope: "node", id: host, badge: "Node", label: host, sub: "Local Hypervisor Node" });

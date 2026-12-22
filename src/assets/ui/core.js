@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261222n";
+import { showToast } from "./components.js?v=20261222o";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -222,7 +222,7 @@ export function getCpuModelOptions(current = "") {
 export function applyUiLang(lang) {
   state.uiLang = lang === "id" ? "id" : "en";
   document.documentElement.lang = state.uiLang;
-  try { localStorage.setItem("cero-lang", state.uiLang); } catch {}
+  try { localStorage.setItem("timely-lang", state.uiLang); } catch {}
   const isId = state.uiLang === "id";
   const map = isId
     ? {
@@ -235,7 +235,7 @@ export function applyUiLang(lang) {
         "usm-title": "Setelan Saya",
         "usm-reset-layout-btn": "Reset Tata Letak",
         "usm-save-btn": "Simpan",
-        "login-title": "Login Cero VE",
+        "login-title": "Login Timely Cloud",
         "login-user-label": "Pengguna:",
         "login-pass-label": "Kata sandi:",
         "login-realm-label": "Realm:",
@@ -260,7 +260,7 @@ export function applyUiLang(lang) {
         "usm-title": "My Settings",
         "usm-reset-layout-btn": "Reset Layout",
         "usm-save-btn": "Save",
-        "login-title": "Cero VE Login",
+        "login-title": "Timely Cloud Login",
         "login-user-label": "User name:",
         "login-pass-label": "Password:",
         "login-realm-label": "Realm:",
@@ -747,7 +747,7 @@ const I18N_ID = {
   "No services reported.": "Tidak ada layanan terlapor.",
   "No user groups created.": "Belum ada grup pengguna.",
   "System is up to date.": "Sistem sudah mutakhir.",
-  "Not in PVE 9 / Cero VE": "Tidak ada di PVE 9 / Cero VE",
+  "Not in PVE 9 / TimelyVE": "Tidak ada di PVE 9 / TimelyVE",
   "Create OSD on Block Device": "Buat OSD pada Block Device",
   "Create RBD Pool": "Buat Pool RBD",
   "Create CephFS (MDS + Shared Storage)": "Buat CephFS (MDS + Penyimpanan Bersama)",
@@ -766,7 +766,7 @@ const I18N_ID = {
   "Security Key": "Kunci Keamanan",
   "User name": "Nama pengguna",
   "Save User name": "Simpan nama pengguna",
-  "Cero VE Login": "Login Cero VE",
+  "Timely Cloud Login": "Login Timely Cloud",
   "Add PBS Job": "Tambah Job PBS",
   "Add ESXi Source": "Tambah Sumber ESXi",
   "Browse VMs": "Lihat VM",
@@ -832,7 +832,7 @@ const I18N_ID = {
   "Ceph OSDs (Object Storage Daemons)": "OSD Ceph (Daemon Penyimpanan Objek)",
   "Ceph RBD Pools": "Pool RBD Ceph",
   "CephFS / Metadata Servers (MDS)": "CephFS / Server Metadata (MDS)",
-  "Cero VE Help": "Bantuan Cero VE",
+  "TimelyVE Help": "Bantuan TimelyVE",
   "Certificate Chain (PEM)": "Rantai Sertifikat (PEM)",
   "Challenge": "Tantangan",
   "Checksum": "Checksum",
@@ -1189,7 +1189,7 @@ const I18N_ID = {
   "UI Language": "Bahasa UI",
   "Update": "Perbarui",
   "Upload Backup": "Unggah Cadangan",
-  "Upload Backup (.tar.zst / .vma.zst / .vma / .enc - Proxmox VM & LXC + Cero VE)": "Unggah Cadangan (.tar.zst / .vma.zst / .vma / .enc - Proxmox VM & LXC + Cero VE)",
+  "Upload Backup (.tar.zst / .vma.zst / .vma / .enc - Proxmox VM & LXC + TimelyVE)": "Unggah Cadangan (.tar.zst / .vma.zst / .vma / .enc - Proxmox VM & LXC + TimelyVE)",
   "Upload CT Template (.tar.xz / .tar.gz / .tar.zst)": "Unggah Templat CT (.tar.xz / .tar.gz / .tar.zst)",
   "Upload Custom Certificate (PEM)": "Unggah Sertifikat Kustom (PEM)",
   "Upload ISO": "Unggah ISO",
@@ -1325,7 +1325,7 @@ export function enhanceDataTables(root) {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             state.colWidths[tblKey] = { ...(state.colWidths[tblKey] || {}), [idx]: lastW };
-            saveUiPref("cero-col-widths", state.colWidths);
+            saveUiPref("timely-col-widths", state.colWidths);
           };
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);
@@ -1377,7 +1377,7 @@ export function enhanceDataTables(root) {
             else if (ths.length - cur.size > 1) cur.add(idx);
             else { cb.checked = true; return; }
             state.hiddenCols[tblKey] = [...cur].sort((a, b) => a - b);
-            saveUiPref("cero-hidden-cols", state.hiddenCols);
+            saveUiPref("timely-hidden-cols", state.hiddenCols);
             applyHiddenCols(table, tblKey);
           });
           const sp = document.createElement("span");
@@ -1416,7 +1416,7 @@ export function renderHelpContent(scopeType, tab) {
     "dc:permissions": "Atur user, grup, API token, realm (LDAP/AD/OIDC), role RBAC, 2FA TOTP, dan ACL per-objek (termasuk /sdn/zones/localnetwork).",
     "node:summary": "Pantau CPU, Memory, Disk, Power Usage, serta grafik real-time per node.",
     "node:network": "Ubah interface/bridge/bond/VLAN secara bertahap. Perubahan aktif setelah menekan Apply Configuration (ifreload).",
-    "node:updates": "Kelola repositori APT Debian/Cero VE, cek riwayat APT, changelog paket, dan jalankan pembaruan sistem.",
+    "node:updates": "Kelola repositori APT Debian/TimelyVE, cek riwayat APT, changelog paket, dan jalankan pembaruan sistem.",
     "node:syslog": "Lihat log journalctl host. Auto-refresh menahan posisi scroll saat membaca log lama.",
     "storage:backups": "Pulihkan, cek konfigurasi, kunci proteksi, verifikasi integritas arsip (Verify), enkripsi AES-256, atau sinkronisasi ke remote.",
     "peernode:summary": "Kelola node cluster peer lewat proxy API terenkripsi. Edit DNS/Timezone, bridge jaringan, firewall, dan guest langsung dari panel ini.",
@@ -1462,7 +1462,7 @@ export const FW_MACROS = [
   ["HTTP_HTTPS", "HTTP+HTTPS (80,443)"],
   ["Ping", "Ping (ICMP/v6)"],
   ["DNS", "DNS (53/tcp+udp)"],
-  ["CeroVE", "Cero VE (8006/tcp)"],
+  ["TimelyVE", "TimelyVE (8006/tcp)"],
   ["SMB", "SMB (445/tcp)"],
   ["NFS", "NFS (2049/tcp)"],
   ["NTP", "NTP (123/udp)"],
@@ -1553,21 +1553,21 @@ export function esc(s) {
     .replaceAll("'", "&#39;");
 }
 
-export function openCeroDialog({ title = "Confirm", message = "", mode = "confirm", defaultValue = "", inputLabel = "", expectedId = "", actionLabel = "" }) {
-  const dlg = $("#cero-dialog");
+export function openTimelyDialog({ title = "Confirm", message = "", mode = "confirm", defaultValue = "", inputLabel = "", expectedId = "", actionLabel = "" }) {
+  const dlg = $("#timely-dialog");
   if (!dlg) {
     if (mode === "alert") return Promise.resolve(true);
     return Promise.resolve(mode === "prompt" ? defaultValue : true);
   }
   return new Promise((resolve) => {
-    const titleEl = $("#cero-dialog-title");
-    const msgEl = $("#cero-dialog-msg");
-    const inpWrap = $("#cero-dialog-input-wrap");
-    const inpLbl = $("#cero-dialog-input-lbl");
-    const inp = $("#cero-dialog-input");
-    const cancelBtn = $("#cero-dialog-cancel");
-    const okBtn = $("#cero-dialog-ok");
-    const xBtn = $("#cero-dialog-x");
+    const titleEl = $("#timely-dialog-title");
+    const msgEl = $("#timely-dialog-msg");
+    const inpWrap = $("#timely-dialog-input-wrap");
+    const inpLbl = $("#timely-dialog-input-lbl");
+    const inp = $("#timely-dialog-input");
+    const cancelBtn = $("#timely-dialog-cancel");
+    const okBtn = $("#timely-dialog-ok");
+    const xBtn = $("#timely-dialog-x");
     const needId = mode === "confirm-id";
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
@@ -1595,7 +1595,7 @@ export function openCeroDialog({ title = "Confirm", message = "", mode = "confir
       cancelBtn?.removeEventListener("click", onCancel);
       xBtn?.removeEventListener("click", onCancel);
       inp?.removeEventListener("input", onInput);
-      $("#cero-dialog-form")?.removeEventListener("submit", onSubmit);
+      $("#timely-dialog-form")?.removeEventListener("submit", onSubmit);
       if (okBtn) {
         okBtn.disabled = false;
         okBtn.classList.remove("btn-danger");
@@ -1613,7 +1613,7 @@ export function openCeroDialog({ title = "Confirm", message = "", mode = "confir
     };
     const onCancel = () => finish(mode === "prompt" ? null : false);
     const onClose = () => finish(mode === "prompt" ? null : false);
-    $("#cero-dialog-form")?.addEventListener("submit", onSubmit);
+    $("#timely-dialog-form")?.addEventListener("submit", onSubmit);
     inp?.addEventListener("input", onInput);
     cancelBtn?.addEventListener("click", onCancel);
     xBtn?.addEventListener("click", onCancel);
@@ -1626,17 +1626,17 @@ export function openCeroDialog({ title = "Confirm", message = "", mode = "confir
 
 // Call sites pass (title, message) — keep this order.
 export function uiAlert(title, message = "") {
-  return openCeroDialog({ title: String(title ?? "Notice"), message: String(message ?? ""), mode: "alert" });
+  return openTimelyDialog({ title: String(title ?? "Notice"), message: String(message ?? ""), mode: "alert" });
 }
 export function uiConfirm(title, message = "") {
-  return openCeroDialog({ title: String(title ?? "Confirm Action"), message: String(message ?? ""), mode: "confirm" });
+  return openTimelyDialog({ title: String(title ?? "Confirm Action"), message: String(message ?? ""), mode: "confirm" });
 }
 export function uiConfirmId(message, expectedId, title = "Confirm Destruction", actionLabel = "Remove") {
-  return openCeroDialog({ title, message: String(message ?? ""), mode: "confirm-id", expectedId: String(expectedId ?? ""), actionLabel });
+  return openTimelyDialog({ title, message: String(message ?? ""), mode: "confirm-id", expectedId: String(expectedId ?? ""), actionLabel });
 }
 // Call sites pass (title, message, defaultValue) — keep this order.
 export function uiPrompt(title, message = "", defaultValue = "") {
-  return openCeroDialog({ title: String(title ?? "Input Required"), message: String(message ?? ""), mode: "prompt", defaultValue });
+  return openTimelyDialog({ title: String(title ?? "Input Required"), message: String(message ?? ""), mode: "prompt", defaultValue });
 }
 
 export function flash(msg, isErr = false) {
@@ -1697,7 +1697,7 @@ export async function api(path, method = "GET", body = null) {
         state.authChecked = true;
         state.authed = false;
         state.clusterPeers = [];
-        try { sessionStorage.removeItem("cero-cluster-peers"); } catch {}
+        try { sessionStorage.removeItem("timely-cluster-peers"); } catch {}
         _onAuthErr();
       }
       throw new Error("AUTH_REQUIRED");
@@ -1895,7 +1895,7 @@ export function renderMarkdown(raw = "") {
 }
 
 export function getNotesKey() {
-  return `cero-notes:${state.scopeType}:${state.scopeId}`;
+  return `timely-notes:${state.scopeType}:${state.scopeId}`;
 }
 
 
@@ -2021,7 +2021,7 @@ export function renderNotesPanel() {
 }
 
 export function getTagColorMap() {
-  const raw = state.notes["cero-tag-colors"] ?? localStorage.getItem("cero-tag-colors") ?? "";
+  const raw = state.notes["timely-tag-colors"] ?? localStorage.getItem("timely-tag-colors") ?? "";
   const map = {};
   for (const part of String(raw).split(",")) {
     const [k, c] = part.split(":");
@@ -2083,27 +2083,27 @@ export function bytesToB64u(buf) {
 
 export function loadUiPrefs() {
   try {
-    const dock = localStorage.getItem("cero-dock-collapsed");
+    const dock = localStorage.getItem("timely-dock-collapsed");
     if (dock !== null) {
       state.dockCollapsed = JSON.parse(dock) === true;
       $("#app-shell")?.classList.toggle("dock-collapsed", state.dockCollapsed);
     }
-    const tv = localStorage.getItem("cero-tree-view");
+    const tv = localStorage.getItem("timely-tree-view");
     if (tv && ["server", "storage", "tag", "folder", "pool"].includes(tv)) {
       state.treeView = tv;
       if ($("#tree-view-select")) $("#tree-view-select").value = tv;
     }
-    const tc = JSON.parse(localStorage.getItem("cero-tree-collapsed") || "null");
+    const tc = JSON.parse(localStorage.getItem("timely-tree-collapsed") || "null");
     if (tc && typeof tc === "object" && !Array.isArray(tc)) state.collapsedNodes = tc;
-    const cc = JSON.parse(localStorage.getItem("cero-ctx-expanded") || "null");
+    const cc = JSON.parse(localStorage.getItem("timely-ctx-expanded") || "null");
     if (cc && typeof cc === "object" && !Array.isArray(cc)) state.expandedCtxGroups = cc;
-    const lang = localStorage.getItem("cero-lang");
+    const lang = localStorage.getItem("timely-lang");
     if (lang === "id" || lang === "en") applyUiLang(lang);
-    const pcon = localStorage.getItem("cero-pref-console");
+    const pcon = localStorage.getItem("timely-pref-console");
     if (pcon === "novnc" || pcon === "xtermjs") state.prefConsole = pcon;
-    const hc = JSON.parse(localStorage.getItem("cero-hidden-cols") || "null");
+    const hc = JSON.parse(localStorage.getItem("timely-hidden-cols") || "null");
     if (hc && typeof hc === "object" && !Array.isArray(hc)) state.hiddenCols = hc;
-    const cw = JSON.parse(localStorage.getItem("cero-col-widths") || "null");
+    const cw = JSON.parse(localStorage.getItem("timely-col-widths") || "null");
     if (cw && typeof cw === "object" && !Array.isArray(cw)) state.colWidths = cw;
   } catch {}
 }

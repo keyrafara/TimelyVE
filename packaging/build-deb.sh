@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Timely Cloud .deb (package name stays cero-ve-native for
+# Build the Timely Cloud .deb (internal package name unchanged for
 # drop-in upgrades; branding lives in the metadata and panel).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,7 +22,7 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/cero-ve-native/copyright"
 cat > "$STAGE/usr/share/doc/cero-ve-native/changelog.Debian" <<EOF
 cero-ve-native (${VERSION}) trixie; urgency=medium
 
-  * Timely Cloud release based on upstream Cero VE v1.0.4.
+  * TimelyVE release for Timely Cloud.
   * WebAuthn/FIDO2 + two-step TFA login, SPICE ticket proxy, ESXi import,
     PBS jobs, CA pinning, LDAP/AD sync, PVE9 API batch 12.
   * Timely Cloud UI/brand, verified scheduled backups, node-power

@@ -152,10 +152,10 @@ pub fn list_services() -> Vec<ServiceStatus> {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_else(|_| "unknown".into());
             let desc = match name {
-                "cero-proxy" => "Cero VE API & Web UI Proxy (:8006)",
-                "cero-daemon" => "Cero VE Core Hypervisor Daemon (127.0.0.1:85)",
-                "cero-statd" => "Cero VE Telemetry Collector",
-                "cero-ha" => "Cero VE HA Watchdog & Scheduler",
+                "cero-proxy" => "TimelyVE API & Web UI Proxy (:8006)",
+                "cero-daemon" => "TimelyVE Core Hypervisor Daemon (127.0.0.1:85)",
+                "cero-statd" => "TimelyVE Telemetry Collector",
+                "cero-ha" => "TimelyVE HA Watchdog & Scheduler",
                 "lxcfs" => "LXC Resource Virtualization (/proc & /sys)",
                 "ssh" => "OpenSSH Server",
                 "nftables" => "Netfilter Firewall",
@@ -563,7 +563,7 @@ pub async fn dispatch_notification_filtered(
     let targets = resolve_notification_targets(&cfg, title, message, target_filter, matcher_name)?;
     let rendered_subject = {
         let s = render_notify_template(&cfg.subject_template, title, message);
-        if s.is_empty() { format!("[Cero VE] {title}") } else { s }
+        if s.is_empty() { format!("[TimelyVE] {title}") } else { s }
     };
     let rendered_body = {
         let b = render_notify_template(&cfg.body_template, title, message);
@@ -1163,7 +1163,7 @@ pub fn push_external_metrics(snap: &crate::telemetry::NodeTelemetry, ts: u64) {
             if let Some(addr) = addrs.next() {
                 if let Ok(mut sock) = std::net::TcpStream::connect_timeout(&addr, timeout) {
                     let _ = sock.set_write_timeout(Some(timeout));
-                    let pfx = if cfg.prefix.trim().is_empty() { "cerove" } else { cfg.prefix.trim() };
+                    let pfx = if cfg.prefix.trim().is_empty() { "timelyve" } else { cfg.prefix.trim() };
                     let payload = format!(
                         "{pfx}.{}.cpu {} {ts}\n{pfx}.{}.mem_used {} {ts}\n",
                         snap.hostname, snap.cpu_usage_pct, snap.hostname, snap.mem_used_bytes

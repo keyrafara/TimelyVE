@@ -121,7 +121,7 @@ pub async fn install_samba() -> Result<(), String> {
 
 pub fn render_smb_conf(shares: &[SmbShare]) -> String {
     let mut conf = String::from(
-        "[global]\n   workgroup = WORKGROUP\n   server string = Cero VE NAS\n   security = user\n   map to guest = Bad User\n   dns proxy = no\n",
+        "[global]\n   workgroup = WORKGROUP\n   server string = TimelyVE NAS\n   security = user\n   map to guest = Bad User\n   dns proxy = no\n",
     );
     for s in shares {
         conf.push_str(&format!(

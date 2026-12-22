@@ -690,7 +690,7 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
                 Line::from(""),
                 Line::from(Span::styled("Welcome to Timely Cloud Installer", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
                 Line::from(""),
-                Line::from("• Engine     : Timely Cloud (100% Rust KVM/QEMU + LXC, based on Cero VE)"),
+                Line::from("• Engine     : Timely Cloud (100% Rust KVM/QEMU + LXC, TimelyVE engine)"),
                 Line::from("• Web UI     : Timely Cloud panel on https://<IP>:8006"),
                 Line::from(format!("• Hostname   : {} (fixed)", app.hostname)),
                 Line::from(format!("• Network    : Automatic vmbr0 bridge via {}", app.nic_name)),

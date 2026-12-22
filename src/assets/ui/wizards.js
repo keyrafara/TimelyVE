@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261222n";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261222n";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261222o";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261222o";
 
 // Default guest bridge: vmbr1 (isolated guest network) when present,
 // otherwise the first bridge (vmbr0 on a plain install).
@@ -240,7 +240,7 @@ export function bindWizards(ctx) {
     const cur = document.documentElement.getAttribute("data-theme");
     const next = cur === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("cero-native-theme", next);
+    localStorage.setItem("timely-native-theme", next);
     const tbtn = $("#toggle-theme-btn");
     if (tbtn) tbtn.setAttribute("aria-checked", next === "dark" ? "true" : "false");
   });
@@ -284,7 +284,7 @@ export function bindWizards(ctx) {
   });
 
   function clusterNodeOptions(selectedNode = "") {
-    const localHost = state.telemetry?.hostname || "cerove";
+    const localHost = state.telemetry?.hostname || "timelyve";
     const defNode = selectedNode || (state.scopeType === "peernode" ? state.scopeId : localHost);
     const nodes = [localHost, ...(state.clusterPeers || []).filter((p) => p.online).map((p) => p.name)];
     return [...new Set(nodes)].map((n) => `<option value="${esc(n)}" ${n === defNode ? "selected" : ""}>${esc(n)}</option>`).join("");
@@ -303,7 +303,7 @@ export function bindWizards(ctx) {
   }
 
   async function loadVmWizardNodeResources(targetNode) {
-    const localHost = state.telemetry?.hostname || "cerove";
+    const localHost = state.telemetry?.hostname || "timelyve";
     const isPeer = Boolean(targetNode && targetNode !== localHost);
     const peer = isPeer ? (state.clusterPeers || []).find((p) => p.name === targetNode) : null;
     const bridges = peer?.telemetry?.bridges?.length ? peer.telemetry.bridges : (state.telemetry?.bridges || ["vmbr0"]);
@@ -322,7 +322,7 @@ export function bindWizards(ctx) {
   }
 
   async function loadCtWizardNodeResources(targetNode) {
-    const localHost = state.telemetry?.hostname || "cerove";
+    const localHost = state.telemetry?.hostname || "timelyve";
     const isPeer = Boolean(targetNode && targetNode !== localHost);
     const peer = isPeer ? (state.clusterPeers || []).find((p) => p.name === targetNode) : null;
     const bridges = peer?.telemetry?.bridges?.length ? peer.telemetry.bridges : (state.telemetry?.bridges || ["vmbr0"]);
@@ -347,7 +347,7 @@ export function bindWizards(ctx) {
       state.rpools = rp.data || [];
     }
     if ($("#vm-node")) $("#vm-node").innerHTML = clusterNodeOptions(overrideNode);
-    const selNode = $("#vm-node")?.value || state.telemetry?.hostname || "cerove";
+    const selNode = $("#vm-node")?.value || state.telemetry?.hostname || "timelyve";
     await loadVmWizardNodeResources(selNode);
     if ($("#vm-rpool")) $("#vm-rpool").innerHTML = [`<option value="">None</option>`, ...state.rpools.map((r) => `<option value="${esc(r.id)}">${esc(r.id)}</option>`)].join("");
     const isoRadio = $("#create-vm-form")?.querySelector('input[name="os_media"][value="iso"]');
@@ -387,7 +387,7 @@ export function bindWizards(ctx) {
       state.rpools = rp.data || [];
     }
     if ($("#ct-node")) $("#ct-node").innerHTML = clusterNodeOptions(overrideNode);
-    const selNode = $("#ct-node")?.value || state.telemetry?.hostname || "cerove";
+    const selNode = $("#ct-node")?.value || state.telemetry?.hostname || "timelyve";
     await loadCtWizardNodeResources(selNode);
     if ($("#ct-rpool")) $("#ct-rpool").innerHTML = [`<option value="">None</option>`, ...state.rpools.map((r) => `<option value="${esc(r.id)}">${esc(r.id)}</option>`)].join("");
     $("#ct-error").hidden = true;
@@ -428,7 +428,7 @@ export function bindWizards(ctx) {
         ["Network", (() => {
           const nm = String(fd.get("net_mode") || "bridge");
           if (nm === "none") return "None (No NIC)";
-          const brLabel = nm === "nat" ? "NAT (ceronat0)" : `${fd.get("bridge")}${fd.get("vlan") ? ` (VLAN ${fd.get("vlan")})` : ""}`;
+          const brLabel = nm === "nat" ? "NAT" : `${fd.get("bridge")}${fd.get("vlan") ? ` (VLAN ${fd.get("vlan")})` : ""}`;
           return `${brLabel} · ${fd.get("ct_ip4_mode") === "static" && fd.get("ip_cidr") ? `${fd.get("ip_cidr")} gw ${fd.get("gateway") || "-"}` : "DHCP"}${fd.get("ipv6_cidr") ? ` · IPv6 ${fd.get("ipv6_cidr")}` : ""}${fd.get("rate_mbps") ? ` · ${fd.get("rate_mbps")} MB/s` : ""}`;
         })()],
         ["DNS", `${fd.get("searchdomain") ? `domain=${fd.get("searchdomain")} ` : ""}${fd.get("dns") || "Host default"}`],
@@ -495,7 +495,7 @@ export function bindWizards(ctx) {
     const startAfter = fd.get("start_after") === "1";
     const ui = createStageUI("#vm-create-progress", finishBtn, startAfter);
     try {
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const targetNode = String(fd.get("node") || localHost).trim();
       const isPeer = targetNode && targetNode !== localHost;
       const idRaw = String(fd.get("id") || "").trim();
@@ -570,7 +570,7 @@ export function bindWizards(ctx) {
     const startAfter = fd.get("start_after") === "1";
     const ui = createStageUI("#ct-create-progress", finishBtn, startAfter);
     try {
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const targetNode = String(fd.get("node") || localHost).trim();
       const isPeer = targetNode && targetNode !== localHost;
       const name = String(fd.get("name") || "").trim();

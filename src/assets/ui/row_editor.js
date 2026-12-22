@@ -1,6 +1,6 @@
 // Proxmox-style single-property / per-row editor modal
 
-import { $, api, esc, flash, formatBytes, getCpuModelOptions, state, syncCtNetModeFields, syncVmNetModeFields } from "./core.js?v=20261222n";
+import { $, api, esc, flash, formatBytes, getCpuModelOptions, state, syncCtNetModeFields, syncVmNetModeFields } from "./core.js?v=20261222o";
 
 const NIC_MODELS = ["virtio", "e1000", "vmxnet3", "rtl8139"];
 
@@ -118,7 +118,7 @@ function buildCtEditor(ct, kind, key) {
     const ip4 = ct?.config_ipv4 || (ct?.ipv4 && ct.ipv4 !== "-" ? ct.ipv4 : "");
     const ip6 = ct?.config_ipv6 || (ct?.ipv6 && ct.ipv6 !== "-" ? ct.ipv6 : "");
     return ["Edit: CT Network (net0)", [
-      fg("Network Mode", `<select name="net_mode">${opt("bridge", "Bridge (LAN)", mode)}${opt("nat", "NAT (ceronat0)", mode)}${opt("none", "None (No NIC)", mode)}</select>`),
+      fg("Network Mode", `<select name="net_mode">${opt("bridge", "Bridge (LAN)", mode)}${opt("nat", "NAT", mode)}${opt("none", "None (No NIC)", mode)}</select>`),
       fg("Bridge", `<select name="bridge">${bridges.map((b) => opt(b, b, ct?.bridge || "vmbr0")).join("")}</select>`),
       fg("IPv4 / CIDR (blank = DHCP)", `<input name="ip_cidr" value="${esc(ip4)}" placeholder="192.168.100.50/24" />`),
       fg("Gateway (IPv4)", `<input name="gateway" value="${esc(ct?.gw4 || "")}" placeholder="192.168.100.1" />`),

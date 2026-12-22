@@ -447,7 +447,7 @@ pub fn expand_macro(name: &str) -> Option<&'static [(&'static str, &'static str)
         "HTTP_HTTPS" => Some(&[("tcp", "80,443")]),
         "PING" => Some(&[("icmp", "any"), ("icmpv6", "any")]),
         "DNS" => Some(&[("tcp", "53"), ("udp", "53")]),
-        "CEROVE" => Some(&[("tcp", "8006")]),
+        "TIMELYVE" | "CEROVE" => Some(&[("tcp", "8006")]),
         "SMB" => Some(&[("tcp", "445")]),
         "NFS" => Some(&[("tcp", "2049")]),
         "NTP" => Some(&[("udp", "123")]),

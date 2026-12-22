@@ -97,7 +97,7 @@ impl TaskStore {
         let now = now_secs();
         let host = fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "cerove".into());
+            .unwrap_or_else(|_| "timelyve".into());
         let mut guard = self.entries.write().await;
         let seq = TASK_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("UPID:{host}:{now:08X}:{seq:04X}:{action}:{user}");

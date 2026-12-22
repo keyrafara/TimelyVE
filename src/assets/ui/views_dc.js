@@ -1,5 +1,5 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222n";
-import { renderRingGauge } from "./charts.js?v=20261222n";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222o";
+import { renderRingGauge } from "./charts.js?v=20261222o";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -98,7 +98,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="table-wrap" style="margin-bottom:10px;"><table><thead><tr><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="name">Name${sortArrow(state.dcNodesSort, "name")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="status">Status${sortArrow(state.dcNodesSort, "status")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="cpu">CPU${sortArrow(state.dcNodesSort, "cpu")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="mem">Memory${sortArrow(state.dcNodesSort, "mem")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="uptime">Uptime${sortArrow(state.dcNodesSort, "uptime")}</th></tr></thead>
           <tbody>${dcNodeRows}</tbody></table></div>
           <form id="tag-color-form" class="field-row" style="align-items:end;border-top:2px dashed color-mix(in srgb, var(--border) 35%, transparent);padding-top:10px;">
-            <div class="field-group" style="margin:0;flex:1;"><label>Tag Colors (tag:#hex, comma-separated)</label><input name="tag_colors" value="${esc(state.notes["cero-tag-colors"] ?? localStorage.getItem("cero-tag-colors") ?? "")}" placeholder="prod:#dc2626,dev:#2563eb,db:#16a34a" /></div>
+            <div class="field-group" style="margin:0;flex:1;"><label>Tag Colors (tag:#hex, comma-separated)</label><input name="tag_colors" value="${esc(state.notes["timely-tag-colors"] ?? localStorage.getItem("timely-tag-colors") ?? "")}" placeholder="prod:#dc2626,dev:#2563eb,db:#16a34a" /></div>
             <button type="submit" class="btn-secondary btn-sm">Save Tag Styles</button>
           </form>
         </section>
@@ -162,7 +162,7 @@ export function renderDatacenterView(t, host, toolbar) {
             ${
                 !c
                 ? `<div class="action-row"><button type="button" class="btn-secondary btn-sm" id="corosync-conf-btn">Corosync Config</button><form id="create-cluster-form" class="action-row">
-                     <input name="cluster_name" required placeholder="Cluster name (e.g. cero-prod)" />
+                     <input name="cluster_name" required placeholder="Cluster name (e.g. timely-prod)" />
                      <button type="submit" class="btn-primary btn-sm">Create Cluster</button>
                    </form></div>`
                 : `<div class="action-row"><span class="helper-text" style="margin:0;">Quorum: ${esc(quorumLabel)}</span><button type="button" class="btn-secondary btn-sm" id="corosync-conf-btn">Corosync Config</button><button type="button" class="btn-secondary btn-sm" id="sync-cluster-btn">Sync Configs</button><button type="button" class="btn-secondary btn-sm" id="corosync-init-btn">Init Corosync</button></div>`
@@ -180,7 +180,7 @@ export function renderDatacenterView(t, host, toolbar) {
                    </div>
                  </div>
                  <form id="join-node-form" class="field-row" style="margin-bottom:12px;align-items:end;">
-                   <div class="field-group" style="margin:0;"><label for="jn-name">Peer Node Name</label><input id="jn-name" name="name" required placeholder="cerove-02" /></div>
+                   <div class="field-group" style="margin:0;"><label for="jn-name">Peer Node Name</label><input id="jn-name" name="name" required placeholder="timelyve-02" /></div>
                    <div class="field-group" style="margin:0;"><label for="jn-ep">Peer Endpoint</label><input id="jn-ep" name="endpoint" required placeholder="https://192.168.1.51:8006" /></div>
                    <div class="field-group" style="margin:0;"><label for="jn-tok">Join Token (opt.)</label><input id="jn-tok" name="token" placeholder="Paste join token" /></div>
                    <button type="submit" class="btn-primary">Add Peer Node</button>
@@ -189,7 +189,7 @@ export function renderDatacenterView(t, host, toolbar) {
                  <tbody>${c.nodes.map((n) => `<tr><td><strong>${esc(n.name)}</strong></td><td><code>${esc(n.endpoint)}</code></td><td>${esc(n.role)}</td><td><span class="status-tag status-running">${esc(n.status)}</span></td><td>${n.role !== "primary" ? `<button type="button" class="btn-danger btn-xs" data-cluster-rm="${esc(n.name)}">Remove</button>` : "-"}</td></tr>`).join("")}</tbody></table></div>`
               : `<p class="helper-text">No cluster configured yet. Create a cluster above, or register/join a primary peer node below.</p>
                  <form id="join-cluster-self-form" class="field-row" style="align-items:end;">
-                   <div class="field-group" style="margin:0;"><label for="jcs-name">Peer / Primary Name</label><input id="jcs-name" name="name" required placeholder="cerove-01" /></div>
+                   <div class="field-group" style="margin:0;"><label for="jcs-name">Peer / Primary Name</label><input id="jcs-name" name="name" required placeholder="timelyve-01" /></div>
                    <div class="field-group" style="margin:0;"><label for="jcs-ep">Peer / Primary Endpoint</label><input id="jcs-ep" name="endpoint" required placeholder="https://192.168.1.50:8006" /></div>
                    <div class="field-group" style="margin:0;"><label for="jcs-tok">Cluster Join Token</label><input id="jcs-tok" name="token" required placeholder="Paste join token from primary" /></div>
                    <button type="submit" class="btn-primary">Join Cluster</button>
@@ -230,7 +230,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="panel-head"><h2>HA Groups (Node Priority, NoFailback &amp; Affinity)</h2></div>
           <form id="ha-group-form" class="field-row" style="margin-bottom:10px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Group Name</label><input name="name" required placeholder="prefer-node1" /></div>
-            <div class="field-group" style="margin:0;"><label>Nodes (node[:prio], comma)</label><input name="nodes" required placeholder="${esc(host)}:2,cero2:1" /></div>
+            <div class="field-group" style="margin:0;"><label>Nodes (node[:prio], comma)</label><input name="nodes" required placeholder="${esc(host)}:2,node2:1" /></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="restricted" value="1" /> Restricted</label>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="nofailback" value="1" /> No Failback</label>
             <button type="submit" class="btn-secondary">Save Group</button>
@@ -272,7 +272,7 @@ export function renderDatacenterView(t, host, toolbar) {
         </div>
         ${fsub === "rules" ? `<section class="panel">
           <div class="panel-head"><h2>Datacenter Firewall Rules (Compiled nftables IPv4/IPv6 + Macros + IPSet + Aliases + Groups)</h2><div class="action-row">${renderTableFilter("tbl-dc-fw", "Filter rules...")}<button type="button" class="btn-secondary btn-sm" data-quick-modal="dc-fw" data-modal-title="Add Datacenter Firewall Rule">Add Rule</button><button type="button" class="btn-primary btn-sm" id="apply-fw-btn">Apply to nftables</button></div></div>
-          <p class="helper-text">Ports 22 (SSH) and 8006 (Cero VE UI) are protected. Dest/Source IP accepts CIDR, Alias, or <code>+ipset_name</code>.</p>
+          <p class="helper-text">Ports 22 (SSH) and 8006 (TimelyVE UI) are protected. Dest/Source IP accepts CIDR, Alias, or <code>+ipset_name</code>.</p>
           <template data-modal-tpl="dc-fw">${renderFwRuleForm("datacenter", "any, lan_net, or +mgmt", "btn-primary")}</template>
           <div class="table-wrap"><table><thead><tr><th>On</th><th>Order</th><th class="sortable-th" data-sort-tbody="tbl-dc-fw" data-sort-col-idx="2">#</th><th class="sortable-th" data-sort-tbody="tbl-dc-fw" data-sort-col-idx="3">Dir</th><th class="sortable-th" data-sort-tbody="tbl-dc-fw" data-sort-col-idx="4">Action</th><th class="sortable-th" data-sort-tbody="tbl-dc-fw" data-sort-col-idx="5">Source / Port</th><th class="sortable-th" data-sort-tbody="tbl-dc-fw" data-sort-col-idx="6">Dest / Alias / IPSet</th><th>Macro / Group / Proto</th><th>Dest Port</th><th>Log</th><th>Comment</th><th>Actions</th></tr></thead>
           <tbody id="tbl-dc-fw">${renderFwRuleRows(state.firewall.filter((r) => !r.scope || r.scope === "datacenter"), "No firewall rules configured.")}</tbody></table></div>
@@ -392,7 +392,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <form id="remote-bak-form" class="field-row" style="align-items:end;">
             <div class="field-group" style="margin:0;"><label>Remote Kind</label><select name="kind"><option value="none" ${(state.remoteBackup?.kind || "none") === "none" ? "selected" : ""}>Disabled</option><option value="s3" ${state.remoteBackup?.kind === "s3" ? "selected" : ""}>S3 / MinIO / R2</option><option value="rclone" ${state.remoteBackup?.kind === "rclone" ? "selected" : ""}>rclone Remote</option><option value="ssh" ${state.remoteBackup?.kind === "ssh" ? "selected" : ""}>SSH / SFTP</option><option value="pbs" ${state.remoteBackup?.kind === "pbs" ? "selected" : ""}>PBS (Proxmox Backup Server)</option></select></div>
             <div class="field-group" style="margin:0;"><label>Endpoint URL (S3 opt.)</label><input name="endpoint" value="${esc(state.remoteBackup?.endpoint || "")}" placeholder="https://s3.example.com" /></div>
-            <div class="field-group" style="margin:0;"><label>Bucket / Remote Path</label><input name="bucket_or_path" value="${esc(state.remoteBackup?.bucket_or_path || "")}" placeholder="my-bucket/cero" /></div>
+            <div class="field-group" style="margin:0;"><label>Bucket / Remote Path</label><input name="bucket_or_path" value="${esc(state.remoteBackup?.bucket_or_path || "")}" placeholder="my-bucket/timelyve" /></div>
             <div class="field-group" style="margin:0;"><label>Access Key</label><input name="access_key" value="${esc(state.remoteBackup?.access_key || "")}" placeholder="Optional" /></div>
             <div class="field-group" style="margin:0;"><label>Secret Key</label><input name="secret_key" type="password" value="${esc(state.remoteBackup?.secret_key || "")}" placeholder="Optional" /></div>
             <div class="field-group" style="margin:0;"><label>AES-256 Encryption Passphrase</label><input name="encryption_key" type="password" value="${esc(state.remoteBackup?.encryption_key || "")}" placeholder="Required to encrypt/decrypt .enc" /></div>
@@ -531,7 +531,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="table-wrap"><table><thead><tr><th>Role</th><th>Privileges</th><th>Description</th></tr></thead>
           <tbody>${(state.roles || []).map((rl) => `<tr><td><strong>${esc(rl.name)}</strong></td><td><code>${esc((rl.privileges || []).join(", "))}</code></td><td>${esc(rl.description || "-")}</td></tr>`).join("") || `<tr><td colspan="3">Loading roles...</td></tr>`}</tbody></table></div></section>` : ""}
         ${psub === "tfa" ? `<section class="panel"><div class="panel-head"><h2>Two-Factor Authentication (TOTP / Authenticator App)</h2></div>
-          ${state.lastTotpSecret ? `<div class="notice" style="margin-bottom:10px;">Save 2FA TOTP Base32 Secret now: <code>${esc(state.lastTotpSecret)}</code><br/><span style="font-size:0.75rem;">URI: <code>otpauth://totp/CeroVE:${encodeURIComponent(state.lastTotpUser || "user")}?secret=${encodeURIComponent(state.lastTotpSecret)}&amp;issuer=CeroVE</code></span></div>` : ""}
+          ${state.lastTotpSecret ? `<div class="notice" style="margin-bottom:10px;">Save 2FA TOTP Base32 Secret now: <code>${esc(state.lastTotpSecret)}</code><br/><span style="font-size:0.75rem;">URI: <code>otpauth://totp/TimelyVE:${encodeURIComponent(state.lastTotpUser || "user")}?secret=${encodeURIComponent(state.lastTotpSecret)}&amp;issuer=TimelyVE</code></span></div>` : ""}
           <div class="table-wrap"><table><thead><tr><th>User</th><th>Role</th><th>2FA Status</th><th>Action</th></tr></thead>
           <tbody>${state.users.map((u) => `<tr><td><strong>${esc(u.username)}</strong></td><td><code>${esc(u.role)}</code></td><td><span class="status-tag status-${u.totp_enabled ? "running" : "stopped"}">${u.totp_enabled ? "TOTP Enabled" : "Disabled"}</span></td><td><button type="button" class="btn-${u.totp_enabled ? "danger" : "primary"} btn-xs" data-user-tfa="${esc(u.username)}|${u.totp_enabled ? "0" : "1"}">${u.totp_enabled ? "Disable TOTP" : "Enable TOTP"}</button></td></tr>`).join("")}</tbody></table></div></section>
         <section class="panel"><div class="panel-head"><h2>WebAuthn / FIDO2 Hardware Keys</h2><button type="button" class="btn-primary btn-sm" id="webauthn-reg-btn">Register Security Key</button></div>
@@ -590,7 +590,7 @@ export function renderDatacenterView(t, host, toolbar) {
             <button type="submit" class="btn-primary">Add Realm</button>
           </form>
           <div class="table-wrap"><table><thead><tr><th>Realm</th><th>Type</th><th>Endpoint</th><th>Base DN / Client</th><th>Action</th></tr></thead>
-          <tbody><tr><td><strong>pam</strong></td><td><code>local</code></td><td><code>/etc/cero-ve/users.json</code></td><td><code>Argon2id + Linux PAM</code></td><td>Built-in</td></tr>${state.realms.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td><code>${esc(r.kind)}</code></td><td><code>${esc(r.endpoint)}</code></td><td><code>${esc(r.base_dn_or_client)}</code></td><td><div class="action-row">${(r.kind === "ldap" || r.kind === "ad") ? `<button type="button" class="btn-secondary btn-xs" data-quick-modal="realm-sync-${esc(r.name)}" data-modal-title="Sync Realm '${esc(r.name)}'">Sync</button><template data-modal-tpl="realm-sync-${esc(r.name)}"><form id="realm-sync-form" data-realm-name="${esc(r.name)}"><div class="field-row"><div class="field-group"><label>Bind DN (opt.)</label><input name="bind_dn" placeholder="cn=readonly,dc=corp,dc=local" /></div><div class="field-group"><label>Bind Password (opt.)</label><input name="bind_password" type="password" placeholder="Optional" /></div></div><label class="check-row" style="margin-bottom:10px;"><input type="checkbox" name="dry_run" value="1" checked /> Dry-Run (no delete)</label><div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Sync Realm</button></div></form></template>` : ""}<button type="button" class="btn-danger btn-xs" data-realm-del="${esc(r.name)}">Remove</button></div></td></tr>`).join("")}</tbody></table></div>
+          <tbody><tr><td><strong>pam</strong></td><td><code>local</code></td><td><code>local user store</code></td><td><code>Argon2id + Linux PAM</code></td><td>Built-in</td></tr>${state.realms.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td><code>${esc(r.kind)}</code></td><td><code>${esc(r.endpoint)}</code></td><td><code>${esc(r.base_dn_or_client)}</code></td><td><div class="action-row">${(r.kind === "ldap" || r.kind === "ad") ? `<button type="button" class="btn-secondary btn-xs" data-quick-modal="realm-sync-${esc(r.name)}" data-modal-title="Sync Realm '${esc(r.name)}'">Sync</button><template data-modal-tpl="realm-sync-${esc(r.name)}"><form id="realm-sync-form" data-realm-name="${esc(r.name)}"><div class="field-row"><div class="field-group"><label>Bind DN (opt.)</label><input name="bind_dn" placeholder="cn=readonly,dc=corp,dc=local" /></div><div class="field-group"><label>Bind Password (opt.)</label><input name="bind_password" type="password" placeholder="Optional" /></div></div><label class="check-row" style="margin-bottom:10px;"><input type="checkbox" name="dry_run" value="1" checked /> Dry-Run (no delete)</label><div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Sync Realm</button></div></form></template>` : ""}<button type="button" class="btn-danger btn-xs" data-realm-del="${esc(r.name)}">Remove</button></div></td></tr>`).join("")}</tbody></table></div>
           <p class="helper-text" style="margin-top:10px;">User &amp; group sync uses <code>ldapsearch</code> (install <code>ldap-utils</code> on host) and runs on demand from the Sync button above.</p>
         </section>` : ""}
         ${psub === "acls" ? `<section class="panel">
@@ -638,7 +638,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>DNS API Token / Creds</label><input name="dns_api_token" type="password" value="${esc(a.dns_api_token || "")}" placeholder="Optional for HTTP-01" /></div>
           <button type="submit" class="btn-secondary">Save ACME Account</button>
         </form></section>
-        <section class="panel"><div class="panel-head"><h2>Active Node TLS Certificate (<code>/etc/cero-ve/tls/cert.pem</code>)</h2><span class="status-tag status-${tc.present ? "running" : "stopped"}">${tc.present ? "Installed" : "Missing"}</span></div>
+        <section class="panel"><div class="panel-head"><h2>Active Node TLS Certificate</h2><span class="status-tag status-${tc.present ? "running" : "stopped"}">${tc.present ? "Installed" : "Missing"}</span></div>
         <table class="kv-table" style="margin-bottom:12px;"><tbody>
           <tr><td>Subject</td><td><code>${esc(tc.subject || "-")}</code></td></tr>
           <tr><td>Issuer</td><td><code>${esc(tc.issuer || "-")}</code></td></tr>
@@ -657,7 +657,7 @@ export function renderDatacenterView(t, host, toolbar) {
       const n = state.notifications || {};
       html = `<section class="panel"><div class="panel-head"><h2>Notifications (Webhook / Gotify / SMTP Email)</h2><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-notif-test-target="webhook">Test Webhook</button><button type="button" class="btn-secondary btn-xs" data-notif-test-target="gotify">Test Gotify</button><button type="button" class="btn-secondary btn-xs" data-notif-test-target="smtp">Test SMTP</button><button type="button" class="btn-secondary btn-sm" id="notif-test-btn">Send Test Alert</button></div></div>
         <form id="notif-form">
-          <div class="field-group"><label>Webhook URL (Slack / Discord / ntfy / Generic JSON)</label><input name="webhook_url" type="url" value="${esc(n.webhook_url || "")}" placeholder="https://hooks.example.com/cero" /></div>
+          <div class="field-group"><label>Webhook URL (Slack / Discord / ntfy / Generic JSON)</label><input name="webhook_url" type="url" value="${esc(n.webhook_url || "")}" placeholder="https://hooks.example.com/timelyve" /></div>
           <div class="field-row">
             <div class="field-group"><label>Gotify Server URL</label><input name="gotify_url" type="url" value="${esc(n.gotify_url || "")}" placeholder="https://gotify.example.com" /></div>
             <div class="field-group"><label>Gotify App Token</label><input name="gotify_token" type="password" value="${esc(n.gotify_token || "")}" placeholder="Gotify token" /></div>
@@ -669,11 +669,11 @@ export function renderDatacenterView(t, host, toolbar) {
             <div class="field-group"><label>SMTP Password</label><input name="smtp_pass" type="password" value="${esc(n.smtp_pass || "")}" /></div>
           </div>
           <div class="field-row">
-            <div class="field-group"><label>Mail From</label><input name="smtp_from" value="${esc(n.smtp_from || "")}" placeholder="cerove@example.com" /></div>
+            <div class="field-group"><label>Mail From</label><input name="smtp_from" value="${esc(n.smtp_from || "")}" placeholder="timelyve@example.com" /></div>
             <div class="field-group"><label>Mail To (Recipient)</label><input name="smtp_to" value="${esc(n.smtp_to || "")}" placeholder="admin@example.com" /></div>
           </div>
           <div class="field-row">
-            <div class="field-group"><label>Subject Template (opt.)</label><input name="subject_template" value="${esc(n.subject_template || "")}" placeholder="[Cero VE] {title}" /></div>
+            <div class="field-group"><label>Subject Template (opt.)</label><input name="subject_template" value="${esc(n.subject_template || "")}" placeholder="[TimelyVE] {title}" /></div>
             <div class="field-group"><label>Body Template (opt.)</label><input name="body_template" value="${esc(n.body_template || "")}" placeholder="{message}" /></div>
           </div>
           <label class="check-row"><input type="checkbox" name="notify_on_backup" value="1" ${n.notify_on_backup !== false ? "checked" : ""} /> Alarm on backup / verify failure</label><br/>
@@ -734,16 +734,16 @@ export function renderDatacenterView(t, host, toolbar) {
         <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-cpumodels" data-sort-col-idx="0">ID</th><th class="sortable-th" data-sort-tbody="tbl-cpumodels" data-sort-col-idx="1">Reported Model</th><th>Flags</th><th>Phys Bits</th><th>Comment</th><th>Action</th></tr></thead>
         <tbody id="tbl-cpumodels">${(state.cpuModels || []).map((m) => `<tr><td><strong>${esc(m.id)}</strong></td><td><code>${esc(m.reported_model || "host")}</code></td><td><code>${esc(m.flags || "-")}</code></td><td><code>${esc(m.phys_bits || "-")}</code></td><td>${esc(m.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-cpumodel-del="${esc(m.id)}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No custom CPU models defined.</td></tr>`}</tbody></table></div></section>`;
     } else if (state.tab === "metrics") {
-      const mc = state.metricConfig || { kind: "disabled", url: "", org: "", bucket: "", token: "", prefix: "cero" };
+      const mc = state.metricConfig || { kind: "disabled", url: "", org: "", bucket: "", token: "", prefix: "timelyve" };
       html = `<section class="panel"><div class="panel-head"><h2>Metric Server (Prometheus + InfluxDB v2 / Graphite Export)</h2></div>
-        <p class="helper-text">Prometheus scrape endpoint on <code>cero-proxy</code>: <code>${esc(window.location.origin)}/metrics</code> <a class="btn-secondary btn-xs" href="/metrics" target="_blank" rel="noopener">Open /metrics</a></p>
+        <p class="helper-text">Prometheus scrape endpoint on the panel proxy: <code>${esc(window.location.origin)}/metrics</code> <a class="btn-secondary btn-xs" href="/metrics" target="_blank" rel="noopener">Open /metrics</a></p>
         <form id="metric-cfg-form" class="field-row" style="margin-top:10px;align-items:end;">
           <div class="field-group" style="margin:0;"><label>Export Server</label><select name="kind"><option value="disabled" ${mc.kind === "disabled" ? "selected" : ""}>Disabled</option><option value="influxdb" ${mc.kind === "influxdb" ? "selected" : ""}>InfluxDB v2 (HTTP Line Protocol)</option><option value="graphite" ${mc.kind === "graphite" ? "selected" : ""}>Graphite (TCP Plaintext :2003)</option></select></div>
           <div class="field-group" style="margin:0;flex:1;"><label>Endpoint URL / Host:Port</label><input name="url" value="${esc(mc.url || "")}" placeholder="metrics.lan:2003" /></div>
           <div class="field-group" style="margin:0;"><label>Influx Org</label><input name="org" value="${esc(mc.org || "")}" placeholder="homelab" /></div>
-          <div class="field-group" style="margin:0;"><label>Influx Bucket</label><input name="bucket" value="${esc(mc.bucket || "")}" placeholder="cerove" /></div>
+          <div class="field-group" style="margin:0;"><label>Influx Bucket</label><input name="bucket" value="${esc(mc.bucket || "")}" placeholder="timelyve" /></div>
           <div class="field-group" style="margin:0;"><label>Influx Token</label><input name="token" type="password" value="${esc(mc.token || "")}" placeholder="Optional" /></div>
-          <div class="field-group" style="margin:0;"><label>Metric Prefix</label><input name="prefix" value="${esc(mc.prefix || "cero")}" placeholder="cero" /></div>
+          <div class="field-group" style="margin:0;"><label>Metric Prefix</label><input name="prefix" value="${esc(mc.prefix || "timelyve")}" placeholder="timelyve" /></div>
           <button type="submit" class="btn-primary">Save Metric Server</button>
         </form></section>`;
     } else {

@@ -2592,7 +2592,7 @@ pub async fn run_due_schedules() {
     let now = now_secs();
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let rcfg = get_remote_backup_config();
     for sched in list_schedules() {
         if let Some(ref target_node) = sched.node {
@@ -3646,8 +3646,8 @@ mod tests {
     #[test]
     fn parses_pbs_repo_and_validates_jobs() {
         assert_eq!(
-            parse_pbs_repo("backup@pbs!cero@10.0.0.5:datastore1"),
-            Some(("backup@pbs!cero".into(), "10.0.0.5".into(), "datastore1".into()))
+            parse_pbs_repo("backup@pbs!timely@10.0.0.5:datastore1"),
+            Some(("backup@pbs!timely".into(), "10.0.0.5".into(), "datastore1".into()))
         );
         assert_eq!(
             parse_pbs_repo("https://pbs.lan:8007/main"),
