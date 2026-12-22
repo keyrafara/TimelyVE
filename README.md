@@ -1,82 +1,252 @@
-# TimelyVE
+<p align="center">
+  <img src="src/assets/og.png" alt="Timely Cloud — Your Personal Cloud Hypervisor Panel" width="720">
+</p>
 
-**Timely Cloud hypervisor panel — KVM/QEMU virtual machines and LXC
-containers with a built-in NAS, written in Rust for Debian 13 and Ubuntu
-hosts.**
+<h1 align="center">TimelyVE</h1>
 
-TimelyVE is the engine behind the Timely Cloud panel: an ultra-lightweight
-virtualization platform (~150–250 MB RAM idle) with a responsive web
-console on `https://<host>:8006`, designed for homelabs, mini PCs, home
-servers, and cloud VPS hosts (Oracle, Azure, and similar).
+<p align="center">
+  <strong>The Timely Cloud hypervisor panel — KVM/QEMU virtual machines and
+  LXC containers with a built-in NAS, in one lightweight Rust binary set
+  for Debian 13 and Ubuntu hosts.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
+  <img src="https://img.shields.io/badge/version-1.0.4%2Btimely1-informational.svg" alt="Version 1.0.4+timely1">
+  <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
+  <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
+</p>
+
+<p align="center">
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#quick-install">Quick install</a> ·
+  <a href="#requirements">Requirements</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#building-from-source">Building</a> ·
+  <a href="#security-notes">Security</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#license">License</a>
+</p>
+
+---
+
+TimelyVE is the engine behind **Timely Cloud**: a self-hosted virtualization
+panel that turns a homelab box, a mini PC, a home server, or a cloud VPS
+into your own personal cloud. It idles at roughly **150–250 MB of RAM**,
+serves a responsive web console on `https://<host>:8006`, and manages
+guests, storage, networking, backups, and access control from one place —
+no separate database server, no heavyweight management stack.
+
+Guests come up ready to use: new containers get SSH enabled with the
+password from the creation wizard, report the **Timely Cloud** host
+identity, and can receive a full set of forwarded ports in one click when
+the host sits behind a shared public IPv4 address.
+
+## Screenshots
+
+<p align="center">
+  <img src="assets/summary-dark.png" alt="Timely Cloud datacenter summary, dark mode" width="860">
+</p>
+
+<p align="center">
+  <img src="assets/login-dark.png" alt="Timely Cloud login, dark mode" width="860">
+</p>
 
 ## Features
 
-- **Virtualization:** KVM/QEMU VMs (SeaBIOS/OVMF UEFI, cloud-init,
-  snapshots, clones, templates, SPICE and noVNC consoles, ESXi import)
-  and unprivileged LXC containers with one-click templates.
-- **Ready-to-use guests:** new containers come up with SSH enabled and
-  root password login from the creation wizard; guest identity reports
-  the Timely Cloud host.
-- **NAT Gateway:** shared public IPv4 with per-guest port forwarding and
-  one-click full port packs (SSH, app ports, Minecraft Java/Bedrock),
-  with CGNAT detection for home connections.
-- **Backups:** scheduled backups with SHA-256 verification, retention,
-  restore drills, and failure/overdue alerting.
-- **Security:** Argon2id authentication, WebAuthn/FIDO2 and TOTP
-  two-step login, RBAC, API tokens, nftables firewall, node power
-  actions guarded by type-the-node-name confirmation.
-- **Storage & NAS:** directory/NFS/CIFS/ZFS/LVM-thin pools, mdadm/Btrfs/
-  ZFS RAID, S.M.A.R.T monitoring, Samba shares.
-- **Console:** real PTY web shell and container console with selection
-  copy, mobile layout, and light/dark design system.
-- **Guest networking:** isolated guest bridge with NAT IPv4 and public
-  IPv6 where the host connection provides it.
+| Area | What you get |
+| --- | --- |
+| **Virtual machines** | KVM/QEMU VMs with SeaBIOS/OVMF UEFI, cloud-init, snapshots, full/linked clones, templates, live disk resize, SPICE and noVNC consoles, ESXi import |
+| **Containers** | Unprivileged LXC containers with one-click templates, first-boot SSH provisioning, staged create flow (Creating → Provisioning → Starting → Running) |
+| **NAT Gateway** | Per-guest port forwarding on a shared public IPv4, one-click **full port pack** (SSH, common app/database ports, Minecraft Java & Bedrock), collision-safe random port allocation, CGNAT detection with clear in-panel warnings |
+| **Guest networking** | Isolated guest bridge with NAT IPv4 and public IPv6 where the host connection provides it; guests are blocked from the host and LAN by default |
+| **Backups** | Scheduled backups with SHA-256 verification, retention policies, restore with checksum validation and identity regeneration, failure/overdue alerting |
+| **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, and repeated failed logins — via webhook, Gotify, or SMTP, with deduplication and delivery history |
+| **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC, API tokens |
+| **Console** | Real PTY web shell for node and containers, selection copy on desktop and mobile, light/dark design system, fully responsive layout |
+| **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares |
+| **Cluster** | Multi-node clustering with a single-pane proxy, CA pinning, and atomic configuration sync |
+| **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
+| **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
-## Installation
+## Quick install
 
-### .deb (existing Debian 13 / Ubuntu host)
+Two artifacts are published per release: a `.deb` for an existing
+Debian/Ubuntu host, and a bootable `.iso` for a fresh machine. Download
+them from the
+[GitHub Releases](https://github.com/yardanshaq/TimelyVE/releases) page
+and verify your download against `SHA256SUMS` before installing:
 
-Download `timely-cloud_<version>_amd64.deb` from the
-[GitHub Releases](https://github.com/yardanshaq/TimelyVE/releases) page,
-verify it against `SHA256SUMS`, then:
+```bash
+sha256sum -c SHA256SUMS
+```
+
+### Option A — `.deb` on an existing Debian 13 / Ubuntu host
 
 ```bash
 sudo apt install ./timely-cloud_<version>_amd64.deb
 ```
 
-The panel listens on `https://<host>:8006`. On first install a one-time
-root password is generated and printed once by the package; change it
-after first login.
+The panel then listens on `https://<host>:8006`. On first install a
+one-time root password is generated and printed once by the package —
+sign in with it and change it immediately. Reinstalling or upgrading
+never overwrites your existing panel credentials or TLS certificate.
 
 Ubuntu hosts use netplan for guest bridges instead of ifupdown; the
 package accepts `netplan.io` as the alternative dependency and skips
 Debian-only setup there.
 
-### .iso (fresh machine)
+### Option B — `.iso` on a fresh machine
 
-Download the Timely Cloud installer ISO from the same Releases page,
-flash it to a USB drive (4 GB+), boot the target machine from it, and
-follow the installer. Enable Intel VT-x / AMD-V in BIOS/UEFI and
-disable Secure Boot first. Back up the target disk — installation
-erases the selected OS disk.
+1. Flash `timely-cloud-<version>-amd64.iso` to a USB drive (4 GB+).
+2. Enable Intel VT-x / AMD-V in BIOS/UEFI and disable Secure Boot.
+3. Boot the target machine from the USB drive and follow the installer.
 
-After reboot the console shows the node IP; open
-`https://<node-ip>:8006` and sign in as `root`.
+> **Warning:** installation erases the selected OS disk. Back up anything
+> on the target machine first.
+
+The ISO installs fully offline (Debian 13 base, hybrid BIOS+UEFI). No
+credentials or certificates are baked into the image — a per-machine TLS
+certificate is generated on first boot, and the console banner shows the
+node IP and panel URL when it is ready.
+
+### First login
+
+Open `https://<host>:8006` and sign in as `root`. Then, in order:
+
+1. Change the root password.
+2. Enroll a second factor — WebAuthn/FIDO2 security key or TOTP — under
+   your user settings.
+3. Create your first container or VM from the **Create** menu.
+4. Configure a notification channel under **Datacenter → Notifications**
+   so backup and service failures reach you outside the panel.
+5. Schedule a verified backup job for anything you care about.
 
 ## Requirements
 
-- 64-bit x86_64 CPU with Intel VT-x or AMD-V
-- 2 GB RAM minimum (4 GB+ recommended)
-- 16 GB+ system disk
-- Ethernet recommended; guest bridges are configured automatically
+| | Minimum | Recommended |
+| --- | --- | --- |
+| CPU | 64-bit x86_64 with Intel VT-x or AMD-V | 4+ cores |
+| RAM | 2 GB | 4 GB+ (plus guest allocations) |
+| System disk | 16 GB | SSD, sized for guests and backups |
+| Network | Ethernet recommended | Static IP or DHCP reservation |
+| OS (`.deb`) | Debian 13 (Trixie) or Ubuntu with netplan | Debian 13 |
 
-## Updates
+Cloud VPS hosts (Oracle, Azure, GCP, and similar) work well; open the
+forwarded port range in the provider firewall/security group as well, or
+guests stay unreachable from outside.
 
-TimelyVE updates ship as new Timely Cloud releases (.deb / .iso) from
-this repository. Install the newer .deb over the existing one; panel
-data, guests, and configuration are preserved.
+## Architecture
+
+TimelyVE is a small set of Rust daemons supervised by systemd. The web UI
+is embedded in the binary and served directly — there is no separate web
+server to configure.
+
+```text
+Browser ──HTTPS :8006──▶ cero-proxy ──▶ cero-daemon ──▶ KVM/QEMU · LXC
+                            │               │
+                            │               ├─▶ storage pools · NAS/SMB
+                            │               ├─▶ NAT gateway (nftables/iptables)
+                            │               └─▶ backups · notifications
+                            ├─▶ cero-statd   (metrics & status)
+                            ├─▶ cero-ha      (watchdogs & failure alarms)
+                            └─▶ cero-guests  (guest lifecycle)
+```
+
+| Component | Role |
+| --- | --- |
+| `cero-proxy` | HTTPS entry point on port 8006, serves the embedded panel UI, proxies API and console traffic |
+| `cero-daemon` | Core API and orchestration: guests, storage, networking, backups, users |
+| `cero-statd` | Host and guest metrics collection |
+| `cero-ha` | Watchdogs: overdue backups, disk pressure, service and guest health, login-failure alarms |
+| `cero-guests` | Guest lifecycle management |
+| `cero` | Administration CLI |
+| `cero-installer` | Offline TUI installer used by the ISO |
+
+> Internal package, binary, and service names intentionally keep their
+> legacy naming so upgrades remain drop-in; all user-facing branding is
+> Timely Cloud / TimelyVE.
+
+## Building from source
+
+You need a stable Rust toolchain and, for packaging, `dpkg-deb`. For the
+ISO you additionally need root plus `mmdebstrap`, `squashfs-tools`,
+`xorriso`, and GRUB EFI/PC binaries.
+
+```bash
+git clone https://github.com/yardanshaq/TimelyVE.git
+cd TimelyVE
+
+cargo test --release        # unit tests
+cargo build --release       # optimized binaries in target/release/
+
+bash packaging/build-deb.sh build
+# → build/timely-cloud_<version>_amd64.deb
+
+sudo bash installer/build-timely-iso.sh <version> \
+  build/timely-cloud_<version>_amd64.deb \
+  target/release/cero-installer build
+# → build/timely-cloud-<version>-amd64.iso
+```
+
+Releases are cut by pushing a `timely-cloud-v<version>` tag; the release
+workflow builds the `.deb` and `.iso`, generates `SHA256SUMS`, and
+publishes a GitHub Release automatically.
+
+## Updating
+
+Install the newer `.deb` over the existing one:
+
+```bash
+sudo apt install ./timely-cloud_<new-version>_amd64.deb
+```
+
+Panel data, guests, credentials, certificates, and NAT rules are
+preserved across upgrades.
+
+## Security notes
+
+- The panel is an administrative interface. Prefer reaching it over a
+  VPN, a tunnel, or a firewalled network rather than exposing port 8006
+  to the whole internet; if you do expose it, enable WebAuthn/TOTP and
+  use a strong, unique root password.
+- Guests are isolated from the host and LAN by default, but forwarded
+  ports are public — treat every port pack entry as internet-facing.
+- New containers enable root SSH password login with the wizard password
+  for convenience. Switch to key-based login for anything long-lived.
+- Backups are checksum-verified; still keep an off-host copy of anything
+  you cannot afford to lose.
+- Report security issues privately to the maintainer instead of opening
+  a public issue with exploit details.
+
+## Roadmap
+
+- Live end-to-end verification of WebAuthn/TOTP, SPICE, ESXi import, and
+  PBS jobs on production hosts
+- Persistent guest identity across restore/clone in more edge cases
+- Disk image import improvements
+- Residual hardening: per-guest locking, honest create cancellation,
+  console ownership for VM serial sessions
+- ARM64 build once a target host is available
+
+Deliberately out of scope: dedicated backup-server appliances, Ceph
+clusters, SAN/multipath, and enterprise support repositories. TimelyVE
+stays a personal-cloud panel, not a datacenter suite.
+
+## Credits
+
+TimelyVE is a fork of the open-source
+[Cero VE](https://github.com/cerosphere/CeroVE) hypervisor (AGPL-3.0),
+extended with the Timely Cloud panel design, NAT Gateway, verified
+scheduled backups, failure notifications, and ready-to-use guest
+provisioning. Upstream improvements are periodically ported in while
+preserving Timely Cloud customizations.
 
 ## License
 
 TimelyVE is licensed under the
-[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). If you run
+a modified version as a network service, the AGPL requires you to offer
+the corresponding source to its users.
