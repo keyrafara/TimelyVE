@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222m";
-import { renderSvgChart } from "./charts.js?v=20261222m";
-import { renderShellPane } from "./console.js?v=20261222m";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
+import { renderSvgChart } from "./charts.js?v=20261222n";
+import { renderShellPane } from "./console.js?v=20261222n";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -74,6 +74,7 @@ export function renderVmView(t, host, toolbar) {
           </section>
           ${renderNotesPanel()}
         </div>
+        ${renderGuestNatSection("vm", vm.name, (vm.guest_ips || []).find((i) => !String(i).includes(":")) || "")}
         <section class="panel"><div class="panel-head"><h2>Performance Graphs</h2><span class="helper-text" style="margin:0;">Real-time per-VM telemetry (/proc/${vm.pid || "-"} &amp; tap${vm.id}i*)</span></div>
           <div class="spec-grid">
             ${renderSvgChart("CPU usage (%)", vh.cpu.length > 1 ? vh.cpu : [cpuPct, cpuPct], 100, "#007368", "%")}

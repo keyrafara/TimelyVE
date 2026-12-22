@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222m";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222m";
-import { renderShellPane } from "./console.js?v=20261222m";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222n";
+import { renderShellPane } from "./console.js?v=20261222n";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -179,16 +179,6 @@ export function renderNodeView(t, host, toolbar) {
         const pub = nat.public_ipv4 || nat.wan_ipv4 || "-";
         const guests = nat.guests || [];
         const rules = nat.rules || [];
-        const connLine = (r) => r.guest_port === 22 && r.proto === "tcp"
-          ? `ssh -p ${r.public_port} root@${pub}`
-          : `${pub}:${r.public_port}`;
-        const statusTag = (r) => r.status === "active"
-          ? `<span class="status-tag status-running">active</span>`
-          : r.status === "external"
-            ? `<span class="status-tag status-running">external</span>`
-            : r.status === "disabled"
-              ? `<span class="status-tag status-stopped">disabled</span>`
-              : `<span class="status-tag status-stopped">${esc(r.status || "inactive")}</span>`;
         html = `
         <section class="panel">
           <div class="panel-head"><h2>NAT Gateway - Shared Public IPv4</h2>
@@ -209,22 +199,9 @@ export function renderNodeView(t, host, toolbar) {
           <p class="helper-text">On cloud VPS (Oracle/Azure/GCP) also open the forwarded port range in the provider firewall / security group, otherwise guests stay unreachable from outside.</p>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2>Port Forwarding Rules</h2></div>
-          <div class="table-wrap"><table><thead><tr><th>Guest</th><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
-          <tbody>${rules.map((r) => `<tr>
-            <td><strong>${esc(r.guest_name || "-")}</strong><br/><code>${esc(r.guest_ip)}</code>${r.label ? `<br/><span class="helper-text">${esc(r.label)}</span>` : ""}</td>
-            <td><code>${esc(pub)}:${r.public_port}</code></td>
-            <td><code>${r.guest_port}</code></td>
-            <td>${esc(String(r.proto).toUpperCase())}</td>
-            <td>${statusTag(r)}</td>
-            <td><code>${esc(connLine(r))}</code> <button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(connLine(r))}">Copy</button></td>
-            <td>${r.source === "external"
-              ? `<span class="helper-text">existing host rule, read-only</span>`
-              : `<div class="action-row">
-                   <button type="button" class="btn-secondary btn-xs" data-nat-toggle="${esc(r.id)}|${r.enabled ? "0" : "1"}">${r.enabled ? "Disable" : "Enable"}</button>
-                   <button type="button" class="btn-danger btn-xs" data-nat-del="${esc(r.id)}">Remove</button>
-                 </div>`}</td>
-          </tr>`).join("") || `<tr><td colspan="7">No port forwarding rules yet. Add one below.</td></tr>`}</tbody></table></div>
+          <div class="panel-head"><h2>Port Forwarding by Guest</h2></div>
+          <p class="helper-text">Click a guest to see its full port list.</p>
+          ${renderNatGuestGroups(nat)}
         </section>
         <section class="panel">
           <div class="panel-head"><h2>Add Port Forward</h2></div>

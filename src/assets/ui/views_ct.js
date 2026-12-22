@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222m";
-import { renderSvgChart } from "./charts.js?v=20261222m";
-import { renderShellPane } from "./console.js?v=20261222m";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
+import { renderSvgChart } from "./charts.js?v=20261222n";
+import { renderShellPane } from "./console.js?v=20261222n";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -271,6 +271,7 @@ export function renderCtView(t, host, toolbar) {
           </tbody></table></section>
         ${renderNotesPanel()}
       </div>
+      ${renderGuestNatSection("ct", state.scopeId, ct?.ipv4)}
       <section class="panel"><div class="panel-head"><h2>Performance Graphs</h2><span class="helper-text" style="margin:0;">Real-time per-CT cgroup2 &amp; netns telemetry</span></div>
         <div class="spec-grid">
           ${renderSvgChart("CPU usage (%)", ch.cpu.length > 1 ? ch.cpu : [cpuPct, cpuPct], 100, "#007368", "%")}

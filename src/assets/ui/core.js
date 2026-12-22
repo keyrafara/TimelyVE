@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261222m";
+import { showToast } from "./components.js?v=20261222n";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -1924,6 +1924,86 @@ export function renderGuestAccessRows(ipv4Raw, ipv6Raw) {
   if (!t.ipv4_cgnat && fwd.length && (t.public_ipv4 || t.wan_ipv4)) sshCmds.push(`ssh -p ${fwd[0].dport} root@${t.public_ipv4 || t.wan_ipv4}`);
   for (const cmd of sshCmds) rows.push(`<tr><td>SSH</td><td><code>${esc(cmd)}</code> ${copyBtn(cmd)}</td></tr>`);
   return rows.join("");
+}
+
+// NAT rules grouped per guest: one card per CT/VM, full port list on expand.
+export function natConnLine(pub, r) {
+  return r.guest_port === 22 && r.proto === "tcp" ? `ssh -p ${r.public_port} root@${pub}` : `${pub}:${r.public_port}`;
+}
+export function groupNatRules(nat) {
+  const guests = nat?.guests || [];
+  const groups = new Map();
+  for (const r of nat?.rules || []) {
+    const g = guests.find((x) => x.ipv4 && x.ipv4 === r.guest_ip) || guests.find((x) => x.name && x.name === r.guest_name);
+    const key = g ? `${g.kind}:${g.name}` : `ip:${r.guest_ip}`;
+    if (!groups.has(key)) groups.set(key, {
+      key, kind: g?.kind || "", id: g?.id ?? null,
+      name: g?.name || r.guest_name || r.guest_ip, ip: r.guest_ip, rules: [],
+    });
+    groups.get(key).rules.push(r);
+  }
+  for (const grp of groups.values()) grp.rules.sort((a, b) => a.guest_port - b.guest_port);
+  return [...groups.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+function natStatusTag(r) {
+  const cls = r.status === "active" || r.status === "external" ? "running" : "stopped";
+  return `<span class="status-tag status-${cls}">${esc(r.status || "inactive")}</span>`;
+}
+export function renderNatRuleRows(pub, rules) {
+  return rules.map((r) => `<tr>
+    <td><code>${esc(pub)}:${r.public_port}</code></td>
+    <td><code>${r.guest_port}</code>${r.label ? `<br/><span class="helper-text">${esc(r.label)}</span>` : ""}</td>
+    <td>${esc(String(r.proto).toUpperCase())}</td>
+    <td>${natStatusTag(r)}</td>
+    <td><code>${esc(natConnLine(pub, r))}</code> <button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(natConnLine(pub, r))}">Copy</button></td>
+    <td>${r.source === "external"
+      ? `<span class="helper-text">existing host rule, read-only</span>`
+      : `<div class="action-row">
+           <button type="button" class="btn-secondary btn-xs" data-nat-toggle="${esc(r.id)}|${r.enabled ? "0" : "1"}">${r.enabled ? "Disable" : "Enable"}</button>
+           <button type="button" class="btn-danger btn-xs" data-nat-del="${esc(r.id)}">Remove</button>
+         </div>`}</td>
+  </tr>`).join("");
+}
+export function renderNatGuestGroups(nat) {
+  const pub = nat?.public_ipv4 || nat?.wan_ipv4 || "-";
+  const groups = groupNatRules(nat);
+  if (!groups.length) return `<p class="helper-text">No port forwarding rules yet. Add one below.</p>`;
+  return `<div class="nat-groups">${groups.map((grp) => {
+    const ssh = grp.rules.find((r) => r.guest_port === 22 && r.proto === "tcp");
+    const scopeBtn = grp.kind
+      ? `<button type="button" class="btn-secondary btn-xs" data-scope="${esc(grp.kind)}" data-id="${esc(grp.kind === "vm" ? grp.id : grp.name)}">Open ${esc(grp.kind.toUpperCase())}</button>`
+      : "";
+    return `<details class="nat-group">
+      <summary class="nat-group-head">
+        <span class="nat-group-name">${grp.kind ? `<span class="badge">${esc(grp.kind.toUpperCase())}${grp.id != null ? ` ${grp.id}` : ""}</span>` : ""}<strong>${esc(grp.name)}</strong><code>${esc(grp.ip)}</code></span>
+        <span class="nat-group-meta">${ssh ? `<code>${esc(natConnLine(pub, ssh))}</code>` : ""}<span class="badge">${grp.rules.length} port${grp.rules.length === 1 ? "" : "s"}</span><span class="nat-group-chev" aria-hidden="true">▾</span></span>
+      </summary>
+      <div class="nat-group-body">
+        ${scopeBtn ? `<div class="action-row" style="margin-bottom:8px;">${scopeBtn}</div>` : ""}
+        <div class="table-wrap"><table data-no-enhance><thead><tr><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
+        <tbody>${renderNatRuleRows(pub, grp.rules)}</tbody></table></div>
+      </div>
+    </details>`;
+  }).join("")}</div>`;
+}
+// Full NAT port list inside a guest's own Summary page.
+export function renderGuestNatSection(kind, name, ipv4Raw) {
+  const nat = state.nat;
+  const clean = String(ipv4Raw || "").split(",")[0].trim().replace(/\/\d+$/, "");
+  let body;
+  if (!nat) body = `<p class="helper-text">Loading port forwarding...</p>`;
+  else if (nat.error) body = `<p class="helper-text">Administrator role required to view NAT port forwarding.</p>`;
+  else {
+    const pub = nat.public_ipv4 || nat.wan_ipv4 || "-";
+    const mine = (nat.rules || []).filter((r) => (clean && r.guest_ip === clean) || r.guest_name === name)
+      .sort((a, b) => a.guest_port - b.guest_port);
+    body = mine.length
+      ? `${nat.ipv4_cgnat ? `<div class="pending-box" style="margin-bottom:12px;"><strong>IPv4 inbound is impossible on this host</strong> (CGNAT/shared). These forwards only work on a VPS with a public IPv4; use public IPv6 here.</div>` : ""}
+        <div class="table-wrap"><table data-no-enhance><thead><tr><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
+        <tbody>${renderNatRuleRows(pub, mine)}</tbody></table></div>`
+      : `<p class="helper-text">No NAT port forwards for this ${kind.toUpperCase()} yet. Add them in Node → NAT Gateway.</p>`;
+  }
+  return `<section class="panel"><div class="panel-head"><h2>Port Forwarding (NAT)</h2></div>${body}</section>`;
 }
 
 export function renderNotesPanel() {
