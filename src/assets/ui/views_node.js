@@ -169,6 +169,92 @@ export function renderNodeView(t, host, toolbar) {
           </div>
           <button type="submit" class="btn-primary">Upload Custom Certificate</button>
         </form></section>`;
+    } else if (state.tab === "natgateway") {
+      const nat = state.nat;
+      if (!nat) {
+        html = `<section class="panel"><div class="panel-head"><h2>NAT Gateway</h2></div><p class="helper-text">Loading NAT gateway status...</p></section>`;
+      } else if (nat.error) {
+        html = `<section class="panel"><div class="panel-head"><h2>NAT Gateway</h2></div><p class="helper-text">Administrator role required to manage NAT port forwarding. (${esc(nat.error)})</p></section>`;
+      } else {
+        const pub = nat.public_ipv4 || nat.wan_ipv4 || "-";
+        const guests = nat.guests || [];
+        const rules = nat.rules || [];
+        const connLine = (r) => r.guest_port === 22 && r.proto === "tcp"
+          ? `ssh -p ${r.public_port} root@${pub}`
+          : `${pub}:${r.public_port}`;
+        const statusTag = (r) => r.status === "active"
+          ? `<span class="status-tag status-running">active</span>`
+          : r.status === "external"
+            ? `<span class="status-tag status-running">external</span>`
+            : r.status === "disabled"
+              ? `<span class="status-tag status-stopped">disabled</span>`
+              : `<span class="status-tag status-stopped">${esc(r.status || "inactive")}</span>`;
+        html = `
+        <section class="panel">
+          <div class="panel-head"><h2>NAT Gateway - Shared Public IPv4</h2>
+            <span class="status-tag status-${nat.ipv4_cgnat ? "stopped" : "running"}">${nat.ipv4_cgnat ? "CGNAT / shared" : "Public IPv4 reachable"}</span></div>
+          ${nat.ipv4_cgnat ? `<div class="pending-box" style="margin-bottom:12px;"><strong>IPv4 inbound is impossible on this host.</strong> It sits behind CGNAT/shared NAT, so port forwarding will not be reachable from the internet. Use the guests' public IPv6 instead. Rules below still apply locally but only work on a VPS with a public IPv4 (Oracle, Azure, etc.).</div>` : ""}
+          <div class="spec-grid">
+            <table class="kv-table"><tbody>
+              <tr><td>Public IPv4</td><td><code>${esc(pub)}</code> <button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(pub)}">Copy</button></td></tr>
+              <tr><td>WAN IPv4</td><td><code>${esc(nat.wan_ipv4 || "-")}</code></td></tr>
+              <tr><td>Interface</td><td><code>${esc(nat.iface || "-")}</code></td></tr>
+            </tbody></table>
+            <table class="kv-table"><tbody>
+              <tr><td>IP Forwarding</td><td>${nat.ip_forward ? "Enabled" : "Disabled (enabled automatically when a rule is added)"}</td></tr>
+              <tr><td>Rules</td><td>${rules.filter((r) => r.source === "managed").length} managed, ${rules.filter((r) => r.source === "external").length} existing host rules</td></tr>
+              <tr><td>Persistence</td><td>Saved in panel config, re-applied on boot</td></tr>
+            </tbody></table>
+          </div>
+          <p class="helper-text">On cloud VPS (Oracle/Azure/GCP) also open the forwarded port range in the provider firewall / security group, otherwise guests stay unreachable from outside.</p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Port Forwarding Rules</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>Guest</th><th>Public</th><th>Guest Port</th><th>Proto</th><th>Status</th><th>Connect</th><th>Actions</th></tr></thead>
+          <tbody>${rules.map((r) => `<tr>
+            <td><strong>${esc(r.guest_name || "-")}</strong><br/><code>${esc(r.guest_ip)}</code>${r.label ? `<br/><span class="helper-text">${esc(r.label)}</span>` : ""}</td>
+            <td><code>${esc(pub)}:${r.public_port}</code></td>
+            <td><code>${r.guest_port}</code></td>
+            <td>${esc(String(r.proto).toUpperCase())}</td>
+            <td>${statusTag(r)}</td>
+            <td><code>${esc(connLine(r))}</code> <button type="button" class="btn-secondary btn-xs" data-copy-text="${esc(connLine(r))}">Copy</button></td>
+            <td>${r.source === "external"
+              ? `<span class="helper-text">existing host rule, read-only</span>`
+              : `<div class="action-row">
+                   <button type="button" class="btn-secondary btn-xs" data-nat-toggle="${esc(r.id)}|${r.enabled ? "0" : "1"}">${r.enabled ? "Disable" : "Enable"}</button>
+                   <button type="button" class="btn-danger btn-xs" data-nat-del="${esc(r.id)}">Remove</button>
+                 </div>`}</td>
+          </tr>`).join("") || `<tr><td colspan="7">No port forwarding rules yet. Add one below.</td></tr>`}</tbody></table></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Add Port Forward</h2></div>
+          <form id="nat-add-form">
+            <div class="field-row" style="align-items:end;">
+              <div class="field-group" style="margin:0;"><label>Guest</label>
+                <select name="guest" required>
+                  <option value="">Select guest...</option>
+                  ${guests.map((g) => `<option value="${esc(g.kind)}|${esc(g.name)}|${esc(g.ipv4)}" ${g.ipv4 ? "" : "disabled"}>${esc(g.kind.toUpperCase())} ${g.id} (${esc(g.name)}) - ${esc(g.ipv4 || "no IPv4 yet")} - ${esc(g.state)}</option>`).join("")}
+                </select></div>
+              <div class="field-group" style="margin:0;"><label>Guest Port</label>
+                <input name="guest_port" type="number" min="1" max="65535" value="22" required /></div>
+              <div class="field-group" style="margin:0;"><label>Public Port (blank = auto)</label>
+                <input name="public_port" type="number" min="1" max="65535" placeholder="auto" /></div>
+              <div class="field-group" style="margin:0;"><label>Protocol</label>
+                <select name="proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
+              <div class="field-group" style="margin:0;"><label>Label</label>
+                <input name="label" placeholder="ssh / web / mc" /></div>
+              <button type="submit" class="btn-primary">Add Forward</button>
+              <button type="button" class="btn-secondary" id="nat-bundle-btn">Add Full Nauval Pack</button>
+            </div>
+            <p class="helper-text">Native nauval allocation, no external script: normal targets get a random free public port 1000-2500, Minecraft Java 10000-10500, Bedrock UDP 10501-10600, anti-collision against listening sockets, existing NAT rules, and the allocation DB. Panel port 8006 can never be forwarded.</p>
+            <div class="action-row">
+              <span class="helper-text" style="margin:0;">Quick guest ports:</span>
+              ${[22, 3000, 3300, 4000, 5000, 5173, 5432, 6379, 8000, 8080, 8800, 8888, 3030, 25565].map((gp) => `<button type="button" class="btn-secondary btn-xs" data-nat-preset="${gp}">${gp}</button>`).join("")}
+              <button type="button" class="btn-secondary btn-xs" data-nat-preset="19132|udp">19132 UDP (Bedrock)</button>
+            </div>
+          </form>
+        </section>`;
+      }
     } else if (state.tab === "firewall") {
       const fopt = state.fwOptions || { enabled: true, policy_in: "ACCEPT", policy_out: "ACCEPT", log_level: "nolog" };
       const nodeRules = state.firewall.filter((r) => r.scope === "node");

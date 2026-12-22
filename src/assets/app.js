@@ -10,7 +10,7 @@ import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=2026122
 import { bindWizards } from "./ui/wizards.js?v=20261222i";
 import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222i";
 import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222i";
-import { handleGuestClick, handleGuestSubmit } from "./ui/events_guest.js?v=20261222i";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222i";
 import { initComponents } from "./ui/components.js?v=20261222i";
 
 setAuthErrCallback(renderAuth);
@@ -161,6 +161,9 @@ async function refreshAll(silent = false) {
     if (sc === "node" && tb === "options") {
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
       lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
+    }
+    if (sc === "node" && tb === "natgateway") {
+      lazy.push(api("/nat").then((r) => { state.nat = r.data || null; }).catch((err) => { state.nat = { error: err.message, rules: [], guests: [] }; }));
     }
     if (sc === "node" && tb === "pci") {
       lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(() => {}));

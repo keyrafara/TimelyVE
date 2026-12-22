@@ -4,6 +4,49 @@ import { renderContextNav } from "./tree.js?v=20261222i";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
+
+    if (e.target.id === "nat-bundle-btn") {
+      const form = document.querySelector("#nat-add-form");
+      const [kind, name, ip] = String(form?.querySelector("[name=guest]")?.value || "").split("|");
+      if (!ip) { state.error = "Select a guest with a private IPv4 first."; renderMain(); return true; }
+      try {
+        const r = await api("/nat/bundle", "POST", { guest_kind: kind || "", guest_name: name || "", guest_ip: ip });
+        flash(r.data.length ? `Nauval pack added: ${r.data.length} forwards for ${name || ip}.` : "Guest already has the full nauval pack.");
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const natPreset = e.target.closest("[data-nat-preset]");
+    if (natPreset) {
+      const [gp, proto] = String(natPreset.dataset.natPreset).split("|");
+      const form = document.querySelector("#nat-add-form");
+      if (form) {
+        form.querySelector("[name=guest_port]").value = gp;
+        form.querySelector("[name=proto]").value = proto || "tcp";
+      }
+      return true;
+    }
+    const natToggle = e.target.closest("[data-nat-toggle]");
+    if (natToggle) {
+      const [id, en] = String(natToggle.dataset.natToggle).split("|");
+      try {
+        await api(`/nat/${encodeURIComponent(id)}/toggle`, "POST", { enabled: en === "1" });
+        flash(en === "1" ? "NAT rule enabled." : "NAT rule disabled.");
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const natDel = e.target.closest("[data-nat-del]");
+    if (natDel) {
+      const ok = await uiConfirm("Remove NAT rule", "Remove this port forwarding rule? The guest port will no longer be reachable from the public IP.");
+      if (!ok) return true;
+      try {
+        await api(`/nat/${encodeURIComponent(natDel.dataset.natDel)}`, "DELETE");
+        flash("NAT rule removed.");
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
   const aptPre = e.target.closest("[data-apt-preset]");
     if (aptPre) {
       try {
@@ -411,6 +454,27 @@ export async function handleNodeSubmit(e, formId, ctx) {
       xhr.onerror = () => { state.uploading = false; if (btn) btn.disabled = false; state.error = `${label} upload network error`; renderMain(); };
       xhr.onabort = () => { state.uploading = false; if (btn) btn.disabled = false; state.error = `${label} upload aborted`; renderMain(); };
       xhr.send(fd);
+    }
+
+  if (formId === "nat-add-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const [kind, name, ip] = String(fd.get("guest") || "").split("|");
+      if (!ip) { state.error = "Select a guest with a private IPv4 first."; renderMain(); return true; }
+      try {
+        const r = await api("/nat", "POST", {
+          guest_kind: kind || "",
+          guest_name: name || "",
+          guest_ip: ip,
+          guest_port: Number(fd.get("guest_port") || 0),
+          public_port: Number(fd.get("public_port") || 0),
+          proto: String(fd.get("proto") || "tcp"),
+          label: String(fd.get("label") || ""),
+        });
+        flash(`Forward added: public ${r.data.public_port}/${r.data.proto} -> ${r.data.guest_ip}:${r.data.guest_port}`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
     }
   if (formId === "add-bridge-form") {
       e.preventDefault();
