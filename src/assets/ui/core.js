@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261222l";
+import { showToast } from "./components.js?v=20261222m";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -41,6 +41,7 @@ export const state = {
   acme: { domain: "", email: "", enabled: false },
   ctSnapshots: [],
   notifications: { webhook_url: "", notify_on_backup: true, notify_on_ha: true },
+  alertStatus: null,
   telemetry: null,
   disks: [],
   vms: [],

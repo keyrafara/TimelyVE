@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222l";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222l";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222l";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222l";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222l";
-import { renderVmView } from "./ui/views_vm.js?v=20261222l";
-import { renderCtView } from "./ui/views_ct.js?v=20261222l";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222l";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222l";
-import { bindWizards } from "./ui/wizards.js?v=20261222l";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222l";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222l";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222l";
-import { initComponents } from "./ui/components.js?v=20261222l";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222m";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222m";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222m";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261222m";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222m";
+import { renderVmView } from "./ui/views_vm.js?v=20261222m";
+import { renderCtView } from "./ui/views_ct.js?v=20261222m";
+import { renderStorageView } from "./ui/views_storage.js?v=20261222m";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222m";
+import { bindWizards } from "./ui/wizards.js?v=20261222m";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222m";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222m";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222m";
+import { initComponents } from "./ui/components.js?v=20261222m";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -240,7 +240,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/acme").then((r) => { state.acme = r.data || state.acme; }).catch(() => {}));
       lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
     }
-    if (sc === "datacenter" && tb === "notifications") lazy.push(api("/notifications").then((r) => { state.notifications = r.data || state.notifications; }).catch(() => {}));
+    if (sc === "datacenter" && tb === "notifications") lazy.push(api("/notifications").then((r) => { state.notifications = r.data || state.notifications; state.alertStatus = r.alert_status || null; }).catch(() => {}));
     if (sc === "datacenter" && tb === "mappings") {
       lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
       lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(() => {}));

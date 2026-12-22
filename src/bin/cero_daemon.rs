@@ -126,7 +126,8 @@ use cero_core::storage_pools::{
     UpdatePoolRequest,
 };
 use cero_core::system::{
-    add_apt_repo, add_apt_repo_preset, apt_upgrade_status, dispatch_notification_filtered,
+    add_apt_repo, add_apt_repo_preset, alert_history, alert_login_failures, apt_upgrade_status,
+    configured_notification_targets, dispatch_notification_filtered, record_test_notification,
     get_apt_changelog, get_datacenter_options, get_host_system_info, get_ksm_status, get_metric_server_config,
     get_notification_config, get_tls_cert_info, list_apt_history, list_apt_repos, list_apt_updates, list_notes,
     list_services, node_power_action, read_syslog, refresh_apt_updates,
@@ -1132,7 +1133,8 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         match auth_res {
             Ok(res) => res,
             Err(_) => {
-                state.login_failures.lock().await.entry(rl_key).or_default().push(now);
+                let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
+                tokio::spawn(alert_login_failures(req.username.clone(), client_ip.clone(), fail_count));
                 record_audit(&req.username, "login-failed", "auth", false, "invalid credentials or 2FA");
                 return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
             }
@@ -1144,7 +1146,8 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         .await
         .unwrap_or(Err("invalid"));
         let Ok((role, ext_realm)) = first_res else {
-            state.login_failures.lock().await.entry(rl_key).or_default().push(now);
+            let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
+            tokio::spawn(alert_login_failures(req.username.clone(), client_ip.clone(), fail_count));
             record_audit(&req.username, "login-failed", "auth", false, "invalid credentials");
             return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
         };
@@ -1436,7 +1439,8 @@ async fn api_tfa_finish(
         _ => Err("Unsupported second factor method".to_string()),
     };
     if let Err(e) = verified {
-        state.login_failures.lock().await.entry(rl_key).or_default().push(now);
+        let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
+        tokio::spawn(alert_login_failures(pending.username.clone(), client_ip.clone(), fail_count));
         record_audit(&pending.username, "tfa-failed", "auth", false, &format!("method={} err={e}", req.method));
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": e })));
     }
@@ -4853,7 +4857,8 @@ async fn api_get_notifications(State(state): State<AppState>, headers: HeaderMap
         if !cfg.gotify_token.is_empty() { cfg.gotify_token = "********".into(); }
         if !cfg.webhook_url.is_empty() { cfg.webhook_url = "********".into(); }
     }
-    Json(json!({ "data": cfg })).into_response()
+    let configured = configured_notification_targets(&cfg);
+    Json(json!({ "data": cfg, "alert_status": { "configured_targets": configured, "history": alert_history() } })).into_response()
 }
 
 async fn api_save_notifications(
@@ -6285,7 +6290,9 @@ async fn api_test_notifications(
     let msg = req.as_ref().and_then(|r| r.message.as_deref()).unwrap_or("Notification delivery check from Cero VE.");
     let target = req.as_ref().and_then(|r| r.target.as_deref());
     let matcher = req.as_ref().and_then(|r| r.matcher.as_deref());
-    match dispatch_notification_filtered(title, msg, target, matcher).await {
+    let result = dispatch_notification_filtered(title, msg, target, matcher).await;
+    record_test_notification(title, &result);
+    match result {
         Ok(targets) => Json(json!({ "ok": true, "delivered": targets })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
