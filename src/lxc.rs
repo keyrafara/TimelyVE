@@ -1253,6 +1253,14 @@ systemctl disable cero-ssh-setup.service 2>/dev/null || true
 }
 
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
+    create_container_staged(req, &|_| {})
+}
+
+/// Create with honest stage reporting for the wizard progress UI:
+/// "creating" while the template rootfs is downloaded/extracted,
+/// "provisioning" while network/password/SSH/identity/config are applied.
+pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)) -> Result<(), String> {
+    stage("creating");
     let name = sanitize_tag(&req.name)?;
     let ct_dir = format!("/var/lib/lxc/{name}");
     if Path::new(&ct_dir).exists() {
@@ -1373,6 +1381,7 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
     let tmp_mnt = format!("/tmp/cero-ct-mnt-{name}");
     let _ = fs::create_dir_all(&tmp_mnt);
 
+    stage("provisioning");
     // Apply DNS, static network config (disabling template DHCP), & root password before packing into loop image
     let effective_dns = req
         .dns
