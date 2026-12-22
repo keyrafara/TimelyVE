@@ -24,13 +24,10 @@ pub fn lookup(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/assets/nunito.woff2" => Some(("font/woff2", include_bytes!("assets/nunito.woff2"), true)),
         "/assets/nerd-symbols.woff2" => Some(("font/woff2", include_bytes!("assets/nerd-symbols.woff2"), true)),
         "/assets/logo.png" => Some(("image/png", include_bytes!("assets/logo.png"), true)),
-        "/assets/logo.svg" => Some(("image/svg+xml", include_bytes!("assets/logo.svg"), true)),
         "/assets/mascot.png" => Some(("image/png", include_bytes!("assets/mascot.png"), true)),
-        "/assets/mascot.svg" => Some(("image/svg+xml", include_bytes!("assets/mascot.svg"), true)),
         "/assets/favicon.ico" | "/favicon.ico" => Some(("image/x-icon", include_bytes!("assets/favicon.ico"), true)),
         "/apple-touch-icon.png" => Some(("image/png", include_bytes!("assets/apple-touch-icon.png"), true)),
         "/assets/favicon.png" => Some(("image/png", include_bytes!("assets/favicon.png"), true)),
-        "/assets/open-sans-latin.woff2" => Some(("font/woff2", include_bytes!("assets/open-sans-latin.woff2"), true)),
         _ => None,
     }
 }
@@ -68,8 +65,6 @@ mod tests {
         assert!(!lookup("/").unwrap().1.is_empty());
         assert!(!lookup("/assets/app.css").unwrap().1.is_empty());
         assert!(lookup("/assets/logo.png").unwrap().2);
-        assert_eq!(lookup("/assets/logo.svg").unwrap().0, "image/svg+xml");
-        assert!(lookup("/assets/open-sans-latin.woff2").unwrap().2);
         assert!(lookup("/assets/nonexistent.js").is_none());
         let og = super::og_png();
         assert_eq!(&og[1..4], b"PNG");
