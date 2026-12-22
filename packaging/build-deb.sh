@@ -34,7 +34,7 @@ gzip -9n "$STAGE/usr/share/doc/cero-ve-native/changelog.Debian"
 chmod 0755 "$STAGE/DEBIAN/postinst"
 find "$STAGE" -type d -exec chmod g-s {} + -exec chmod 0755 {} +
 find "$STAGE" -type f ! -path '*/usr/bin/*' ! -name postinst ! -path '*/usr/sbin/*' ! -path '*/if-up.d/*' -exec chmod 0644 {} +
-chmod 0755 "$STAGE/usr/sbin/cero-banner" "$STAGE/etc/network/if-up.d/cero-banner"
+chmod 0755 "$STAGE/usr/sbin/cero-banner" "$STAGE/usr/sbin/timely-dhcp" "$STAGE/etc/network/if-up.d/cero-banner"
 
 mkdir -p "$OUT_DIR"
 DEB="$OUT_DIR/timely-cloud_${VERSION}_amd64.deb"

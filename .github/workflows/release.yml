@@ -5,7 +5,7 @@ name: Release Timely Cloud (.deb + .iso)
 # local `gh` login required. Pushing the tag is the only manual step;
 # nothing is published on branch pushes or pull requests.
 #
-# Example: git tag timely-cloud-v1.0.4+timely2 && git push fork timely-cloud-v1.0.4+timely2
+# Example: git tag timely-cloud-v1.0.4+timely && git push fork timely-cloud-v1.0.4+timely
 #
 # Can also be run manually (Actions → Release Timely Cloud → Run workflow)
 # with a version input: it builds fresh .deb/.iso from the selected branch
@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version, e.g. 1.0.4+timely2 (tag timely-cloud-v<version> is created at HEAD)'
+        description: 'Release version, e.g. 1.0.4+timely (tag timely-cloud-v<version> is created at HEAD)'
         required: true
         type: string
 
@@ -137,14 +137,14 @@ jobs:
             build/timely-cloud-${{ steps.ver.outputs.version }}-amd64.iso
             build/SHA256SUMS
 
-      # One-time renumber cleanup: the first successful release was
-      # timely5 (earlier numbers burned on billing/ISO failures).
-      # When timely1 is published, remove the timely5 release+tag so
-      # only timely1 remains. No-op for any other version.
-      - name: Remove superseded timely5 release (renumber cleanup)
-        if: steps.ver.outputs.tag == 'timely-cloud-v1.0.4+timely1'
+      # One-time renumber cleanup: earlier releases carried numbered
+      # suffixes (timely5, then timely1). The final name is plain
+      # 1.0.4+timely; when it publishes, remove the timely1 release+tag
+      # so only +timely remains. No-op for any other version.
+      - name: Remove superseded timely1 release (renumber cleanup)
+        if: steps.ver.outputs.tag == 'timely-cloud-v1.0.4+timely'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete timely-cloud-v1.0.4+timely5 \
+          gh release delete timely-cloud-v1.0.4+timely1 \
             --repo "${{ github.repository }}" --cleanup-tag --yes || true

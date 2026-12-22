@@ -283,22 +283,48 @@ fn detect_primary_nic() -> String {
     pick_primary_nic(&candidates)
 }
 
+fn nic_mac_address(nic: &str) -> String {
+    fs::read_to_string(format!("/sys/class/net/{nic}/address"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn valid_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+        && mac != "00:00:00:00:00:00"
+}
+
 pub fn render_interfaces_config(
     nic: &str,
+    nic_mac: &str,
     mode_static: bool,
     ip_cidr: &str,
     gateway: &str,
 ) -> String {
     let mut out = format!(
-        "auto lo\niface lo inet loopback\n\nauto {nic}\niface {nic} inet manual\n\nauto vmbr0\n"
+        "auto lo\niface lo inet loopback\n\nauto {nic}\nallow-hotplug {nic}\niface {nic} inet manual\n\nauto vmbr0\nallow-hotplug vmbr0\n"
     );
+    // Pin the bridge MAC to the physical NIC MAC. A Linux bridge
+    // otherwise picks a random locally-administered MAC, and Hyper-V
+    // (MAC spoofing off, e.g. Default Switch) silently drops frames
+    // from any MAC other than the one assigned to the VM NIC — DHCP
+    // DISCOVER goes out and no OFFER ever comes back.
+    let hw = if valid_mac(nic_mac) {
+        format!("    hwaddress {nic_mac}\n")
+    } else {
+        String::new()
+    };
     if mode_static {
         out.push_str(&format!(
-            "iface vmbr0 inet static\n    address {ip_cidr}\n    gateway {gateway}\n    bridge-ports {nic}\n    bridge-stp off\n    bridge-fd 0\n"
+            "iface vmbr0 inet static\n    address {ip_cidr}\n    gateway {gateway}\n    bridge-ports {nic}\n    bridge-stp off\n    bridge-fd 0\n    bridge-waitport 30 {nic}\n{hw}"
         ));
     } else {
         out.push_str(&format!(
-            "iface vmbr0 inet dhcp\n    bridge-ports {nic}\n    bridge-stp off\n    bridge-fd 0\n"
+            "iface vmbr0 inet dhcp\n    bridge-ports {nic}\n    bridge-stp off\n    bridge-fd 0\n    bridge-waitport 30 {nic}\n{hw}"
         ));
     }
     out
@@ -385,7 +411,7 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
     );
     fs::write("/target/etc/hosts", hosts).map_err(|e| e.to_string())?;
 
-    let iface_cfg = render_interfaces_config(&p.nic, p.static_mode, &p.static_ip, &p.gateway);
+    let iface_cfg = render_interfaces_config(&p.nic, &nic_mac_address(&p.nic), p.static_mode, &p.static_ip, &p.gateway);
     fs::write("/target/etc/network/interfaces", iface_cfg).map_err(|e| e.to_string())?;
     let _ = fs::create_dir_all("/target/etc/default");
     let _ = fs::write("/target/etc/default/lxc-net", "USE_LXC_BRIDGE=\"false\"\n");
@@ -933,14 +959,18 @@ mod tests {
 
     #[test]
     fn dhcp_bridge_config_uses_vmbr0() {
-        let cfg = render_interfaces_config("enp0s3", false, "", "");
+        let cfg = render_interfaces_config("enp0s3", "00:15:5d:12:08:04", false, "", "");
         assert!(cfg.contains("iface vmbr0 inet dhcp"));
+        assert!(cfg.contains("allow-hotplug vmbr0"));
+        assert!(cfg.contains("bridge-waitport 30 enp0s3"));
+        // Bridge MAC pinned to the NIC MAC (Hyper-V port security).
+        assert!(cfg.contains("hwaddress 00:15:5d:12:08:04"));
     }
 
     #[test]
     fn static_bridge_config_includes_cidr_and_gateway() {
-        let cfg = render_interfaces_config("ens18", true, "10.0.0.10/24", "10.0.0.1");
-        assert!(cfg.contains("auto ens18\niface ens18 inet manual"));
+        let cfg = render_interfaces_config("ens18", "", true, "10.0.0.10/24", "10.0.0.1");
+        assert!(cfg.contains("auto ens18\nallow-hotplug ens18\niface ens18 inet manual"));
         assert!(cfg.contains("address 10.0.0.10/24"));
         assert!(cfg.contains("gateway 10.0.0.1"));
     }
