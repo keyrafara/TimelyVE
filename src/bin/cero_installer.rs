@@ -179,7 +179,7 @@ impl InstallerApp {
 
 fn detect_disks() -> Vec<DiskInfo> {
     let Ok(output) = Command::new("lsblk")
-        .args(["-dnpo", "NAME,SIZE,MODEL,TYPE"])
+        .args(["-dnbpo", "NAME,SIZE,MODEL,TYPE"])
         .output()
     else {
         return Vec::new();
@@ -190,7 +190,21 @@ fn detect_disks() -> Vec<DiskInfo> {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 3 && parts.last() == Some(&"disk") {
             let dev = parts[0].to_string();
-            let size = parts[1].to_string();
+            // Never offer floppies/loop/ram/optical or tiny devices as
+            // install targets (QEMU exposes /dev/fd0 4K first).
+            let base = dev.rsplit('/').next().unwrap_or("");
+            if base.starts_with("fd")
+                || base.starts_with("loop")
+                || base.starts_with("ram")
+                || base.starts_with("sr")
+            {
+                continue;
+            }
+            let bytes: u64 = parts[1].parse().unwrap_or(0);
+            if bytes < 8 * 1024 * 1024 * 1024 {
+                continue;
+            }
+            let size = format!("{:.0}G", bytes as f64 / 1_073_741_824.0);
             let model = if parts.len() > 3 {
                 parts[2..parts.len() - 1].join(" ")
             } else {

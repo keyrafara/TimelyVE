@@ -21,14 +21,14 @@ DEB_PATH="$(readlink -f "$DEB_PATH")"
 INSTALLER_BIN="$(readlink -f "$INSTALLER_BIN")"
 mkdir -p "$OUT_DIR"; OUT_DIR="$(readlink -f "$OUT_DIR")"
 
-WORK_DIR=$(mktemp -d /tmp/timely-iso-XXXXXX)
+WORK_DIR=$(mktemp -d "${OUT_DIR}/.timely-iso-XXXXXX")
 ISO_ROOT="${WORK_DIR}/iso"
 BASE_ROOT="${WORK_DIR}/base-rootfs"
 LIVE_ROOT="${WORK_DIR}/live-rootfs"
 
 cleanup() {
   for root in "$BASE_ROOT" "$LIVE_ROOT"; do
-    for m in dev/shm dev/pts dev proc sys run; do
+    for m in dev/shm dev/pts dev/null dev/zero dev/full dev/random dev/urandom dev/tty dev/console dev proc sys run; do
       umount -lf "${root}/${m}" 2>/dev/null || true
     done
     umount -lf "$root" 2>/dev/null || true
@@ -51,9 +51,9 @@ mount_chroot() {
   # No bind-mount of host /dev or sysfs (denied in restricted build VMs):
   # create the minimal device nodes apt/dpkg need inside the rootfs.
   mkdir -p "${root}/dev/pts" "${root}/dev/shm"
-  for spec in "null 1 3" "zero 1 5" "full 1 7" "random 1 8" "urandom 1 9" "tty 5 0" "console 5 1" "ptmx 5 2"; do
-    set -- $spec
-    [ -e "${root}/dev/$1" ] || mknod -m 666 "${root}/dev/$1" c "$2" "$3" 2>/dev/null || true
+  for dev in null zero full random urandom tty console; do
+    touch "${root}/dev/${dev}" 2>/dev/null || true
+    mount --bind "/dev/${dev}" "${root}/dev/${dev}" 2>/dev/null || true
   done
   ln -sf pts/ptmx "${root}/dev/ptmx" 2>/dev/null || true
   ln -sf /proc/self/fd "${root}/dev/fd" 2>/dev/null || true
@@ -68,7 +68,7 @@ mount_chroot() {
 umount_chroot() {
   local root="$1"
   rm -f "${root}/usr/sbin/policy-rc.d"
-  for m in dev/shm dev/pts dev proc sys run; do
+  for m in dev/shm dev/pts dev/null dev/zero dev/full dev/random dev/urandom dev/tty dev/console dev proc sys run; do
     umount -lf "${root}/${m}" 2>/dev/null || true
   done
   umount -lf "$root" 2>/dev/null || true
@@ -77,11 +77,19 @@ umount_chroot() {
 seed_apt() {
   local root="$1"
   cat > "${root}/etc/apt/sources.list" <<'EOF'
-deb http://deb.debian.org/debian trixie main contrib non-free-firmware
-deb http://deb.debian.org/debian trixie-updates main contrib non-free-firmware
-deb http://security.debian.org/debian-security trixie-security main contrib non-free-firmware
+deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
 EOF
   echo 'Acquire::ForceIPv4 "true";' > "${root}/etc/apt/apt.conf.d/99force-ipv4"
+  # Build chroot: apt sandbox user cannot use the egress proxy; run as root
+  # and pass the build host proxy through when present.
+  echo 'APT::Sandbox::User "root";' > "${root}/etc/apt/apt.conf.d/99build-sandbox"
+  if [ -n "${http_proxy:-}" ]; then
+    printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$http_proxy" "${https_proxy:-$http_proxy}" > "${root}/etc/apt/apt.conf.d/99build-proxy"
+  fi
+  # Build-time DNS (e.g. egress proxy hostname); removed before squashfs.
+  cp /etc/resolv.conf "${root}/etc/resolv.conf" 2>/dev/null || true
 }
 
 if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
@@ -89,27 +97,24 @@ if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
 fi
 
 echo "=== [1/4] Bootstrapping Timely Cloud base OS (Debian 13 + KVM/QEMU + LXC) ==="
-debootstrap --arch=amd64 trixie "$BASE_ROOT" http://deb.debian.org/debian
+# mmdebstrap runs apt on the build host (proxy-safe), unlike chroot apt.
+mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/archives" --variant=minbase \
+  --components=main,contrib,non-free,non-free-firmware \
+  --include=systemd,systemd-sysv,udev,dbus,kmod,procps,iputils-ping,nano,less,linux-image-amd64,initramfs-tools,zstd,xz-utils,bzip2,busybox,e2fsprogs,ca-certificates,curl,wget,gnupg,rsync,jq,openssh-server,sudo,iproute2,ifupdown2,isc-dhcp-client,bridge-utils,grub-common,grub2-common,grub-pc-bin,grub-efi-amd64-bin,efibootmgr,qemu-system-x86,qemu-utils,novnc,libjs-xterm,ovmf,swtpm,swtpm-tools,lxc,lxcfs,uidmap,nftables,genisoimage,openssl,pciutils,usbutils,nfs-common,cifs-utils,smartmontools,hdparm,mdadm,lvm2,thin-provisioning-tools,btrfs-progs,xfsprogs,ntfs-3g,samba,lzop,firmware-linux-free,firmware-misc-nonfree,intel-microcode,amd64-microcode,attr,openssh-client,parted,dosfstools,squashfs-tools \
+  trixie "$BASE_ROOT" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie main contrib non-free non-free-firmware" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware"
 seed_apt "$BASE_ROOT"
 echo "timelycloud" > "${BASE_ROOT}/etc/hostname"
 cat > "${BASE_ROOT}/etc/hosts" <<'EOF'
 127.0.0.1 localhost
 127.0.1.1 timelycloud.local timelycloud
 EOF
-
 mount_chroot "$BASE_ROOT"
 chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_BASE'
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export LC_ALL=C.UTF-8 LANG=C.UTF-8
-apt-get update
-apt-get install -y --no-install-recommends \
-  linux-image-amd64 initramfs-tools zstd xz-utils bzip2 busybox e2fsprogs \
-  ca-certificates curl wget gnupg rsync jq openssh-server sudo iproute2 ifupdown2 isc-dhcp-client bridge-utils \
-  grub-common grub2-common grub-pc-bin grub-efi-amd64-bin efibootmgr \
-  qemu-system-x86 qemu-utils novnc libjs-xterm ovmf swtpm swtpm-tools lxc lxcfs uidmap nftables genisoimage openssl pciutils usbutils nfs-common cifs-utils \
-  smartmontools hdparm mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs ntfs-3g samba lzop \
-  firmware-linux-free firmware-misc-nonfree intel-microcode amd64-microcode
 KVER=$(ls /lib/modules | sort -V | tail -n1)
 update-initramfs -u -k "$KVER"
 mkdir -p /etc/ssh/sshd_config.d
@@ -166,28 +171,26 @@ apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 CHROOT_TIMELY
 umount_chroot "$BASE_ROOT"
+rm -f "${BASE_ROOT}/etc/resolv.conf" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-proxy" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-sandbox"
 
 echo "=== [2/4] Compressing base image ==="
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend -quiet
-rm -rf "$BASE_ROOT"
+rm -rf "$BASE_ROOT" || true
 
 echo "=== [3/4] Bootstrapping live installer environment ==="
-debootstrap --arch=amd64 trixie "$LIVE_ROOT" http://deb.debian.org/debian
+mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/archives" --variant=minbase \
+  --components=main,contrib,non-free,non-free-firmware \
+  --include=systemd,systemd-sysv,udev,dbus,kmod,procps,linux-image-amd64,initramfs-tools,live-boot,zstd,busybox,e2fsprogs,lvm2,xfsprogs,btrfs-progs,parted,dosfstools,squashfs-tools,util-linux,eject,iproute2,kbd,ncurses-term,tzdata,efibootmgr,grub-efi-amd64-bin,grub-pc-bin,firmware-linux-free,firmware-misc-nonfree \
+  trixie "$LIVE_ROOT" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie main contrib non-free non-free-firmware" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
+  "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware"
 seed_apt "$LIVE_ROOT"
 echo "timely-installer" > "${LIVE_ROOT}/etc/hostname"
-
 mount_chroot "$LIVE_ROOT"
 chroot "$LIVE_ROOT" /bin/bash -e <<'CHROOT_LIVE'
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export LC_ALL=C.UTF-8 LANG=C.UTF-8
-apt-get update
-apt-get install -y --no-install-recommends \
-  linux-image-amd64 initramfs-tools live-boot \
-  zstd busybox e2fsprogs lvm2 xfsprogs btrfs-progs \
-  parted dosfstools squashfs-tools util-linux eject iproute2 \
-  kbd ncurses-term tzdata efibootmgr grub-efi-amd64-bin grub-pc-bin \
-  firmware-linux-free firmware-misc-nonfree
 KVER=$(ls /lib/modules | sort -V | tail -n1)
 update-initramfs -u -k "$KVER"
 apt-get clean
@@ -222,10 +225,11 @@ TTYVHangup=yes
 Restart=on-failure
 EOF
 
+rm -f "${LIVE_ROOT}/etc/resolv.conf" "${LIVE_ROOT}/etc/apt/apt.conf.d/99build-proxy" "${LIVE_ROOT}/etc/apt/apt.conf.d/99build-sandbox"
 cp "${LIVE_ROOT}"/boot/vmlinuz-* "${ISO_ROOT}/live/vmlinuz"
 cp "${LIVE_ROOT}"/boot/initrd.img-* "${ISO_ROOT}/live/initrd.img"
 mksquashfs "$LIVE_ROOT" "${ISO_ROOT}/live/filesystem.squashfs" -comp zstd -b 1M -noappend -quiet
-rm -rf "$LIVE_ROOT"
+rm -rf "$LIVE_ROOT" || true
 
 echo "=== [4/4] Building hybrid BIOS+UEFI ISO ==="
 cat > "${ISO_ROOT}/boot/grub/grub.cfg" <<EOF
