@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222n";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222n";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222o";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261222o";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -31,7 +31,7 @@ export function updateMigrateSpaceWarn() {
   const kind = $("#mgm-kind")?.value;
   const srcId = $("#mgm-source")?.value;
   const tgtNode = $("#mgm-target")?.value || "";
-  const localHost = state.telemetry?.hostname || "cerove";
+  const localHost = state.telemetry?.hostname || "timelyve";
   const peer = tgtNode === localHost
     ? { telemetry: state.telemetry }
     : (state.clusterPeers || []).find((p) => p.name === tgtNode);
@@ -154,12 +154,12 @@ export async function handleGuestClick(e, ctx) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `cero-vm-${vid}.vv`;
+        a.download = `timely-vm-${vid}.vv`;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        flash(`Downloaded ticketed cero-vm-${vid}.vv via SPICE proxy (valid 60s, port ${port}).`);
+        flash(`Downloaded ticketed timely-vm-${vid}.vv via SPICE proxy (valid 60s, port ${port}).`);
       } catch (err) {
         state.error = err.message;
         renderMain();
@@ -475,7 +475,7 @@ export async function handleGuestClick(e, ctx) {
     if (vmMig) {
       const id = vmMig.dataset.vmMigrate;
       if (!state.clusterPeers?.length) await api("/cluster/peers").then((r) => { state.clusterPeers = r.data || []; }).catch(() => {});
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const srcNode = vmMig.dataset.sourceNode || localHost;
       if ($("#mgm-title")) $("#mgm-title").textContent = `Migrate VM ${id}${srcNode !== localHost ? ` (from ${srcNode})` : ""}`;
       if ($("#mgm-kind")) $("#mgm-kind").value = "vm";
@@ -539,7 +539,7 @@ export async function handleGuestClick(e, ctx) {
     if (ctMig) {
       const cname = ctMig.dataset.ctMigrate;
       if (!state.clusterPeers?.length) await api("/cluster/peers").then((r) => { state.clusterPeers = r.data || []; }).catch(() => {});
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const srcNode = ctMig.dataset.sourceNode || localHost;
       if ($("#mgm-title")) $("#mgm-title").textContent = `Migrate CT '${cname}'${srcNode !== localHost ? ` (from ${srcNode})` : ""}`;
       if ($("#mgm-kind")) $("#mgm-kind").value = "ct";
@@ -1078,7 +1078,7 @@ export async function handleGuestSubmit(e, formId, ctx) {
       const fd = new FormData(e.target);
       const kind = String(fd.get("kind"));
       const src = String(fd.get("source_id"));
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const srcNode = String(fd.get("source_node") || "").trim();
       const target = String(fd.get("target_node") || "").trim();
       if (!target) { await uiAlert("Target Required", "Select or add a target cluster peer node first."); return true; }

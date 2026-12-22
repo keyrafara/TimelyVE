@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261222n";
+import { $, api, esc, state } from "./core.js?v=20261222o";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -332,7 +332,7 @@ export async function connectShell(target) {
           lastSent = dims;
           try { term.resize(c, r); } catch {}
           if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
-            ws.send(`\x1bcero-resize:${dims}`);
+            ws.send(`\x1btimely-resize:${dims}`);
           }
         }, 250);
       });
@@ -453,7 +453,7 @@ export async function connectShell(target) {
     const { cols: c, rows: r } = fitDims();
     // Old-UI mechanism: nudge the PTY size once on open so the guest
     // redraws its prompt immediately instead of a blank console.
-    try { ws.send(`\x1bcero-resize:${c}x${r}`); } catch {}
+    try { ws.send(`\x1btimely-resize:${c}x${r}`); } catch {}
     if (usingXterm && term) { try { term.resize(c, r); if (!window.matchMedia("(pointer: coarse)").matches) term.focus(); } catch {} }
   };
   // Swallow leading blank lines/ANSI/control echoes until the first

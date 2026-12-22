@@ -162,7 +162,7 @@ pub async fn evacuate_node_ha_guests(node: &str) -> Vec<String> {
     let mut log = Vec::new();
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     if node != local_host {
         return log;
     }
@@ -379,7 +379,7 @@ pub fn create_cluster(req: CreateClusterRequest) -> Result<ClusterState, String>
     let token = format!("cero-join-{}", crate::auth::random_hex(24));
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let primary_endpoint = detect_primary_endpoint(req.endpoint.as_deref(), &[]);
 
     let state = ClusterState {
@@ -595,7 +595,7 @@ pub fn upsert_ha_resource(req: UpsertHaRequest) -> Result<Vec<HaResource>, Strin
     let mut list = list_ha_resources();
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let rtype = if req.resource_type.as_deref() == Some("ct") { "ct" } else { "vm" };
     let desired_state = match req.desired_state.trim().to_lowercase().as_str() {
         "stopped" => "stopped",
@@ -654,7 +654,7 @@ pub async fn run_ha_watchdog() {
         let ha_list = list_ha_resources();
         let local_host = fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "cerove".into());
+            .unwrap_or_else(|_| "timelyve".into());
 
         let mut fenced_peers: Vec<String> = Vec::new();
         let mut peer_loads: Vec<(String, f64)> = Vec::new();
@@ -1147,7 +1147,7 @@ pub fn seed_cluster_peers_from_config() -> Vec<ClusterPeerOverview> {
     let Some(cl) = load_cluster() else { return Vec::new() };
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     seed_peers_from_nodes(&cl.nodes, &local_host)
 }
 
@@ -1157,7 +1157,7 @@ pub async fn fetch_cluster_peers(cookie: Option<&str>, auth: Option<&str>) -> Ve
     let ctok = std::sync::Arc::new(cl.join_token);
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let ck = cookie.map(str::to_string);
     let au = auth.map(str::to_string);
     let mut set = tokio::task::JoinSet::new();
@@ -1413,7 +1413,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
     let host = extract_host(&peer.endpoint);
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     if host.is_empty() || peer.name == local_host || is_loopback_host(&host) {
         return Err(format!("Refusing CT migration to local/loopback endpoint '{host}': sync cluster or fix node endpoint first"));
     }
@@ -1621,7 +1621,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     let host = extract_host(&peer.endpoint);
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     if host.is_empty() || peer.name == local_host || is_loopback_host(&host) {
         return Err(format!("Refusing VM migration to local/loopback endpoint '{host}': sync cluster or fix node endpoint first"));
     }
@@ -2306,7 +2306,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     let mut state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let is_primary = state
         .nodes
         .iter()

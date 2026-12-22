@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222n";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222n";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222n";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222n";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222n";
-import { renderVmView } from "./ui/views_vm.js?v=20261222n";
-import { renderCtView } from "./ui/views_ct.js?v=20261222n";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222n";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222n";
-import { bindWizards } from "./ui/wizards.js?v=20261222n";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222n";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222n";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222n";
-import { initComponents } from "./ui/components.js?v=20261222n";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222o";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222o";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222o";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261222o";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222o";
+import { renderVmView } from "./ui/views_vm.js?v=20261222o";
+import { renderCtView } from "./ui/views_ct.js?v=20261222o";
+import { renderStorageView } from "./ui/views_storage.js?v=20261222o";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222o";
+import { bindWizards } from "./ui/wizards.js?v=20261222o";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222o";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222o";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222o";
+import { initComponents } from "./ui/components.js?v=20261222o";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -49,7 +49,7 @@ async function refreshAll(silent = false) {
     if (reqEpoch !== getAuthEpoch()) return;
     if (cpeers) {
       state.clusterPeers = cpeers.data || [];
-      try { sessionStorage.setItem("cero-cluster-peers", JSON.stringify(state.clusterPeers)); } catch {}
+      try { sessionStorage.setItem("timely-cluster-peers", JSON.stringify(state.clusterPeers)); } catch {}
     }
     const nowMs = Date.now();
     state.vms = vms.data || [];
@@ -462,7 +462,7 @@ function syncTfaSubmitLabel() {
 
 function selectTfaTab(tab, autoRun = false) {
   state.tfaActiveTab = tab;
-  try { localStorage.setItem("cero-tfa-last-tab", tab); } catch {}
+  try { localStorage.setItem("timely-tfa-last-tab", tab); } catch {}
   ["webauthn", "totp", "recovery"].forEach((k) => {
     const btn = $(`#tfa-tab-${k}`);
     const panel = $(`#tfa-panel-${k}`);
@@ -493,8 +493,8 @@ function closeTfaModal(refocusLogin = true) {
 
 async function finishTfaLogin(res) {
   const uname = res.username || state.tfaPending?.username || "root";
-  if ($("#login-save-user")?.checked) localStorage.setItem("cero-saved-user", uname);
-  else localStorage.removeItem("cero-saved-user");
+  if ($("#login-save-user")?.checked) localStorage.setItem("timely-saved-user", uname);
+  else localStorage.removeItem("timely-saved-user");
   closeTfaModal(false);
   if ($("#login-pass")) $("#login-pass").value = "";
   bumpAuthEpoch();
@@ -582,7 +582,7 @@ function openTfaModal(res) {
   }
   const scr = $("#tfa-screen");
   if (scr) scr.hidden = false;
-  const savedTab = (() => { try { return localStorage.getItem("cero-tfa-last-tab") || ""; } catch { return ""; } })();
+  const savedTab = (() => { try { return localStorage.getItem("timely-tfa-last-tab") || ""; } catch { return ""; } })();
   const avail = { webauthn: hasWa, totp: hasTotp, recovery: hasRec };
   const initial = avail[savedTab] ? savedTab : (hasWa ? "webauthn" : (hasTotp ? "totp" : "recovery"));
   selectTfaTab(initial, true);
@@ -632,7 +632,7 @@ function renderAuth() {
   if ($("#logout-btn")) $("#logout-btn").hidden = !state.authed;
   const pill = $("#user-pill");
   if (pill) {
-    const host = state.telemetry?.hostname || "cerove";
+    const host = state.telemetry?.hostname || "timelyve";
     pill.textContent = state.authed
       ? `${state.currentUser || "root"}@${host} (${state.currentRole || "Administrator"})`
       : "Not logged in";
@@ -662,7 +662,7 @@ function renderAll(silent = false) {
 
 function renderMain() {
   const t = state.telemetry;
-  const host = t?.hostname || "cerove";
+  const host = t?.hostname || "timelyve";
   const toolbar = $("#main-toolbar-actions");
   // Render toolbar actions into a detached node first: on a silent
   // poll the live toolbar (open More menu, focus) is only swapped
@@ -757,7 +757,7 @@ function renderMain() {
 
 async function openTaskViewer(taskId, taskNode = "") {
   if (state.taskPollTimer) { clearTimeout(state.taskPollTimer); state.taskPollTimer = null; }
-  const localHost = state.telemetry?.hostname || "cerove";
+  const localHost = state.telemetry?.hostname || "timelyve";
   const effectiveNode = taskNode || state.activeTaskNode || "";
   const isPeerTask = effectiveNode && effectiveNode !== localHost;
   state.activeTaskId = taskId;
@@ -1000,8 +1000,8 @@ function bindEvents() {
         openTfaModal(loginRes);
         return;
       }
-      if ($("#login-save-user")?.checked) localStorage.setItem("cero-saved-user", uname);
-      else localStorage.removeItem("cero-saved-user");
+      if ($("#login-save-user")?.checked) localStorage.setItem("timely-saved-user", uname);
+      else localStorage.removeItem("timely-saved-user");
       $("#login-pass").value = "";
       bumpAuthEpoch();
       state.refreshing = false;
@@ -1031,7 +1031,7 @@ function bindEvents() {
     state.lastTotpSecret = "";
     state.lastRecoveryCodes = [];
     state.clusterPeers = [];
-    try { sessionStorage.removeItem("cero-cluster-peers"); } catch {}
+    try { sessionStorage.removeItem("timely-cluster-peers"); } catch {}
     closeActiveConsoles();
     renderAuth();
     await api("/auth/logout", "POST").catch(() => {});
@@ -1052,7 +1052,7 @@ function bindEvents() {
     if (!inTypingCtx && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
       if (e.key === "?") {
         e.preventDefault();
-        if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan Cero VE" : "Cero VE Help";
+        if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan TimelyVE" : "TimelyVE Help";
         if ($("#hm-body")) $("#hm-body").innerHTML = renderHelpContent(state.scopeType, state.tab);
         $("#help-modal")?.showModal();
         return;
@@ -1162,7 +1162,7 @@ function bindEvents() {
   $("#toggle-dock-btn").addEventListener("click", () => {
     state.dockCollapsed = !state.dockCollapsed;
     $("#app-shell").classList.toggle("dock-collapsed", state.dockCollapsed);
-    saveUiPref("cero-dock-collapsed", state.dockCollapsed);
+    saveUiPref("timely-dock-collapsed", state.dockCollapsed);
   });
 
   $("#tree-search").addEventListener("input", (e) => {
@@ -1182,7 +1182,7 @@ function bindEvents() {
 
   $("#tree-view-select").addEventListener("change", (e) => {
     state.treeView = e.target.value;
-    try { localStorage.setItem("cero-tree-view", state.treeView); } catch {}
+    try { localStorage.setItem("timely-tree-view", state.treeView); } catch {}
     renderTree();
     if (state.treeView === "pool" && !state.rpools.length) {
       api("/resource-pools").then((r) => { state.rpools = r.data || []; renderTree(); }).catch(() => {});
@@ -1238,7 +1238,7 @@ function bindEvents() {
     if (e.target.id === "vm-iso-storage") {
       const st = encodeURIComponent(e.target.value || "local");
       const targetNode = $("#vm-node")?.value || "";
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const req = (targetNode && targetNode !== localHost)
         ? api("/cluster/proxy", "POST", { node: targetNode, method: "GET", path: `/api/v1/storage/isos?storage=${st}` })
         : api(`/storage/isos?storage=${st}`);
@@ -1252,7 +1252,7 @@ function bindEvents() {
     if (e.target.id === "ct-tpl-storage") {
       const st = encodeURIComponent(e.target.value || "local");
       const targetNode = $("#ct-node")?.value || "";
-      const localHost = state.telemetry?.hostname || "cerove";
+      const localHost = state.telemetry?.hostname || "timelyve";
       const req = (targetNode && targetNode !== localHost)
         ? api("/cluster/proxy", "POST", { node: targetNode, method: "GET", path: `/api/v1/storage/lxc-templates?storage=${st}` })
         : api(`/storage/lxc-templates?storage=${st}`);
@@ -1475,7 +1475,7 @@ function bindEvents() {
     }
 
     if (e.target.id === "open-help-btn") {
-      if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan Cero VE" : "Cero VE Help";
+      if ($("#hm-title")) $("#hm-title").textContent = state.uiLang === "id" ? "Bantuan TimelyVE" : "TimelyVE Help";
       if ($("#hm-body")) $("#hm-body").innerHTML = renderHelpContent(state.scopeType, state.tab);
       $("#help-modal")?.showModal();
       return;
@@ -1493,7 +1493,7 @@ function bindEvents() {
       const pcon = $("#usm-console")?.value || "novnc";
       const lang = $("#usm-lang")?.value || "en";
       document.documentElement.setAttribute("data-theme", th);
-      try { localStorage.setItem("cero-native-theme", th); localStorage.setItem("cero-pref-console", pcon); } catch {}
+      try { localStorage.setItem("timely-native-theme", th); localStorage.setItem("timely-pref-console", pcon); } catch {}
       state.prefConsole = pcon;
       syncThemeToggle(th);
       applyUiLang(lang);
@@ -1503,7 +1503,7 @@ function bindEvents() {
       return;
     }
     if (e.target.id === "usm-reset-layout-btn") {
-      ["cero-w-tree", "cero-w-ctx", "cero-h-dock", "cero-dock-collapsed", "cero-tree-collapsed", "cero-ctx-expanded", "cero-hidden-cols", "cero-col-widths"].forEach((k) => {
+      ["timely-w-tree", "timely-w-ctx", "timely-h-dock", "timely-dock-collapsed", "timely-tree-collapsed", "timely-ctx-expanded", "timely-hidden-cols", "timely-col-widths"].forEach((k) => {
         try { localStorage.removeItem(k); } catch {}
       });
       state.collapsedNodes = {};
@@ -1604,7 +1604,7 @@ function bindEvents() {
     }
     if (e.target.id === "tv-stop-btn" && state.activeTaskId) {
       try {
-        const localHost = state.telemetry?.hostname || "cerove";
+        const localHost = state.telemetry?.hostname || "timelyve";
         const r = state.activeTaskNode && state.activeTaskNode !== localHost
           ? await api("/cluster/proxy", "POST", { node: state.activeTaskNode, method: "POST", path: `/api/v1/tasks/${encodeURIComponent(state.activeTaskId)}/cancel` })
           : await api(`/tasks/${encodeURIComponent(state.activeTaskId)}/cancel`, "POST");
@@ -1660,7 +1660,7 @@ function bindEvents() {
       e.stopPropagation();
       const nName = toggleNode.dataset.toggleNode;
       state.collapsedNodes[nName] = !state.collapsedNodes[nName];
-      saveUiPref("cero-tree-collapsed", state.collapsedNodes);
+      saveUiPref("timely-tree-collapsed", state.collapsedNodes);
       renderTree();
       return;
     }
@@ -1670,7 +1670,7 @@ function bindEvents() {
       const gKey = toggleCtx.dataset.ctxToggle;
       const wasOpen = toggleCtx.getAttribute("aria-expanded") === "true";
       state.expandedCtxGroups[gKey] = !wasOpen;
-      saveUiPref("cero-ctx-expanded", state.expandedCtxGroups);
+      saveUiPref("timely-ctx-expanded", state.expandedCtxGroups);
       renderContextNav();
       return;
     }
@@ -1917,13 +1917,13 @@ function maybeEnterPopoutMode() {
 }
 
 async function boot() {
-  const saved = localStorage.getItem("cero-native-theme") || "light";
+  const saved = localStorage.getItem("timely-native-theme") || "light";
   document.documentElement.setAttribute("data-theme", saved);
   syncThemeToggle(saved);
-  const savedUser = localStorage.getItem("cero-saved-user");
+  const savedUser = localStorage.getItem("timely-saved-user");
   if (savedUser && $("#login-user")) $("#login-user").value = savedUser;
   try {
-    const cachedPeers = JSON.parse(sessionStorage.getItem("cero-cluster-peers") || "null");
+    const cachedPeers = JSON.parse(sessionStorage.getItem("timely-cluster-peers") || "null");
     if (Array.isArray(cachedPeers)) state.clusterPeers = cachedPeers;
   } catch {}
   $("#clm-storage")?.addEventListener("change", updateCloneSpaceWarn);

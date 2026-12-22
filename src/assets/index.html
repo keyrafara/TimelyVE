@@ -4,14 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Timely Cloud — Your Personal Cloud Hypervisor Panel</title>
-    <script>document.documentElement.setAttribute("data-theme",localStorage.getItem("cero-native-theme")||"light");</script>
+    <script>try{for(const s of[localStorage,sessionStorage]){for(let i=s.length-1;i>=0;i--){const k=s.key(i);if(k&&k.startsWith("cero-")){const n="timely-"+k.slice(5);if(s.getItem(n)===null)s.setItem(n,s.getItem(k));s.removeItem(k);}}}}catch(e){}document.documentElement.setAttribute("data-theme",localStorage.getItem("timely-native-theme")||"light");</script>
     <meta name="description" content="Timely Cloud is your personal cloud hypervisor panel for managing virtual machines and containers, right on time." />
     <meta property="og:site_name" content="Timely Cloud" />
     <meta property="og:url" content="https://www.victortimely.cv/" />
     <meta property="og:title" content="Timely Cloud — Your Personal Cloud Hypervisor Panel" />
     <meta property="og:description" content="Your personal cloud hypervisor panel for managing virtual machines and containers, right on time." />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://www.victortimely.cv/assets/og.png?v=20261222n" />
+    <meta property="og:image" content="https://www.victortimely.cv/assets/og.png?v=20261222o" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:alt" content="Timely Cloud clock mascot with the Timely Cloud wordmark" />
     <meta property="og:image:width" content="1200" />
@@ -19,16 +19,16 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Timely Cloud — Your Personal Cloud Hypervisor Panel" />
     <meta name="twitter:description" content="Your personal cloud hypervisor panel for managing virtual machines and containers, right on time." />
-    <meta name="twitter:image" content="https://www.victortimely.cv/assets/og.png?v=20261222n" />
-    <link rel="shortcut icon" href="/favicon.ico?v=20261222n" />
-    <link rel="icon" href="/favicon.ico?v=20261222n" sizes="256x256" type="image/x-icon" />
-    <link rel="icon" type="image/png" href="/assets/favicon.png?v=20261222n" sizes="256x256" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261222n" sizes="180x180" />
-    <link rel="stylesheet" href="/assets/app.css?v=20261222n" />
+    <meta name="twitter:image" content="https://www.victortimely.cv/assets/og.png?v=20261222o" />
+    <link rel="shortcut icon" href="/favicon.ico?v=20261222o" />
+    <link rel="icon" href="/favicon.ico?v=20261222o" sizes="256x256" type="image/x-icon" />
+    <link rel="icon" type="image/png" href="/assets/favicon.png?v=20261222o" sizes="256x256" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261222o" sizes="180x180" />
+    <link rel="stylesheet" href="/assets/app.css?v=20261222o" />
   </head>
   <body>
     <div id="boot-screen" class="boot-screen" role="status" aria-label="Loading Timely Cloud">
-      <img src="/assets/mascot.png?v=20261222n" alt="" width="96" height="96" class="login-mascot" />
+      <img src="/assets/mascot.png?v=20261222o" alt="" width="96" height="96" class="login-mascot" />
       <span class="brand-name"><strong>Timely</strong><span>Cloud</span></span>
     </div>
 
@@ -36,7 +36,7 @@
       <form id="login-form" class="login-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
         <div class="login-header">
           <div class="brand">
-            <img src="/assets/mascot.png?v=20261222n" alt="Timely Cloud mascot" width="120" height="120" class="login-mascot" />
+            <img src="/assets/mascot.png?v=20261222o" alt="Timely Cloud mascot" width="120" height="120" class="login-mascot" />
             <span class="brand-name"><strong>Timely</strong><span>Cloud</span></span>
           </div>
           <h1 class="login-title">Timely Cloud Login</h1>
@@ -117,7 +117,7 @@
         <div class="pve-topbar-left">
           <button type="button" class="icon-btn mobile-only" id="open-tree-btn" aria-label="Toggle resource tree"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
           <div class="brand">
-            <img src="/assets/logo.png?v=20261222n" alt="Timely Cloud" width="30" height="30" class="brand-logo" />
+            <img src="/assets/logo.png?v=20261222o" alt="Timely Cloud" width="30" height="30" class="brand-logo" />
             <span class="brand-name"><strong>Timely</strong><span>Cloud</span></span>
             <span class="version-tag">v1.0.2</span>
           </div>
@@ -409,7 +409,7 @@
         </div>
         <div class="wiz-panel" data-ctwiz-panel="5" hidden>
           <div class="field-row">
-            <div class="field-group"><label for="ct-net-mode">Network Mode</label><select id="ct-net-mode" name="net_mode"><option value="bridge">Bridge (LAN)</option><option value="nat">NAT (ceronat0)</option><option value="none">None (No NIC)</option></select></div>
+            <div class="field-group"><label for="ct-net-mode">Network Mode</label><select id="ct-net-mode" name="net_mode"><option value="bridge">Bridge (LAN)</option><option value="nat">NAT</option><option value="none">None (No NIC)</option></select></div>
             <div class="field-group"><label for="ct-bridge">Bridge</label><select id="ct-bridge" name="bridge"></select></div>
             <div class="field-group"><label for="ct-vlan">VLAN Tag</label><input id="ct-vlan" name="vlan" type="number" min="1" max="4094" placeholder="no VLAN" /></div>
             <div class="field-group"><label for="ct-mac">MAC Address</label><input id="ct-mac" name="mac_addr" placeholder="auto" /></div>
@@ -718,7 +718,7 @@
           <div class="field-group"><label for="fwem-port">Dest Port(s)</label><input id="fwem-port" name="port" placeholder="80,443 or any" /></div>
         </div>
         <div class="field-row">
-          <div class="field-group"><label for="fwem-macro">Macro (opt.)</label><select id="fwem-macro" name="macro_name"><option value="">None (Manual)</option><option value="SSH">SSH (22/tcp)</option><option value="HTTP">HTTP (80/tcp)</option><option value="HTTPS">HTTPS (443/tcp)</option><option value="HTTP_HTTPS">HTTP+HTTPS</option><option value="Ping">Ping (ICMP/v6)</option><option value="DNS">DNS (53/tcp+udp)</option><option value="CeroVE">Cero VE (8006/tcp)</option><option value="SMB">SMB (445/tcp)</option><option value="NFS">NFS (2049/tcp)</option><option value="NTP">NTP (123/udp)</option><option value="SMTP">SMTP (25,465,587)</option></select></div>
+          <div class="field-group"><label for="fwem-macro">Macro (opt.)</label><select id="fwem-macro" name="macro_name"><option value="">None (Manual)</option><option value="SSH">SSH (22/tcp)</option><option value="HTTP">HTTP (80/tcp)</option><option value="HTTPS">HTTPS (443/tcp)</option><option value="HTTP_HTTPS">HTTP+HTTPS</option><option value="Ping">Ping (ICMP/v6)</option><option value="DNS">DNS (53/tcp+udp)</option><option value="TimelyVE">TimelyVE (8006/tcp)</option><option value="SMB">SMB (445/tcp)</option><option value="NFS">NFS (2049/tcp)</option><option value="NTP">NTP (123/udp)</option><option value="SMTP">SMTP (25,465,587)</option></select></div>
           <div class="field-group"><label for="fwem-sg">Security Group (opt.)</label><select id="fwem-sg" name="security_group"><option value="">Manual Proto/Port</option></select></div>
           <div class="field-group"><label for="fwem-log">Log Level</label><select id="fwem-log" name="log_level"><option value="nolog">nolog</option><option value="info">info</option><option value="warning">warning</option></select></div>
           <div class="field-group"><label for="fwem-cmt">Comment</label><input id="fwem-cmt" name="comment" /></div>
@@ -748,21 +748,21 @@
     </dialog>
 
     <!-- Reusable Confirm / Prompt / Alert Dialog (Replaces native window dialogs) -->
-    <dialog class="modal" id="cero-dialog" aria-labelledby="cero-dialog-title">
-      <form method="dialog" class="modal-card" id="cero-dialog-form">
+    <dialog class="modal" id="timely-dialog" aria-labelledby="timely-dialog-title">
+      <form method="dialog" class="modal-card" id="timely-dialog-form">
         <div class="modal-header">
-          <h2 id="cero-dialog-title">Confirm</h2>
-          <button type="button" class="icon-btn" id="cero-dialog-x" aria-label="Close">&times;</button>
+          <h2 id="timely-dialog-title">Confirm</h2>
+          <button type="button" class="icon-btn" id="timely-dialog-x" aria-label="Close">&times;</button>
         </div>
-        <p id="cero-dialog-msg" style="margin:0;white-space:pre-wrap;"></p>
-        <div class="field-group" id="cero-dialog-input-wrap" hidden>
-          <label for="cero-dialog-input" id="cero-dialog-input-lbl">Value</label>
-          <input id="cero-dialog-input" type="text" autocomplete="off" />
+        <p id="timely-dialog-msg" style="margin:0;white-space:pre-wrap;"></p>
+        <div class="field-group" id="timely-dialog-input-wrap" hidden>
+          <label for="timely-dialog-input" id="timely-dialog-input-lbl">Value</label>
+          <input id="timely-dialog-input" type="text" autocomplete="off" />
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn-secondary" id="cero-dialog-cancel">Cancel</button>
+          <button type="button" class="btn-secondary" id="timely-dialog-cancel">Cancel</button>
           <div class="spacer"></div>
-          <button type="submit" class="btn-primary" id="cero-dialog-ok">OK</button>
+          <button type="submit" class="btn-primary" id="timely-dialog-ok">OK</button>
         </div>
       </form>
     </dialog>
@@ -809,7 +809,7 @@
     <dialog class="modal modal-wizard" id="help-modal" aria-labelledby="hm-title">
       <div class="modal-card">
         <div class="modal-header">
-          <h2 id="hm-title">Cero VE Help</h2>
+          <h2 id="hm-title">TimelyVE Help</h2>
           <button type="button" class="icon-btn" data-close-modal="help-modal" aria-label="Close">&times;</button>
         </div>
         <div id="hm-body" style="max-height:460px;overflow:auto;"></div>
@@ -841,6 +841,6 @@
 
     <div id="chart-tooltip" class="chart-tooltip" hidden></div>
     <div id="toast-slot" class="toast-slot" role="status" aria-live="polite"></div>
-    <script type="module" src="/assets/app.js?v=20261222n"></script>
+    <script type="module" src="/assets/app.js?v=20261222o"></script>
   </body>
 </html>

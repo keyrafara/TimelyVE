@@ -3,7 +3,7 @@ name = "cero-ve"
 version = "1.0.4"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "Cero VE Native: 1:1 Proxmox-style multi-daemon 100% Rust hypervisor on Debian 13"
+description = "TimelyVE: Timely Cloud multi-daemon 100% Rust hypervisor panel on Debian 13 / Ubuntu"
 
 [lib]
 name = "cero_core"

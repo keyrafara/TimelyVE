@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cero VE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
+# TimelyVE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
 VERSION="${1:-0.2.0}"
 DEB_PATH="${2:-build/cero-ve-native.deb}"
 INSTALLER_BIN="${3:-build/cero-installer}"
@@ -65,7 +65,7 @@ if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
   ln -sf /usr/share/debootstrap/scripts/sid /usr/share/debootstrap/scripts/trixie
 fi
 
-echo "=== [1/4] Bootstrapping Cero VE Native Base OS (Debian 13 + KVM/QEMU + LXC, NO Proxmox) ==="
+echo "=== [1/4] Bootstrapping TimelyVE Native Base OS (Debian 13 + KVM/QEMU + LXC, NO Proxmox) ==="
 debootstrap --arch=amd64 trixie "$BASE_ROOT" http://deb.debian.org/debian
 cat <<'EOF' > "${BASE_ROOT}/etc/apt/sources.list"
 deb http://deb.debian.org/debian trixie main contrib non-free-firmware
@@ -203,7 +203,7 @@ set timeout=5
 set color_normal=light-gray/black
 set color_highlight=black/light-cyan
 
-menuentry "Install Cero VE Native (Graphical GUI Installer)" {
+menuentry "Install TimelyVE Native (Graphical GUI Installer)" {
     linux /live/vmlinuz boot=live quiet splash
     initrd /live/initrd.img
 }

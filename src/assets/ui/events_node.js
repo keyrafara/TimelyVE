@@ -1,6 +1,6 @@
-import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222n";
-import { connectShell } from "./console.js?v=20261222n";
-import { renderContextNav } from "./tree.js?v=20261222n";
+import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222o";
+import { connectShell } from "./console.js?v=20261222o";
+import { renderContextNav } from "./tree.js?v=20261222o";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -11,7 +11,7 @@ export async function handleNodeClick(e, ctx) {
       if (!ip) { state.error = "Select a guest with a private IPv4 first."; renderMain(); return true; }
       try {
         const r = await api("/nat/bundle", "POST", { guest_kind: kind || "", guest_name: name || "", guest_ip: ip });
-        flash(r.data.length ? `Nauval pack added: ${r.data.length} forwards for ${name || ip}.` : "Guest already has the full nauval pack.");
+        flash(r.data.length ? `Timely Port Pack added: ${r.data.length} forwards for ${name || ip}.` : "Guest already has the full Timely Port Pack.");
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
@@ -147,7 +147,7 @@ export async function handleNodeClick(e, ctx) {
     if (e.target.id === "shell-connect-btn") { connectShell(state.shellTarget); return true; }
     if (e.target.id === "node-quick-shell" || e.target.closest("[data-node-shell]")) {
       state.scopeType = "node";
-      state.scopeId = state.telemetry?.hostname || "cerove";
+      state.scopeId = state.telemetry?.hostname || "timelyve";
       state.tab = "shell";
       renderAll();
       connectShell("host");
@@ -156,7 +156,7 @@ export async function handleNodeClick(e, ctx) {
     const nodePwr = e.target.closest("[data-node-power]");
     if (nodePwr) {
       const act = nodePwr.dataset.nodePower;
-      const host = state.telemetry?.hostname || "cerove";
+      const host = state.telemetry?.hostname || "timelyve";
       const verb = act === "shutdown" ? "Shutdown" : "Reboot";
       const consequence = act === "shutdown"
         ? `This powers OFF the whole node '${host}'. Every VM and container on it goes down, and this panel goes down with it. The node will NOT come back by itself: someone must start it again from the physical machine or the provider console.`

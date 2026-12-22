@@ -292,7 +292,7 @@ pub fn detect_ipv4_access() -> (String, String, bool, Vec<String>) {
 pub fn collect_telemetry() -> NodeTelemetry {
     let hostname = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
 
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|s| s.trim().to_string())

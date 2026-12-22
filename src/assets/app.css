@@ -1168,7 +1168,7 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
 
 /* --- Role-based action hiding (ACL: never restyle, never drop) --- */
 body.role-auditor .btn-danger,
-body.role-auditor button[type="submit"]:not(#login-form button):not(#cero-dialog button),
+body.role-auditor button[type="submit"]:not(#login-form button):not(#timely-dialog button),
 body.role-auditor form.drawer-form,
 body.role-auditor [data-open-bulk],
 body.role-auditor [data-node-power],

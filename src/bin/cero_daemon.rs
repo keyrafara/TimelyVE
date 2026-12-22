@@ -94,7 +94,7 @@ use cero_core::lxc::{
     template_catalog_stale, templates_cache_dir_for, update_container, CreateContainerRequest,
     UpdateContainerRequest,
 };
-use cero_core::nat::{add_nauval_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
+use cero_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use cero_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
     list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
@@ -838,7 +838,7 @@ async fn security_middleware(
         let headers = req.headers();
         let has_cookie = headers.get(header::COOKIE)
             .and_then(|v| v.to_str().ok())
-            .map(|c| c.contains("CeroSession="))
+            .map(|c| c.contains("TimelySession=") || c.contains("CeroSession="))
             .unwrap_or(false);
         if has_cookie {
             if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
@@ -1073,7 +1073,7 @@ fn is_same_origin_ws(headers: &HeaderMap) -> bool {
 async fn api_health() -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "product": "Cero VE Native",
+        "product": "TimelyVE",
         "architecture": "multi-daemon-rust",
         "daemons": ["cero-proxy", "cero-daemon", "cero-statd", "cero-ha"],
         "version": env!("CARGO_PKG_VERSION")
@@ -1200,7 +1200,7 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
     record_audit(&req.username, "login", "auth", true, &format!("role={role}"));
     let mut headers = HeaderMap::new();
     let sec = if is_https_request(&in_headers) { "; Secure" } else { "" };
-    let cookie = format!("CeroSession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
+    let cookie = format!("TimelySession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
         headers.insert(header::SET_COOKIE, hv);
     }
@@ -1255,7 +1255,7 @@ async fn api_webauthn_reg_start(State(state): State<AppState>, headers: HeaderMa
     Json(json!({
         "data": {
             "challenge": challenge,
-            "rp": { "name": "Cero VE", "id": rp_id },
+            "rp": { "name": "TimelyVE", "id": rp_id },
             "user": { "id": uid_b64, "name": info.username, "displayName": info.username },
             "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
             "timeout": 60000,
@@ -1452,7 +1452,7 @@ async fn api_tfa_finish(
     record_audit(&consumed.username, "login", "auth", true, &format!("role={} tfa={}", consumed.role, req.method));
     let mut headers = HeaderMap::new();
     let sec = if is_https_request(&in_headers) { "; Secure" } else { "" };
-    let cookie = format!("CeroSession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
+    let cookie = format!("TimelySession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
     if let Ok(hv) = HeaderValue::from_str(&cookie) { headers.insert(header::SET_COOKIE, hv); }
     (StatusCode::OK, headers, Json(json!({ "ok": true, "username": consumed.username, "role": consumed.role })))
 }
@@ -1492,7 +1492,7 @@ async fn api_vm_spice_ticket(
     };
     let safe_name = vm.name.replace(['\r', '\n'], "");
     let vv = format!(
-        "[virt-viewer]\ntype=spice\nhost={ticket}.spice\nport={port}\nproxy={scheme}://{host_hdr}\n{ca_line}title=Cero VE VM {id} ({safe_name})\ndelete-this-file=1\nfullscreen=0\n"
+        "[virt-viewer]\ntype=spice\nhost={ticket}.spice\nport={port}\nproxy={scheme}://{host_hdr}\n{ca_line}title=TimelyVE VM {id} ({safe_name})\ndelete-this-file=1\nfullscreen=0\n"
     );
     Json(json!({ "data": { "ticket": ticket, "port": port, "expires_in": 60, "vv": vv } })).into_response()
 }
@@ -1522,8 +1522,11 @@ async fn api_logout(State(state): State<AppState>, in_headers: HeaderMap) -> imp
     }
     let sec = if is_https_request(&in_headers) { "; Secure" } else { "" };
     let mut out_headers = HeaderMap::new();
+    if let Ok(hv) = HeaderValue::from_str(&format!("TimelySession=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{sec}")) {
+        out_headers.append(header::SET_COOKIE, hv);
+    }
     if let Ok(hv) = HeaderValue::from_str(&format!("CeroSession=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{sec}")) {
-        out_headers.insert(header::SET_COOKIE, hv);
+        out_headers.append(header::SET_COOKIE, hv);
     }
     (StatusCode::OK, out_headers, Json(json!({ "ok": true })))
 }
@@ -1553,7 +1556,7 @@ fn local_hostname() -> String {
         .map(|s| s.trim().to_string())
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "cerove".into())
+        .unwrap_or_else(|| "timelyve".into())
 }
 
 fn read_local_telemetry() -> NodeTelemetry {
@@ -1667,7 +1670,7 @@ async fn api_version(State(state): State<AppState>, headers: HeaderMap) -> impl 
         "data": {
             "version": env!("CARGO_PKG_VERSION"),
             "release": "1",
-            "repoid": "cerove",
+            "repoid": "timelyve",
         }
     })).into_response()
 }
@@ -2570,7 +2573,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
             while let Some(Ok(msg)) = ws_rx.next().await {
                 match msg {
                     Message::Text(txt) => {
-                        if txt.starts_with("\x1bcero-resize:") {
+                        if txt.starts_with("\x1btimely-resize:") || txt.starts_with("\x1bcero-resize:") {
                             continue;
                         }
                         if sw.write_all(txt.as_bytes()).await.is_err() { break; }
@@ -2894,7 +2897,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Text(txt) => {
-                    if let Some(dim) = txt.strip_prefix("\x1bcero-resize:") {
+                    if let Some(dim) = txt.strip_prefix("\x1btimely-resize:").or_else(|| txt.strip_prefix("\x1bcero-resize:")) {
                         // Only the newest owner attach may resize; a
                         // stale desktop tab must not fight the phone.
                         if !is_active(&sess_in) { continue; }
@@ -6162,7 +6165,7 @@ async fn api_oidc_callback(State(state): State<AppState>, headers: HeaderMap, Qu
         Ok((tok, _, _)) => {
             let sec = if is_https_request(&headers) { "; Secure" } else { "" };
             let mut out = HeaderMap::new();
-            if let Ok(hv) = HeaderValue::from_str(&format!("CeroSession={tok}; Path=/; HttpOnly; SameSite=Lax{sec}")) {
+            if let Ok(hv) = HeaderValue::from_str(&format!("TimelySession={tok}; Path=/; HttpOnly; SameSite=Lax{sec}")) {
                 out.insert(header::SET_COOKIE, hv);
             }
             out.insert(header::LOCATION, HeaderValue::from_static("/"));
@@ -6286,8 +6289,8 @@ async fn api_test_notifications(
 ) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let req = body.map(|Json(b)| b);
-    let title = req.as_ref().and_then(|r| r.title.as_deref()).unwrap_or("Cero VE Test Alert");
-    let msg = req.as_ref().and_then(|r| r.message.as_deref()).unwrap_or("Notification delivery check from Cero VE.");
+    let title = req.as_ref().and_then(|r| r.title.as_deref()).unwrap_or("TimelyVE Test Alert");
+    let msg = req.as_ref().and_then(|r| r.message.as_deref()).unwrap_or("Notification delivery check from TimelyVE.");
     let target = req.as_ref().and_then(|r| r.target.as_deref());
     let matcher = req.as_ref().and_then(|r| r.matcher.as_deref());
     let result = dispatch_notification_filtered(title, msg, target, matcher).await;
@@ -6709,7 +6712,7 @@ async fn api_cluster_proxy_download(
 
 async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    let local_host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "cerove".into());
+    let local_host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "timelyve".into());
     let mut merged: Vec<serde_json::Value> = Vec::new();
     for t in state.tasks.list().await {
         if let Ok(mut v) = serde_json::to_value(&t) {

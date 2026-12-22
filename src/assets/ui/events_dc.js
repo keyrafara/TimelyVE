@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222n";
-import { renderContextNav } from "./tree.js?v=20261222n";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222o";
+import { renderContextNav } from "./tree.js?v=20261222o";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -712,7 +712,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           id: String(fd.get("id") || ""),
           kind: String(fd.get("kind") || "pci"),
           device_id: String(fd.get("device_id") || ""),
-          node: state.telemetry?.hostname || "cerove",
+          node: state.telemetry?.hostname || "timelyve",
           comment: String(fd.get("comment") || ""),
         });
         e.target.reset(); flash("Hardware resource mapping saved."); await refreshAll();
@@ -1220,7 +1220,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           org: String(fd.get("org") || "").trim(),
           bucket: String(fd.get("bucket") || "").trim(),
           token: String(fd.get("token") || "").trim(),
-          prefix: String(fd.get("prefix") || "cero").trim(),
+          prefix: String(fd.get("prefix") || "timelyve").trim(),
         });
         state.metricConfig = res.data || state.metricConfig;
         flash("Metric server configuration saved.");
@@ -1260,8 +1260,8 @@ export async function handleDcSubmit(e, formId, ctx) {
       e.preventDefault();
       const fd = new FormData(e.target);
       const val = String(fd.get("tag_colors") || "").trim();
-      localStorage.setItem("cero-tag-colors", val);
-      try { await api("/notes", "PUT", { key: "cero-tag-colors", text: val }); state.notes["cero-tag-colors"] = val; flash("Tag colors updated."); renderAll(); }
+      localStorage.setItem("timely-tag-colors", val);
+      try { await api("/notes", "PUT", { key: "timely-tag-colors", text: val }); state.notes["timely-tag-colors"] = val; flash("Tag colors updated."); renderAll(); }
       catch (err) { state.error = err.message; renderMain(); }
       return true;
       return true;
@@ -1275,7 +1275,7 @@ export async function handleDcSubmit(e, formId, ctx) {
       if (!selected.length) return true;
       if (act === "migrate" && !targetNode) { await uiAlert("Target Required", "Specify Target Cluster Peer node."); return true; }
       if (act === "shutdown" || act === "stop" || act === "reboot") {
-        const host = state.telemetry?.hostname || "cerove";
+        const host = state.telemetry?.hostname || "timelyve";
         const label = act === "stop" ? "Force Stop" : act === "shutdown" ? "Shutdown" : "Restart";
         const msg = `Bulk ${label} will ${act === "reboot" ? "restart" : "power off"} ${selected.length} selected guest(s) on node '${host}': ${selected.join(", ")}.\n\nType the node name to confirm.`;
         if (!(await uiConfirmId(msg, host, `Bulk ${label} ${selected.length} Guest(s)?`, `Bulk ${label}`))) return true;

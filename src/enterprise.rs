@@ -219,7 +219,7 @@ fn pick_ceph_mon_ip(ips: &[String], public_network: &str) -> String {
 pub fn bootstrap_ceph_mon(public_network: &str) -> Result<String, String> {
     let host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let fsid = fs::read_to_string("/proc/sys/kernel/random/uuid")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "00000000-0000-4000-8000-000000000001".into());
@@ -303,7 +303,7 @@ pub fn create_cephfs(name: &str) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
     let host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let script = format!(
         "set -e; \
          ceph osd pool create {clean}_data 32; \
@@ -496,7 +496,7 @@ pub async fn sync_ceph_to_cluster() -> Result<usize, String> {
     }
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "cerove".into());
+        .unwrap_or_else(|_| "timelyve".into());
     let mut synced = 0usize;
     for node in &cluster.nodes {
         if node.name == local_host {

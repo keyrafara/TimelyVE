@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
-import { renderSvgChart } from "./charts.js?v=20261222n";
-import { renderShellPane } from "./console.js?v=20261222n";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222o";
+import { renderSvgChart } from "./charts.js?v=20261222o";
+import { renderShellPane } from "./console.js?v=20261222o";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -61,7 +61,7 @@ export function renderVmView(t, host, toolbar) {
           <section class="panel"><div class="panel-head"><h2>Status</h2><span class="status-tag status-${esc(vm.status)}">${esc(vm.status[0].toUpperCase() + vm.status.slice(1))}</span></div>
             <table class="kv-table"><tbody>
               <tr><td>HA State</td><td>${esc(haLabel)}</td></tr>
-              <tr><td>Node</td><td><code>${esc(t?.hostname || "cerove")}</code></td></tr>
+              <tr><td>Node</td><td><code>${esc(t?.hostname || "timelyve")}</code></td></tr>
               <tr><td>Uptime</td><td>${running ? formatUptime(vm.uptime_secs || 0) : "-"}</td></tr>
               <tr><td>CPU usage</td><td>${cpuPct.toFixed(1)}% of ${vcpuCount} CPU(s) (<code>${esc(vm.cpu_type)}</code>)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${Math.round(cpuPct)}%"></div></div></td></tr>
               <tr><td>Memory usage</td><td>${memPct}% (${formatBytes(memUsedB)} of <strong>${vm.memory_mb} MiB</strong>)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${memPct}%"></div></div></td></tr>
@@ -212,7 +212,7 @@ export function renderVmView(t, host, toolbar) {
             <div class="field-group" style="margin:0;"><label>USB Passthrough (vid:pid)</label><input id="vm-usb-input" name="usb_devices" value="${esc((vm.usb_devices || []).join(","))}" placeholder="046d:c52b" /></div>
             ${(state.mappings || []).some((m) => m.kind === "usb") ? `<div class="field-group" style="margin:0;"><label>USB Mapping Add</label><select id="vm-usb-map-pick"><option value="">+ Add Mapped USB...</option>${(state.mappings || []).filter((m) => m.kind === "usb").map((m) => `<option value="${esc(m.device_id)}">${esc(m.id)} (${esc(m.device_id)})</option>`).join("")}</select></div>` : ""}
             ${state.usbDevices.length ? `<div class="field-group" style="margin:0;"><label>Host USB Add</label><select id="vm-usb-pick"><option value="">+ Add Host USB...</option>${state.usbDevices.map((u) => `<option value="${esc(u.vid_pid)}">${esc(u.vid_pid)} ${esc(u.description)}</option>`).join("")}</select></div>` : ""}
-            <div class="field-group" style="margin:0;"><label>VirtIO-FS Host Paths</label><input name="virtiofs_shares" value="${esc((vm.virtiofs_shares || []).join(","))}" placeholder="/mnt/cero-disks/naspool" /></div>
+            <div class="field-group" style="margin:0;"><label>VirtIO-FS Host Paths</label><input name="virtiofs_shares" value="${esc((vm.virtiofs_shares || []).join(","))}" placeholder="/mnt/timely-disks/naspool" /></div>
             <div class="field-group" style="margin:0;"><label>Disk TRIM/Discard</label><select name="discard"><option value="1" ${vm.discard !== false ? "selected" : ""}>Enabled (unmap)</option><option value="0" ${vm.discard === false ? "selected" : ""}>Disabled</option></select></div>
             <div class="field-group" style="margin:0;"><label>IO Limit (MB/s, 0=unlim)</label><input name="io_mbps" type="number" min="0" value="${vm.io_mbps || 0}" /></div>
             <div class="field-group" style="margin:0;"><label>IOPS Limit (0=unlim)</label><input name="io_iops" type="number" min="0" value="${vm.io_iops || 0}" /></div>
@@ -244,7 +244,7 @@ export function renderVmView(t, host, toolbar) {
             <button type="submit" class="btn-primary">Resize</button>
           </form>` : ""}
           ${state.openDrawer === "vm-import" ? `<form id="import-disk-form" class="drawer-form field-row" style="align-items:end;">
-            <div class="field-group" style="margin:0;"><label>Source Disk Path (.vmdk / .vdi / .vhdx / .raw / .img)</label><input name="source_path" required placeholder="/mnt/cero-disks/nas/vm.vmdk" /></div>
+            <div class="field-group" style="margin:0;"><label>Source Disk Path (.vmdk / .vdi / .vhdx / .raw / .img)</label><input name="source_path" required placeholder="/mnt/timely-disks/nas/vm.vmdk" /></div>
             <button type="submit" class="btn-primary">Convert &amp; Attach</button>
           </form>` : ""}
           <div class="table-wrap"><table class="kv-table"><tbody>

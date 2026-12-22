@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222n";
-import { renderSvgChart } from "./charts.js?v=20261222n";
-import { renderShellPane } from "./console.js?v=20261222n";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222o";
+import { renderSvgChart } from "./charts.js?v=20261222o";
+import { renderShellPane } from "./console.js?v=20261222o";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -63,7 +63,7 @@ export function renderCtView(t, host, toolbar) {
         </form>
         <form id="ct-edit-form" class="drawer-form field-row" style="align-items:end;">
           ${state.editingCtMpIdx !== null ? `<input type="hidden" name="replace_mount_idx" value="${state.editingCtMpIdx}" />` : ""}
-          <div class="field-group" style="margin:0;"><label>${state.editingCtMpIdx !== null ? `Replace Bind Mount mp${state.editingCtMpIdx}` : "Bind Mount"} (host:ct_path)</label><input id="ct-mp-input" name="add_mount" placeholder="/mnt/cero-disks/naspool:mnt/nas" /></div>
+          <div class="field-group" style="margin:0;"><label>${state.editingCtMpIdx !== null ? `Replace Bind Mount mp${state.editingCtMpIdx}` : "Bind Mount"} (host:ct_path)</label><input id="ct-mp-input" name="add_mount" placeholder="/mnt/timely-disks/naspool:mnt/nas" /></div>
           <div class="field-group" style="margin:0;"><label>Device Passthrough</label><input name="add_device" placeholder="/dev/dri (iGPU)" /></div>
           <button type="submit" class="btn-secondary">${state.editingCtMpIdx !== null ? "Update Mount" : "Attach Bind/Dev"}</button>
         </form>` : ""}
@@ -120,7 +120,7 @@ export function renderCtView(t, host, toolbar) {
         </form>`;
         })() : ""}
         ${state.openDrawer === "ct-net" ? `<form id="ct-edit-form" class="drawer-form field-row" style="align-items:end;">
-          <div class="field-group" style="margin:0;"><label>Network Mode</label><select name="net_mode"><option value="bridge" ${(ct?.net_mode || "bridge") === "bridge" ? "selected" : ""}>Bridge (LAN)</option><option value="nat" ${ct?.net_mode === "nat" ? "selected" : ""}>NAT (ceronat0)</option><option value="none" ${ct?.net_mode === "none" ? "selected" : ""}>None (No NIC)</option></select></div>
+          <div class="field-group" style="margin:0;"><label>Network Mode</label><select name="net_mode"><option value="bridge" ${(ct?.net_mode || "bridge") === "bridge" ? "selected" : ""}>Bridge (LAN)</option><option value="nat" ${ct?.net_mode === "nat" ? "selected" : ""}>NAT</option><option value="none" ${ct?.net_mode === "none" ? "selected" : ""}>None (No NIC)</option></select></div>
           <div class="field-group" style="margin:0;"><label>Bridge</label><select name="bridge">${bridges.map((b) => `<option value="${esc(b)}" ${(ct?.bridge || "vmbr0") === b ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></div>
           <div class="field-group" style="margin:0;"><label>IPv4 / CIDR (blank = DHCP)</label><input name="ip_cidr" value="${esc(ct?.config_ipv4 || (ct?.ipv4 && ct.ipv4 !== "-" ? ct.ipv4 : ""))}" placeholder="192.168.100.50/24" /></div>
           <div class="field-group" style="margin:0;"><label>Gateway (IPv4)</label><input name="gateway" value="${esc(ct?.gw4 || "")}" placeholder="192.168.100.1" /></div>
@@ -132,7 +132,7 @@ export function renderCtView(t, host, toolbar) {
           <button type="submit" class="btn-primary">Save</button>
         </form>` : ""}
         <div class="table-wrap net-table-wrap"><table class="net-table"><thead><tr><th>ID</th><th class="col-name">Name</th><th>Bridge</th><th>MAC</th><th>IPv4 / IPv6</th><th class="col-rate">Rate</th><th>State</th></tr></thead><tbody>
-          <tr data-hw-row="ct-net0" data-row-edit="ct-net|ct-net0" tabindex="0" class="${state.selectedHwRow === "ct-net0" ? "hw-row-selected" : ""}"><td><code>net0</code></td><td><code>${ct?.net_mode === "none" ? "-" : "eth0"}</code></td><td><code>${ct?.net_mode === "none" ? "none (No NIC)" : ct?.net_mode === "nat" ? "NAT (ceronat0)" : `${esc(ct?.bridge || "vmbr0")}${ct?.vlan ? ` (VLAN ${ct.vlan})` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : esc(ct?.mac_addr || "auto")}</code></td><td><code>${ct?.net_mode === "none" ? "-" : `${esc(ct?.ipv4 || "DHCP")}${ct?.gw4 ? ` gw ${esc(ct.gw4)}` : ""}${ct?.ipv6 && ct.ipv6 !== "-" ? ` · ${esc(ct.ipv6)}` : ""}${ct?.gw6 ? ` gw6 ${esc(ct.gw6)}` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : (ct?.rate_mbps ? `${ct.rate_mbps} MB/s` : "unlimited")}</code></td><td><span class="status-tag status-${ct?.state === "running" && ct?.net_mode !== "none" ? "running" : "stopped"}">${ct?.net_mode === "none" ? "disabled" : (ct?.state === "running" ? "up" : "down")}</span></td></tr>
+          <tr data-hw-row="ct-net0" data-row-edit="ct-net|ct-net0" tabindex="0" class="${state.selectedHwRow === "ct-net0" ? "hw-row-selected" : ""}"><td><code>net0</code></td><td><code>${ct?.net_mode === "none" ? "-" : "eth0"}</code></td><td><code>${ct?.net_mode === "none" ? "none (No NIC)" : ct?.net_mode === "nat" ? "NAT" : `${esc(ct?.bridge || "vmbr0")}${ct?.vlan ? ` (VLAN ${ct.vlan})` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : esc(ct?.mac_addr || "auto")}</code></td><td><code>${ct?.net_mode === "none" ? "-" : `${esc(ct?.ipv4 || "DHCP")}${ct?.gw4 ? ` gw ${esc(ct.gw4)}` : ""}${ct?.ipv6 && ct.ipv6 !== "-" ? ` · ${esc(ct.ipv6)}` : ""}${ct?.gw6 ? ` gw6 ${esc(ct.gw6)}` : ""}`}</code></td><td><code>${ct?.net_mode === "none" ? "-" : (ct?.rate_mbps ? `${ct.rate_mbps} MB/s` : "unlimited")}</code></td><td><span class="status-tag status-${ct?.state === "running" && ct?.net_mode !== "none" ? "running" : "stopped"}">${ct?.net_mode === "none" ? "disabled" : (ct?.state === "running" ? "up" : "down")}</span></td></tr>
           ${extraRows}
         </tbody></table></div></section>`;
     } else if (state.tab === "dns") {
@@ -260,13 +260,13 @@ export function renderCtView(t, host, toolbar) {
         <section class="panel"><div class="panel-head"><h2>Status</h2><span class="status-tag status-${running ? "running" : "stopped"}">${esc(ct?.state || "stopped")}</span></div>
           <table class="kv-table"><tbody>
             <tr><td>HA State</td><td>${esc(ctHaLabel)}</td></tr>
-            <tr><td>Node</td><td><code>${esc(t?.hostname || "cerove")}</code></td></tr>
+            <tr><td>Node</td><td><code>${esc(t?.hostname || "timelyve")}</code></td></tr>
             <tr><td>Uptime</td><td>${running ? formatUptime(ct?.uptime_secs || 0) : "-"}</td></tr>
             <tr><td>CPU usage</td><td>${cpuPct.toFixed(1)}% of ${ct?.cores || 1} CPU(s)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${Math.round(cpuPct)}%"></div></div></td></tr>
             <tr><td>Memory usage</td><td>${memPct}% (${formatBytes(memUsedB)} of ${ct?.memory_max_mb || 512} MiB)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${memPct}%"></div></div></td></tr>
             <tr><td>Swap usage</td><td>${swapPct}% (${formatBytes(swapUsedB)} of ${ct?.swap_max_mb || 0} MiB)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${swapPct}%"></div></div></td></tr>
             <tr><td>Bootdisk size</td><td>${diskTotalB > 0 ? `${diskPct}% (${formatBytes(diskUsedB)} of <strong>${formatBytes(diskTotalB)}</strong>)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${diskPct}%"></div></div>` : `<code>${esc(ct?.rootfs_path || `/var/lib/lxc/${state.scopeId}/rootfs`)}</code>`}</td></tr>
-            <tr><td>Network</td><td><code>${ct?.net_mode === "none" ? "No NIC" : ct?.net_mode === "nat" ? "NAT (ceronat0)" : esc(ct?.bridge || "vmbr0")}</code></td></tr>
+            <tr><td>Network</td><td><code>${ct?.net_mode === "none" ? "No NIC" : ct?.net_mode === "nat" ? "NAT" : esc(ct?.bridge || "vmbr0")}</code></td></tr>
             ${ct?.net_mode === "none" ? "" : renderGuestAccessRows(ct?.ipv4, ct?.ipv6)}
           </tbody></table></section>
         ${renderNotesPanel()}

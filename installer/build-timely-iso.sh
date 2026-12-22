@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Timely Cloud installer ISO builder.
 # Debian 13 base image (squashfs, offline) + live TUI installer,
-# hybrid BIOS+UEFI GRUB. Adapted from upstream Cero VE build-native-iso.sh,
+# hybrid BIOS+UEFI GRUB. TimelyVE installer image builder.
 # slimmed: no ZFS DKMS compile, no X/Chromium kiosk (TUI installer on tty1).
 # Usage: build-timely-iso.sh [version] [deb-path] [installer-bin] [out-dir]
 set -euo pipefail

@@ -1358,7 +1358,7 @@ impl AuthStore {
         ))
     }
 
-    /// Exchange OIDC authorization code for userinfo and create a CeroSession.
+    /// Exchange OIDC authorization code for userinfo and create a TimelySession.
     pub async fn oidc_complete_callback(&self, code: &str, state_tok: &str, redirect_uri: &str) -> Result<(String, String, String), String> {
         use tokio::io::AsyncWriteExt;
         if get_security_policy().enforce_2fa {
@@ -1962,7 +1962,7 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
     });
     save_tokens(&list)?;
     Ok(CreatedApiToken {
-        token_header: format!("CeroAPIToken={id}={secret}"),
+        token_header: format!("TimelyAPIToken={id}={secret}"),
         id,
     })
 }
@@ -1976,7 +1976,7 @@ pub fn delete_token(id: &str) -> Result<(), String> {
 pub fn extract_cookie_token(cookie_header: Option<&str>) -> Option<String> {
     let raw = cookie_header?;
     for part in raw.split(';') {
-        if let Some(val) = part.trim().strip_prefix("CeroSession=") {
+        if let Some(val) = part.trim().strip_prefix("TimelySession=").or_else(|| part.trim().strip_prefix("CeroSession=")) {
             return Some(val.to_string());
         }
     }
@@ -1985,7 +1985,7 @@ pub fn extract_cookie_token(cookie_header: Option<&str>) -> Option<String> {
 
 pub fn extract_api_token(auth_header: Option<&str>) -> Option<(String, String)> {
     let raw = auth_header?.trim();
-    let rest = raw.strip_prefix("CeroAPIToken=")?;
+    let rest = raw.strip_prefix("TimelyAPIToken=").or_else(|| raw.strip_prefix("CeroAPIToken="))?;
     let (id, secret) = rest.split_once('=')?;
     if id.is_empty() || secret.is_empty() {
         return None;
@@ -2232,9 +2232,9 @@ mod tests {
 
     #[test]
     fn hashes_and_verifies_argon2_password() {
-        let h = hash_password("s3cret-cero").expect("hash");
+        let h = hash_password("s3cret-timely").expect("hash");
         assert!(h.starts_with("$argon2"));
-        assert!(verify_password("s3cret-cero", &h));
+        assert!(verify_password("s3cret-timely", &h));
         assert!(!verify_password("wrong", &h));
     }
 
@@ -2452,7 +2452,7 @@ uid: root\n";
         att.extend_from_slice(&auth_data);
 
         let ch = base64url_nopad(b"unit-test-challenge-32bytes-0001");
-        let reg_cd = format!(r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"https://cerove:8006"}}"#);
+        let reg_cd = format!(r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"https://timelyve:8006"}}"#);
         let parsed = verify_webauthn_registration(&ch, &base64url_nopad(reg_cd.as_bytes()), &base64url_nopad(&att))
             .expect("valid registration");
         assert_eq!(parsed.0, base64url_nopad(cred_id));
@@ -2468,7 +2468,7 @@ uid: root\n";
             sign_count: 1,
             created_at: 0,
         };
-        let get_cd = format!(r#"{{"type":"webauthn.get","challenge":"{ch}","origin":"https://cerove:8006"}}"#);
+        let get_cd = format!(r#"{{"type":"webauthn.get","challenge":"{ch}","origin":"https://timelyve:8006"}}"#);
         let mut get_ad = vec![0u8; 32];
         get_ad.push(0x01); // UP
         get_ad.extend_from_slice(&2u32.to_be_bytes());

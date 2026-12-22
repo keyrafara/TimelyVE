@@ -1,4 +1,4 @@
-name: Build & Release Cero VE (100% Rust Hypervisor + NAS)
+name: Build & Release TimelyVE (Timely Cloud Hypervisor + NAS)
 
 on:
   push:
@@ -139,13 +139,13 @@ jobs:
           TAG="${{ needs.build-deb.outputs.tag }}"
           PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n1 || true)
           {
-            echo "## Cero VE ${TAG}"
+            echo "## TimelyVE ${TAG}"
             echo ""
             if [ -n "$PREV_TAG" ]; then
               echo "### Changes since \`${PREV_TAG}\`"
               git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)" || true
             else
-              echo "Initial stable release of **Cero VE Native** — a 100% Rust multi-daemon Type-1 hypervisor and built-in NAS on Debian 13 (Trixie)."
+              echo "Initial stable release of **TimelyVE** — a 100% Rust multi-daemon Type-1 hypervisor and built-in NAS on Debian 13 (Trixie)."
               echo ""
               echo "### Highlights"
               echo "- **Native Multi-Daemon Architecture (100% Rust):** \`cero-proxy\` (\`:8006\` HTTPS/HTTP), \`cero-daemon\`, \`cero-statd\`, \`cero-ha\`, \`cero-guests\`, \`cero\` CLI, and offline SquashFS \`cero-installer\` (Graphical & TUI)."
@@ -153,7 +153,7 @@ jobs:
               echo "- **3-Pane Web UI:** Proxmox-style blurred-dashboard login modal, offline bundled Open Sans typography, instant RAM-cached multi-node tree (\`localnetwork\` + storage usage bars), inline noVNC & real PTY \`xterm.js\` web shell, sortable Datacenter tables, and Light/Dark themes."
               echo "- **Storage, RAID & Built-in NAS:** Directory, NFS, CIFS, ZFS, LVM-Thin, iSCSI, Ceph manager, \`mdadm\`/Btrfs/ZFS RAID, S.M.A.R.T monitoring, HDD spindown, and Samba (SMB) shares."
               echo "- **Cluster, HA, Backup & Security:** Multi-node cluster mesh with single-pane proxy & live/offline migration, HA failover & maintenance mode, encrypted (\`.enc\`) & scheduled backups with file-level restore, 3-level \`nftables\` firewall, SDN VXLAN, Argon2id auth, 2FA TOTP, OIDC/LDAP realms, multi-user RBAC & API tokens, ACME TLS, and Prometheus \`/metrics\`."
-              echo "- **Clean Host Networking & OTA Updates:** Default \`vmbr0\` bridge on physical NIC (no \`lxcbr0\`), plus official Debian 13 APT repository (\`https://cerosphere.github.io/CeroVE/apt ./\`)."
+              echo "- **Clean Host Networking & OTA Updates:** Default \`vmbr0\` bridge on physical NIC (no \`lxcbr0\`), plus official Debian 13 APT repository (\`https://yardanshaq.github.io/TimelyVE/apt ./\`)."
             fi
             echo ""
             echo ""
@@ -168,7 +168,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-deb.outputs.tag }}
-          name: Cero VE ${{ needs.build-deb.outputs.tag }}${{ needs.build-deb.outputs.is_prerelease == 'true' && ' (Pre-release)' || '' }}
+          name: TimelyVE ${{ needs.build-deb.outputs.tag }}${{ needs.build-deb.outputs.is_prerelease == 'true' && ' (Pre-release)' || '' }}
           body_path: build/RELEASE_NOTES.md
           generate_release_notes: false
           prerelease: ${{ needs.build-deb.outputs.is_prerelease == 'true' }}
@@ -201,8 +201,8 @@ jobs:
             dpkg-scanpackages -m . /dev/null > Packages
             gzip -k -f Packages
             apt-ftparchive \
-              -o APT::FTPArchive::Release::Origin="CeroSphere" \
-              -o APT::FTPArchive::Release::Label="Cero VE" \
+              -o APT::FTPArchive::Release::Origin="TimelyVE" \
+              -o APT::FTPArchive::Release::Label="TimelyVE" \
               -o APT::FTPArchive::Release::Codename="trixie" \
               -o APT::FTPArchive::Release::Architectures="amd64" \
               release . > Release
@@ -210,11 +210,11 @@ jobs:
           cat <<'EOF' > apt-site/index.html
           <!doctype html>
           <meta charset="utf-8" />
-          <title>Cero VE Official APT Repository</title>
+          <title>TimelyVE Official APT Repository</title>
           <body style="font-family:monospace;padding:32px;background:#090d16;color:#f5f7fa;">
-            <h1>Cero VE Native APT Repository (Debian 13 Trixie)</h1>
+            <h1>TimelyVE Native APT Repository (Debian 13 Trixie)</h1>
             <p>Add repository:</p>
-            <pre>echo "deb [trusted=yes] https://cerosphere.github.io/CeroVE/apt ./" | sudo tee /etc/apt/sources.list.d/cero-ve.list
+            <pre>echo "deb [trusted=yes] https://yardanshaq.github.io/TimelyVE/apt ./" | sudo tee /etc/apt/sources.list.d/timelyve.list
           sudo apt-get update &amp;&amp; sudo apt-get upgrade -y</pre>
           </body>
           EOF

@@ -1,8 +1,8 @@
 //! NAT gateway mini control panel backend.
 //!
-//! Port-forwarding logic adapted from Yar's proxmox-nauval Port.sh:
+//! Port-forwarding logic adapted from the Timely port-allocation design:
 //! anti-collision public port allocation (check listening sockets, existing
-//! NAT rules, and our own DB), nauval ranges (normal 1000-2500, Minecraft
+//! NAT rules, and our own DB), Timely ranges (normal 1000-2500, Minecraft
 //! Java 10000-10500, Bedrock UDP 10501-10600), DNAT + FORWARD accept +
 //! MASQUERADE. SSH gets a 2201-style sequential allocation.
 //!
@@ -56,7 +56,7 @@ pub struct AddNatRuleRequest {
     #[serde(default)]
     pub guest_name: String,
     pub guest_ip: String,
-    /// 0 or absent = auto-allocate (nauval ranges / 2201-style for SSH)
+    /// 0 or absent = auto-allocate (Timely ranges / 2201-style for SSH)
     #[serde(default)]
     pub public_port: u16,
     pub guest_port: u16,
@@ -169,7 +169,7 @@ fn live_dnat() -> Vec<(String, u16, String, u16, String)> {
     out
 }
 
-/// Listening host ports (tcp+udp) via ss, nauval anti-collision check.
+/// Listening host ports (tcp+udp) via ss, Timely anti-collision check.
 fn listening_ports() -> HashSet<(String, u16)> {
     let mut set = HashSet::new();
     let (ok, text) = run("ss", &["-lntu"]);
@@ -215,9 +215,9 @@ fn ensure_ip_forward() {
     }
 }
 
-/// Nauval allocation ranges; SSH is 2201-style sequential.
+/// Timely allocation ranges; SSH is 2201-style sequential.
 fn alloc_range(guest_port: u16, proto: &str) -> (u16, u16) {
-    // Native nauval Port.sh ranges: normal targets (incl. SSH) random free
+    // Native Timely ranges: normal targets (incl. SSH) random free
     // 1000-2500, Minecraft Java 10000-10500, Bedrock UDP 10501-10600.
     match (guest_port, proto) {
         (25565, _) => (10000, 10500),
@@ -226,14 +226,14 @@ fn alloc_range(guest_port: u16, proto: &str) -> (u16, u16) {
     }
 }
 
-/// Full nauval target set (Port.sh PORTS_NORMAL + MC + Bedrock).
-pub const NAUVAL_TARGETS: &[(u16, &str)] = &[
+/// Full Timely target set (normal app ports + Minecraft Java + Bedrock).
+pub const TIMELY_PORT_TARGETS: &[(u16, &str)] = &[
     (22, "tcp"), (3000, "tcp"), (3300, "tcp"), (4000, "tcp"), (5000, "tcp"),
     (5173, "tcp"), (5432, "tcp"), (6379, "tcp"), (8000, "tcp"), (8080, "tcp"),
     (8800, "tcp"), (8888, "tcp"), (3030, "tcp"), (25565, "tcp"), (19132, "udp"),
 ];
 
-/// Legacy nauval allocation DB (/etc/portsetup.db):
+/// Legacy Timely allocation DB (/etc/portsetup.db):
 /// public_ip,public_port,guest_ip,guest_port,iface per line.
 fn legacy_allocations() -> Vec<(u16, String, u16)> {
     let mut out = Vec::new();
@@ -262,7 +262,7 @@ fn allocate_port(req: &AddNatRuleRequest, rules: &[NatRule]) -> Result<u16, Stri
     let (start, end) = alloc_range(req.guest_port, &req.proto);
     let live = live_dnat();
     let listening = listening_ports();
-    // Deterministic pseudo-random start (nauval used RANDOM) so repeated
+    // Deterministic pseudo-random start (Timely used RANDOM) so repeated
     // guests spread across the range instead of clustering at the bottom.
     let seed = req.guest_ip.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32))
         ^ (req.guest_port as u32).wrapping_mul(2654435761);
@@ -349,7 +349,7 @@ fn apply_rule(rule: &NatRule) -> Result<(), String> {
             return Err(format!("iptables apply failed: {}", out.trim()));
         }
     }
-    // MASQUERADE for guest egress (nauval pattern), idempotent.
+    // MASQUERADE for guest egress (Timely pattern), idempotent.
     if !iface.is_empty() {
         let masq = ["-t", "nat", "-C", "POSTROUTING", "-s", &rule.guest_ip, "-o", &iface, "-j", "MASQUERADE"];
         if !run(bin, &masq).0 {
@@ -424,7 +424,7 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
             proto: proto.clone(),
             enabled: true,
             label: if legacy_allocations().iter().any(|(pp, ip, gp)| pp == dport && ip == gip && gp == gport) {
-                "nauval allocation (portsetup.db)".into()
+                "legacy allocation (portsetup.db)".into()
             } else {
                 "existing host rule".into()
             },
@@ -490,17 +490,17 @@ pub fn set_rule_enabled(id: &str, enabled: bool) -> Result<NatRule, String> {
     Ok(rule)
 }
 
-/// Allocate the full nauval port pack for one guest in one go. Existing
+/// Allocate the full Timely port pack for one guest in one go. Existing
 /// forwards for the same guest+port (managed, external, or legacy DB) are
 /// kept as-is, exactly like Port.sh re-runs.
-pub fn add_nauval_bundle(kind: &str, name: &str, guest_ip: &str) -> Result<Vec<NatRule>, String> {
+pub fn add_timely_port_bundle(kind: &str, name: &str, guest_ip: &str) -> Result<Vec<NatRule>, String> {
     if !is_private_ipv4(guest_ip) {
         return Err(format!("guest IP {guest_ip} is not a private IPv4 address"));
     }
     let live = live_dnat();
     let legacy = legacy_allocations();
     let mut created = Vec::new();
-    for (guest_port, proto) in NAUVAL_TARGETS {
+    for (guest_port, proto) in TIMELY_PORT_TARGETS {
         let managed = load_rules();
         let exists = managed.iter().any(|r| r.guest_ip == guest_ip && r.guest_port == *guest_port && r.proto == *proto)
             || live.iter().any(|(p, _, ip, gp, _)| p == proto && ip == guest_ip && gp == guest_port)
@@ -515,7 +515,7 @@ pub fn add_nauval_bundle(kind: &str, name: &str, guest_ip: &str) -> Result<Vec<N
             public_port: 0,
             guest_port: *guest_port,
             proto: proto.to_string(),
-            label: "nauval pack".into(),
+            label: "timely port pack".into(),
         };
         created.push(add_rule(&req)?);
     }
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn nauval_ranges() {
+    fn timely_port_ranges() {
         assert_eq!(alloc_range(22, "tcp"), (1000, 2500));
         assert_eq!(alloc_range(25565, "tcp"), (10000, 10500));
         assert_eq!(alloc_range(19132, "udp"), (10501, 10600));

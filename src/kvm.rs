@@ -4355,7 +4355,7 @@ mod tests {
             id: "bad-dir".into(),
             kind: "dir".into(),
             device_id: "relative/path".into(),
-            node: "cerove".into(),
+            node: "timelyve".into(),
             comment: "".into(),
         });
         assert!(err.is_err());
