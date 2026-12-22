@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222k";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222k";
-import { renderShellPane } from "./console.js?v=20261222k";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222l";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222l";
+import { renderShellPane } from "./console.js?v=20261222l";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -259,7 +259,7 @@ export function renderNodeView(t, host, toolbar) {
       const fopt = state.fwOptions || { enabled: true, policy_in: "ACCEPT", policy_out: "ACCEPT", log_level: "nolog" };
       const nodeRules = state.firewall.filter((r) => r.scope === "node");
       html = `<section class="panel"><div class="panel-head"><h2>Node '${esc(host)}' Firewall (nftables)</h2><button type="button" class="btn-primary btn-sm" id="apply-fw-btn">Apply to nftables</button></div>
-        <form id="fw-options-form" class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);align-items:end;">
+        <form id="fw-options-form" class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:2px dashed color-mix(in srgb, var(--border) 35%, transparent);align-items:end;">
           <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="enabled" value="1" ${fopt.enabled !== false ? "checked" : ""} /> Firewall Enabled</label>
           <div class="field-group" style="margin:0;"><label>Input Policy</label><select name="policy_in"><option value="ACCEPT" ${fopt.policy_in === "ACCEPT" ? "selected" : ""}>ACCEPT</option><option value="DROP" ${fopt.policy_in === "DROP" ? "selected" : ""}>DROP</option><option value="REJECT" ${fopt.policy_in === "REJECT" ? "selected" : ""}>REJECT</option></select></div>
           <div class="field-group" style="margin:0;"><label>Output Policy</label><select name="policy_out"><option value="ACCEPT" ${fopt.policy_out === "ACCEPT" ? "selected" : ""}>ACCEPT</option><option value="DROP" ${fopt.policy_out === "DROP" ? "selected" : ""}>DROP</option><option value="REJECT" ${fopt.policy_out === "REJECT" ? "selected" : ""}>REJECT</option></select></div>

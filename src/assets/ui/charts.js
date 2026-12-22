@@ -1,4 +1,4 @@
-import { ICONS, esc, state } from "./core.js?v=20261222k";
+import { ICONS, esc, state } from "./core.js?v=20261222l";
 
 export function renderRingGauge(title, pctVal, sub, strokeColor) {
   const p = Math.max(0, Math.min(100, Number(pctVal) || 0));
@@ -36,7 +36,7 @@ export function renderPowerCard(tel, nodeKey) {
   const subText = kwh != null
     ? `${kwh.toFixed(2)} kWh lifetime`
     : (watts != null ? "Realtime draw" : (source ? "Sampling delta" : "No power sensor"));
-  const stroke = watts != null ? "var(--warn)" : "var(--border-control)";
+  const stroke = watts != null ? "var(--warn)" : "var(--text-muted)";
   return `<div class="gauge-card">
     <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
       <circle cx="28" cy="28" r="22" fill="none" stroke="var(--surface-alt)" stroke-width="6"/>

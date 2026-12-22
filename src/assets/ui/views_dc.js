@@ -1,5 +1,5 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222k";
-import { renderRingGauge } from "./charts.js?v=20261222k";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222l";
+import { renderRingGauge } from "./charts.js?v=20261222l";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -97,7 +97,7 @@ export function renderDatacenterView(t, host, toolbar) {
           </div>
           <div class="table-wrap" style="margin-bottom:10px;"><table><thead><tr><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="name">Name${sortArrow(state.dcNodesSort, "name")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="status">Status${sortArrow(state.dcNodesSort, "status")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="cpu">CPU${sortArrow(state.dcNodesSort, "cpu")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="mem">Memory${sortArrow(state.dcNodesSort, "mem")}</th><th class="sortable-th" data-sort-table="dcNodes" data-sort-col="uptime">Uptime${sortArrow(state.dcNodesSort, "uptime")}</th></tr></thead>
           <tbody>${dcNodeRows}</tbody></table></div>
-          <form id="tag-color-form" class="field-row" style="align-items:end;border-top:1px solid var(--border);padding-top:10px;">
+          <form id="tag-color-form" class="field-row" style="align-items:end;border-top:2px dashed color-mix(in srgb, var(--border) 35%, transparent);padding-top:10px;">
             <div class="field-group" style="margin:0;flex:1;"><label>Tag Colors (tag:#hex, comma-separated)</label><input name="tag_colors" value="${esc(state.notes["cero-tag-colors"] ?? localStorage.getItem("cero-tag-colors") ?? "")}" placeholder="prod:#dc2626,dev:#2563eb,db:#16a34a" /></div>
             <button type="submit" class="btn-secondary btn-sm">Save Tag Styles</button>
           </form>
