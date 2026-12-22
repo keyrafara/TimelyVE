@@ -494,7 +494,7 @@ input[type="range"]:focus-visible { outline: 3px solid var(--ink); outline-offse
 
 /* --- Panels --- */
 .panel {
-  min-width: 0; max-width: 100%;
+  min-width: 0; max-width: 100%; height: fit-content; min-height: 0;
   padding: 18px;
   background: var(--surface);
   border: 3px solid var(--border);
@@ -559,7 +559,7 @@ input[type="range"]:focus-visible { outline: 3px solid var(--ink); outline-offse
 .dd-standby { border-top: 3px solid var(--border); padding-top: 12px; margin-top: 12px; }
 
 /* --- Tables --- */
-.table-wrap { max-width: 100%; overflow-x: auto; border-radius: var(--r-sm); }
+.table-wrap { max-width: 100%; height: fit-content; min-height: 0; overflow-x: auto; border-radius: var(--r-sm); }
 table { width: 100%; border-collapse: collapse; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 th {
   padding: 9px 10px;
@@ -611,8 +611,9 @@ label { font-family: var(--font-display); font-size: 0.86rem; font-weight: 700; 
   background: var(--surface-alt);
   border: 3px solid var(--border); border-radius: var(--r-md);
 }
-.notes-area { width: 100%; min-height: 88px; font-family: var(--font-mono); font-size: 0.8rem; }
-.notes-md { padding: 12px 14px; background: var(--surface); border: 3px solid var(--border); border-radius: var(--r-sm); font-size: 0.88rem; line-height: 1.5; min-height: 76px; }
+.notes-area { width: 100%; min-height: 72px; font-family: var(--font-mono); font-size: 0.8rem; }
+/* Notes preview fits its content: an empty note must not reserve a slab. */
+.notes-md { padding: 10px 12px; background: var(--surface); border: 3px solid var(--border); border-radius: var(--r-sm); font-size: 0.88rem; line-height: 1.5; min-height: 0; height: fit-content; }
 .notes-md h1, .notes-md h2, .notes-md h3 { margin: 6px 0; font-size: 1rem; }
 .notes-md ul { margin: 4px 0 8px; padding-left: 20px; }
 .notes-md pre { background: var(--smoke); padding: 6px 8px; font-size: 0.8rem; }
@@ -816,8 +817,8 @@ dialog.modal[open] .modal-card { animation: kf-pop 0.2s cubic-bezier(0.22, 1, 0.
   box-shadow: var(--shadow-lg);
   animation: kf-pop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.login-header { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px; border-bottom: 3px solid var(--border); text-align: center; }
-.login-header .brand { height: auto; flex-direction: column; gap: 8px; }
+.login-header { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 18px 12px; border-bottom: 3px solid var(--border); text-align: center; }
+.login-header .brand { height: auto; flex-direction: column; gap: 6px; }
 .login-title { display: none; }
 .login-footer-right { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .login-save-row input { order: -1; }
@@ -829,7 +830,7 @@ dialog.modal[open] .modal-card { animation: kf-pop 0.2s cubic-bezier(0.22, 1, 0.
 body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-select: none; }
 .boot-screen {
   position: fixed; inset: 0; z-index: 210;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   background-color: var(--bg);
   background-image: radial-gradient(var(--mist) 1.3px, transparent 1.3px);
   background-size: 24px 24px;
@@ -1009,7 +1010,7 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
   box-shadow: calc(var(--mark-size) * 0.042) calc(var(--mark-size) * 0.042) 0 var(--shadow-ink);
   padding: calc(var(--mark-size) * 0.021);
 }
-.login-mascot { --mark-size: 96px; margin: 0 auto 8px; }
+.login-mascot { --mark-size: 96px; margin: 0 auto; }
 .brand-logo { --mark-size: var(--btn-h); }
 .brand-name { display: inline-flex; align-items: baseline; font-size: 1.25rem; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; }
 .brand-name strong { font-weight: 800; }
@@ -1437,6 +1438,28 @@ body.popout-mode #main-toolbar { display: none !important; }
   .panel-head .action-row > details > summary { width: 100%; height: 44px; min-height: 44px; justify-content: center; }
   .panel-head .action-row:has(> :only-child) { width: auto; align-self: flex-end; }
   .panel-head .action-row:has(> :only-child) > button { flex: 0 0 auto; padding: 0 18px; }
+  /* A head whose only action is one small button (Notes Edit) stays one
+     row: stacking it under the title reserved a whole empty band. */
+  .panel-head:has(> .action-row > :only-child) { flex-direction: row; align-items: center; }
+  .panel-head:has(> .action-row > :only-child) .action-row { flex: 0 0 auto; width: auto; }
+  /* Column action rows (filter + buttons stacked): a flex-basis meant as
+     WIDTH in a row becomes HEIGHT in a column — the Columns <details>
+     reserved 140px of empty space above the table. Every child of a
+     column action row fits its content height instead. */
+  .action-row:has(> input), .action-row:has(> select),
+  .panel-head .action-row:has(> input), .panel-head .action-row:has(> select) {
+    flex-direction: column; align-items: stretch;
+  }
+  .action-row:has(> input) > *, .action-row:has(> select) > *,
+  .panel-head .action-row:has(> input) > *, .panel-head .action-row:has(> select) > * {
+    flex: 0 0 auto; height: fit-content; min-height: 0;
+  }
+  .action-row:has(> input) > button, .action-row:has(> input) > details > summary,
+  .panel-head .action-row:has(> input) > button,
+  .panel-head .action-row:has(> input) > details > summary { min-height: 44px; }
+  .action-row:has(> input) > input, .action-row:has(> select) > select,
+  .panel-head .action-row:has(> input) > input,
+  .panel-head .action-row:has(> select) > select { height: var(--btn-h); min-height: var(--btn-h); }
   .panel form.action-row, .drawer-form { flex-wrap: wrap; }
   .panel form.action-row select, .panel form.action-row input,
   .panel .action-row > select, .panel .action-row > input { flex: 1 1 auto; min-width: min(160px, 100%); max-width: 100%; height: var(--btn-h); min-height: var(--btn-h); }
