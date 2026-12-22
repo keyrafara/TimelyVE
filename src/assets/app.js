@@ -162,6 +162,9 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
       lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
     }
+    if (sc === "node" && tb === "natgateway") {
+      lazy.push(api("/nat").then((r) => { state.nat = r.data || null; }).catch((err) => { state.nat = { error: err.message, rules: [], guests: [] }; }));
+    }
     if (sc === "node" && tb === "pci") {
       lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(() => {}));
     }
