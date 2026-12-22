@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222s";
-import { renderSvgChart } from "./charts.js?v=20261222s";
-import { renderShellPane } from "./console.js?v=20261222s";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222t";
+import { renderSvgChart } from "./charts.js?v=20261222t";
+import { renderShellPane } from "./console.js?v=20261222t";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -269,8 +269,8 @@ export function renderCtView(t, host, toolbar) {
             <tr><td>Network</td><td><code>${ct?.net_mode === "none" ? "No NIC" : ct?.net_mode === "nat" ? "NAT" : esc(ct?.bridge || "vmbr0")}</code></td></tr>
             ${ct?.net_mode === "none" ? "" : renderGuestAccessRows(ct?.ipv4, ct?.ipv6)}
           </tbody></table></section>
-        ${renderNotesPanel()}
       </div>
+      ${renderNotesPanel()}
       ${renderGuestNatSection("ct", state.scopeId, ct?.ipv4)}
       <section class="panel"><div class="panel-head"><h2>Performance Graphs</h2><span class="helper-text" style="margin:0;">Real-time per-CT cgroup2 &amp; netns telemetry</span></div>
         <div class="spec-grid">

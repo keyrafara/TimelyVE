@@ -1,6 +1,6 @@
-import { $, api, esc, flash, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222s";
-import { connectShell } from "./console.js?v=20261222s";
-import { renderContextNav } from "./tree.js?v=20261222s";
+import { $, api, esc, flash, groupNatRules, natCopyAllText, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222t";
+import { connectShell } from "./console.js?v=20261222t";
+import { renderContextNav } from "./tree.js?v=20261222t";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -28,10 +28,43 @@ export async function handleNodeClick(e, ctx) {
     }
     const natToggle = e.target.closest("[data-nat-toggle]");
     if (natToggle) {
-      const [id, en] = String(natToggle.dataset.natToggle).split("|");
+      const [ids, en] = String(natToggle.dataset.natToggle).split("|");
       try {
-        await api(`/nat/${encodeURIComponent(id)}/toggle`, "POST", { enabled: en === "1" });
+        for (const id of ids.split(",")) await api(`/nat/${encodeURIComponent(id)}/toggle`, "POST", { enabled: en === "1" });
         flash(en === "1" ? "NAT rule enabled." : "NAT rule disabled.");
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const natCopyAll = e.target.closest("[data-nat-copy-all]");
+    if (natCopyAll) {
+      const nat = state.nat || {};
+      const pub = nat.public_ipv4 || nat.wan_ipv4 || "-";
+      const grp = groupNatRules(nat).find((g) => g.key === natCopyAll.dataset.natCopyAll)
+        || groupNatRules(nat).find((g) => g.name === String(natCopyAll.dataset.natCopyAll).split(":")[1]);
+      if (!grp) { flash("No port forwards to copy.", true); return true; }
+      const txt = natCopyAllText(pub, grp);
+      try { await navigator.clipboard.writeText(txt); }
+      catch { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+      flash(`Copied ${grp.rules.length} port forwards for ${grp.name}.`);
+      return true;
+    }
+    const natDelAll = e.target.closest("[data-nat-del-all]");
+    if (natDelAll) {
+      const [ip, name, managedS, externalS] = String(natDelAll.dataset.natDelAll).split("|");
+      const managed = Number(managedS || 0), external = Number(externalS || 0);
+      const total = managed + external;
+      const extNote = external ? ` ${external} existing host rule${external === 1 ? "" : "s"} are read-only and will remain.` : "";
+      const ok = await uiConfirm("Delete all port forwards",
+        `Delete all ${total} port forward${total === 1 ? "" : "s"} for ${name} (${ip})? ${managed} managed rule${managed === 1 ? "" : "s"} will be removed and its ports will no longer be reachable from the public IP.${extNote}`,
+        { danger: true, actionLabel: "Delete all" });
+      if (!ok) return true;
+      try {
+        const r = await api("/nat/delete-guest", "POST", { guest_ip: ip, guest_name: name });
+        const d = r.data || {};
+        flash(d.external_remaining
+          ? `Deleted ${d.deleted} forwards for ${name}; ${d.external_remaining} existing host rules remain (read-only).`
+          : `Deleted all ${d.deleted} port forwards for ${name}.`);
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
@@ -41,7 +74,7 @@ export async function handleNodeClick(e, ctx) {
       const ok = await uiConfirm("Remove NAT rule", "Remove this port forwarding rule? The guest port will no longer be reachable from the public IP.");
       if (!ok) return true;
       try {
-        await api(`/nat/${encodeURIComponent(natDel.dataset.natDel)}`, "DELETE");
+        for (const id of String(natDel.dataset.natDel).split(",")) await api(`/nat/${encodeURIComponent(id)}`, "DELETE");
         flash("NAT rule removed.");
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }

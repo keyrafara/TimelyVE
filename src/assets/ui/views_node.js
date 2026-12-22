@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222s";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222s";
-import { renderShellPane } from "./console.js?v=20261222s";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222t";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222t";
+import { renderShellPane } from "./console.js?v=20261222t";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -217,7 +217,7 @@ export function renderNodeView(t, host, toolbar) {
               <div class="field-group" style="margin:0;"><label>Public Port (blank = auto)</label>
                 <input name="public_port" type="number" min="1" max="65535" placeholder="auto" /></div>
               <div class="field-group" style="margin:0;"><label>Protocol</label>
-                <select name="proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
+                <select name="proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="all">ALL (TCP+UDP)</option></select></div>
               <div class="field-group" style="margin:0;"><label>Label</label>
                 <input name="label" placeholder="ssh / web / mc" /></div>
               <button type="submit" class="btn-primary">Add Forward</button>
