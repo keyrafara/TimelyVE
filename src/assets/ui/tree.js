@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222o";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261222p";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -470,8 +470,8 @@ export function renderTasksDock() {
 export function initSplitters() {
   const shell = $("#app-shell");
   if (!shell) return;
-  const savedTree = localStorage.getItem("timely-w-tree");
-  const savedCtx = localStorage.getItem("timely-w-ctx");
+  const savedTree = localStorage.getItem("timely-w2-tree");
+  const savedCtx = localStorage.getItem("timely-w2-ctx");
   const savedDock = localStorage.getItem("timely-h-dock");
   if (savedTree) shell.style.setProperty("--tree-w", savedTree);
   if (savedCtx) shell.style.setProperty("--ctx-w", savedCtx);
@@ -495,8 +495,8 @@ export function initSplitters() {
       el.addEventListener("pointerup", onUp);
     });
   };
-  wireDrag($("#split-tree"), "x", "--tree-w", "timely-w-tree", 160, 420, (e) => e.clientX);
-  wireDrag($("#split-ctx"), "x", "--ctx-w", "timely-w-ctx", 140, 320, (e) => e.clientX - parseInt(getComputedStyle(shell).getPropertyValue("--tree-w"), 10) - 4);
+  wireDrag($("#split-tree"), "x", "--tree-w", "timely-w2-tree", 200, 440, (e) => e.clientX);
+  wireDrag($("#split-ctx"), "x", "--ctx-w", "timely-w2-ctx", 176, 340, (e) => e.clientX - parseInt(getComputedStyle(shell).getPropertyValue("--tree-w"), 10) - 8);
   wireDrag($("#split-dock"), "y", "--dock-h", "timely-h-dock", 70, 360, (e) => window.innerHeight - e.clientY);
 }
 
