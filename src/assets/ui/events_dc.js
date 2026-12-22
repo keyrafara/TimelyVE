@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222l";
-import { renderContextNav } from "./tree.js?v=20261222l";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222m";
+import { renderContextNav } from "./tree.js?v=20261222m";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -965,6 +965,16 @@ export async function handleDcSubmit(e, formId, ctx) {
           smtp_from: String(fd.get("smtp_from") || ""),
           smtp_to: String(fd.get("smtp_to") || ""),
           notify_on_backup: fd.get("notify_on_backup") === "1",
+          notify_backup_success: fd.get("notify_backup_success") === "1",
+          alert_backup_overdue: fd.get("alert_backup_overdue") === "1",
+          alert_disk_full: fd.get("alert_disk_full") === "1",
+          alert_login_failures: fd.get("alert_login_failures") === "1",
+          alert_guest_crash: fd.get("alert_guest_crash") === "1",
+          alert_service_health: fd.get("alert_service_health") === "1",
+          overdue_grace_hours: Number(fd.get("overdue_grace_hours") || 6),
+          disk_threshold_pct: Number(fd.get("disk_threshold_pct") || 90),
+          login_failure_threshold: Number(fd.get("login_failure_threshold") || 5),
+          alert_cooldown_minutes: Number(fd.get("alert_cooldown_minutes") || 60),
           notify_on_ha: fd.get("notify_on_ha") === "1",
           subject_template: String(fd.get("subject_template") || "").trim(),
           body_template: String(fd.get("body_template") || "").trim(),

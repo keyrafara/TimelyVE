@@ -49,6 +49,22 @@ fn default_notify_true() -> bool {
     true
 }
 
+fn default_cooldown_minutes() -> u64 {
+    60
+}
+
+fn default_overdue_grace_hours() -> u64 {
+    6
+}
+
+fn default_disk_threshold_pct() -> u64 {
+    90
+}
+
+fn default_login_failure_threshold() -> u64 {
+    5
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NotificationMatcher {
     pub name: String,
@@ -86,8 +102,33 @@ pub struct NotificationConfig {
     pub smtp_to: String,
     #[serde(default = "default_notify_true")]
     pub notify_on_backup: bool,
+    /// Routine backup success is silent by default (Stage 2: failures
+    /// alarm, success does not spam the priority channel).
+    #[serde(default)]
+    pub notify_backup_success: bool,
     #[serde(default = "default_notify_true")]
     pub notify_on_ha: bool,
+    /// Alarm when an enabled backup job has not succeeded within
+    /// interval + grace (the "no report" alarm).
+    #[serde(default = "default_notify_true")]
+    pub alert_backup_overdue: bool,
+    #[serde(default = "default_overdue_grace_hours")]
+    pub overdue_grace_hours: u64,
+    #[serde(default = "default_notify_true")]
+    pub alert_disk_full: bool,
+    #[serde(default = "default_disk_threshold_pct")]
+    pub disk_threshold_pct: u64,
+    #[serde(default = "default_notify_true")]
+    pub alert_login_failures: bool,
+    #[serde(default = "default_login_failure_threshold")]
+    pub login_failure_threshold: u64,
+    #[serde(default = "default_notify_true")]
+    pub alert_guest_crash: bool,
+    #[serde(default = "default_notify_true")]
+    pub alert_service_health: bool,
+    /// Same alert key re-sends at most once per this window.
+    #[serde(default = "default_cooldown_minutes")]
+    pub alert_cooldown_minutes: u64,
     #[serde(default)]
     pub subject_template: String,
     #[serde(default)]
@@ -649,6 +690,332 @@ pub async fn dispatch_notification_filtered(
 
 pub async fn dispatch_notification(title: &str, message: &str) -> Result<Vec<String>, String> {
     dispatch_notification_filtered(title, message, None, None).await
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2 failure notifications: dedupe/cooldown, delivery history, and a
+// watchdog (overdue backup jobs, disk pressure, service health, guest
+// crash). Alerts always land in the history file even when no channel is
+// configured yet, so a failure is never silently lost — the panel shows it.
+// ---------------------------------------------------------------------------
+
+const ALERT_STATE_FILE: &str = "/etc/cero-ve/alert-state.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlertHistoryEntry {
+    pub ts: u64,
+    pub event: String,
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub delivered: Vec<String>,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AlertState {
+    /// dedupe key -> last sent unix time
+    #[serde(default)]
+    sent: HashMap<String, u64>,
+    /// guest key ("ct:name" / "vm:id") -> last observed state
+    #[serde(default)]
+    guest_states: HashMap<String, String>,
+    #[serde(default)]
+    history: Vec<AlertHistoryEntry>,
+}
+
+fn alert_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_alert_state() -> AlertState {
+    fs::read_to_string(ALERT_STATE_FILE)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_alert_state(st: &AlertState) {
+    if let Ok(json) = serde_json::to_string_pretty(st) {
+        let _ = crate::auth::write_secret_file(Path::new(ALERT_STATE_FILE), &json);
+    }
+}
+
+/// Pure dedupe decision, unit-tested.
+pub fn alert_should_send(last_sent: Option<u64>, now: u64, cooldown_minutes: u64) -> bool {
+    match last_sent {
+        None => true,
+        Some(t) => now.saturating_sub(t) >= cooldown_minutes.max(1).saturating_mul(60),
+    }
+}
+
+/// Pure overdue decision, unit-tested. A job that never succeeded is not
+/// alarmed here (the scheduler runs it immediately; its failure alarms via
+/// the backup-failure path). Overdue = last success older than
+/// interval + grace.
+pub fn backup_is_overdue(
+    now: u64,
+    last_success: u64,
+    interval_hours: u64,
+    grace_hours: u64,
+) -> bool {
+    if last_success == 0 {
+        return false;
+    }
+    let window = interval_hours
+        .max(1)
+        .saturating_add(grace_hours)
+        .saturating_mul(3600);
+    now.saturating_sub(last_success) > window
+}
+
+fn record_alert_history(
+    st: &mut AlertState,
+    event: &str,
+    severity: &str,
+    title: &str,
+    message: &str,
+    delivered: Vec<String>,
+    error: String,
+) {
+    st.history.push(AlertHistoryEntry {
+        ts: alert_now(),
+        event: event.into(),
+        severity: severity.into(),
+        title: title.into(),
+        message: message.into(),
+        delivered,
+        error,
+    });
+    let len = st.history.len();
+    if len > 50 {
+        st.history.drain(0..len - 50);
+    }
+}
+
+/// Dispatch one failure alert with dedupe/cooldown + history. Returns
+/// Ok(delivered targets), Ok(empty) when suppressed by cooldown.
+pub async fn dispatch_alert(
+    event: &str,
+    severity: &str,
+    dedupe_key: &str,
+    title: &str,
+    message: &str,
+) -> Result<Vec<String>, String> {
+    let cfg = get_notification_config();
+    let now = alert_now();
+    {
+        let st = load_alert_state();
+        if !alert_should_send(st.sent.get(dedupe_key).copied(), now, cfg.alert_cooldown_minutes) {
+            return Ok(Vec::new());
+        }
+    }
+    let full_title = format!("[{severity}] {title}");
+    let result = dispatch_notification(&full_title, message).await;
+    let mut st = load_alert_state();
+    st.sent.insert(dedupe_key.to_string(), now);
+    // Prune stale dedupe keys (>7 days) so the file stays small.
+    st.sent.retain(|_, t| now.saturating_sub(*t) < 7 * 24 * 3600);
+    match &result {
+        Ok(delivered) => {
+            record_alert_history(&mut st, event, severity, title, message, delivered.clone(), String::new());
+        }
+        Err(e) => {
+            record_alert_history(&mut st, event, severity, title, message, Vec::new(), e.clone());
+        }
+    }
+    save_alert_state(&st);
+    result
+}
+
+/// Record a manual test send in the same history (bypasses cooldown).
+pub fn record_test_notification(title: &str, result: &Result<Vec<String>, String>) {
+    let mut st = load_alert_state();
+    match result {
+        Ok(d) => record_alert_history(&mut st, "test", "info", title, "Manual test from panel", d.clone(), String::new()),
+        Err(e) => record_alert_history(&mut st, "test", "info", title, "Manual test from panel", Vec::new(), e.clone()),
+    }
+    save_alert_state(&st);
+}
+
+pub fn alert_history() -> Vec<AlertHistoryEntry> {
+    let mut h = load_alert_state().history;
+    h.reverse();
+    h
+}
+
+/// Which channels are actually configured (names only, never secrets).
+pub fn configured_notification_targets(cfg: &NotificationConfig) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if !cfg.webhook_url.trim().is_empty() {
+        out.push("webhook");
+    }
+    if !cfg.gotify_url.trim().is_empty() && !cfg.gotify_token.trim().is_empty() {
+        out.push("gotify");
+    }
+    if !cfg.smtp_host.trim().is_empty() && !cfg.smtp_to.trim().is_empty() {
+        out.push("smtp");
+    }
+    out
+}
+
+fn host_label() -> String {
+    fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "timely-cloud".into())
+}
+
+/// Repeated failed panel logins (called from the daemon login path).
+pub async fn alert_login_failures(username: String, client_ip: String, count: usize) {
+    let cfg = get_notification_config();
+    if !cfg.alert_login_failures {
+        return;
+    }
+    let threshold = cfg.login_failure_threshold.max(2) as usize;
+    if count < threshold {
+        return;
+    }
+    let _ = dispatch_alert(
+        "login-failures",
+        "warning",
+        &format!("login-failures:{client_ip}:{username}"),
+        "Repeated failed panel logins",
+        &format!(
+            "{count} failed login attempts for user '{username}' from {client_ip} on {} within a minute. If this was not you, check the panel audit log.",
+            host_label()
+        ),
+    )
+    .await;
+}
+
+/// Watchdog tick, called every 60s from cero-ha alongside the backup
+/// scheduler: overdue backup jobs, root disk pressure, core service
+/// health, and autostart guests that stopped unexpectedly.
+pub async fn run_alert_watchdog() {
+    let cfg = get_notification_config();
+    let now = alert_now();
+    let host = host_label();
+
+    if cfg.alert_backup_overdue {
+        for sched in crate::backup::list_schedules() {
+            if !sched.enabled {
+                continue;
+            }
+            if let Some(ref node) = sched.node {
+                if !node.trim().is_empty() && node.trim() != host {
+                    continue;
+                }
+            }
+            let last_ok = sched.last_success.max(sched.last_run);
+            if backup_is_overdue(now, last_ok, sched.interval_hours, cfg.overdue_grace_hours) {
+                let age_h = now.saturating_sub(last_ok) / 3600;
+                let _ = dispatch_alert(
+                    "backup-overdue",
+                    "error",
+                    &format!("backup-overdue:{}:{}", sched.id, last_ok),
+                    "Backup job overdue — no successful report",
+                    &format!(
+                        "Backup job #{} on {host} last succeeded {age_h}h ago (interval {}h + {}h grace). Last status: {}. {}",
+                        sched.id,
+                        sched.interval_hours,
+                        cfg.overdue_grace_hours,
+                        if sched.last_status.is_empty() { "never" } else { &sched.last_status },
+                        sched.last_error
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    if cfg.alert_disk_full {
+        let t = collect_telemetry();
+        if t.disk_total_bytes > 0 {
+            let pct = t.disk_used_bytes.saturating_mul(100) / t.disk_total_bytes;
+            if pct >= cfg.disk_threshold_pct.clamp(50, 99) {
+                let _ = dispatch_alert(
+                    "disk-full",
+                    "error",
+                    "disk-full:root",
+                    "Root disk almost full",
+                    &format!(
+                        "Root disk on {host} is {pct}% used ({} / {} bytes), threshold {}%. Backups and guests will start failing when it fills.",
+                        t.disk_used_bytes, t.disk_total_bytes, cfg.disk_threshold_pct
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    if cfg.alert_service_health {
+        for svc in list_services() {
+            if ["cero-daemon", "cero-proxy", "cero-statd", "lxcfs"].contains(&svc.name.as_str())
+                && svc.active != "active"
+                && svc.active != "unknown"
+            {
+                let _ = dispatch_alert(
+                    "service-health",
+                    "error",
+                    &format!("service-health:{}", svc.name),
+                    "Core panel service not active",
+                    &format!("Service {} on {host} is '{}' (expected active).", svc.name, svc.active),
+                )
+                .await;
+            }
+        }
+    }
+
+    if cfg.alert_guest_crash {
+        let mut current: HashMap<String, String> = HashMap::new();
+        let mut autostart: HashMap<String, bool> = HashMap::new();
+        if let Ok(cts) = list_containers() {
+            for c in cts {
+                if c.is_template {
+                    continue;
+                }
+                let key = format!("ct:{}", c.name);
+                autostart.insert(key.clone(), c.autostart);
+                current.insert(key, c.state.to_lowercase());
+            }
+        }
+        if let Ok(vms) = list_vms() {
+            for v in vms {
+                let key = format!("vm:{}", v.config.id);
+                autostart.insert(key.clone(), v.config.onboot);
+                current.insert(key, v.status.to_lowercase());
+            }
+        }
+        let prev = load_alert_state().guest_states;
+        let mut transitions: Vec<String> = Vec::new();
+        for (key, state) in &current {
+            let was = prev.get(key).map(|s| s.as_str()).unwrap_or("");
+            let running = |s: &str| s == "running";
+            if running(was) && !running(state) && autostart.get(key).copied().unwrap_or(false) {
+                transitions.push(key.clone());
+            }
+        }
+        if !prev.is_empty() || !current.is_empty() {
+            let mut st = load_alert_state();
+            st.guest_states = current;
+            save_alert_state(&st);
+        }
+        for key in transitions {
+            let _ = dispatch_alert(
+                "guest-crash",
+                "warning",
+                &format!("guest-crash:{key}"),
+                "Autostart guest stopped",
+                &format!(
+                    "Guest {key} on {host} was running and is now stopped (autostart is on). If you stopped it manually, ignore this."
+                ),
+            )
+            .await;
+        }
+    }
 }
 
 fn escape_prom_label(s: &str) -> String {
@@ -1428,5 +1795,26 @@ mod tests {
         assert_eq!(resolve_notification_targets(&cfg, "any", "any", Some("webhook"), None).unwrap(), vec!["webhook"]);
         assert_eq!(resolve_notification_targets(&cfg, "any", "any", None, Some("backup-only")).unwrap(), vec!["smtp"]);
         assert!(resolve_notification_targets(&cfg, "any", "any", None, Some("missing")).is_err());
+    }
+
+    #[test]
+    fn alert_dedupe_and_overdue_rules() {
+        // Cooldown: first send always, repeat held, allowed after window.
+        assert!(alert_should_send(None, 10_000, 60));
+        assert!(!alert_should_send(Some(10_000), 10_000 + 3599, 60));
+        assert!(alert_should_send(Some(10_000), 10_000 + 3600, 60));
+        // Overdue: weekly job + 6h grace.
+        let t0 = 1_000_000u64;
+        assert!(!backup_is_overdue(t0 + 168 * 3600, t0, 168, 6));
+        assert!(!backup_is_overdue(t0 + 174 * 3600, t0, 168, 6));
+        assert!(backup_is_overdue(t0 + 174 * 3600 + 1, t0, 168, 6));
+        // Never succeeded: no overdue alarm (failure path alarms instead).
+        assert!(!backup_is_overdue(t0 + 999 * 3600, 0, 168, 6));
+        // Failure-only default: success notification opt-in.
+        let cfg: NotificationConfig = serde_json::from_str("{}").unwrap();
+        assert!(cfg.notify_on_backup && !cfg.notify_backup_success);
+        assert!(cfg.alert_backup_overdue && cfg.alert_disk_full && cfg.alert_login_failures);
+        assert_eq!(cfg.alert_cooldown_minutes, 60);
+        assert!(configured_notification_targets(&cfg).is_empty());
     }
 }

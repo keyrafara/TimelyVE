@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222l";
-import { renderSvgChart } from "./charts.js?v=20261222l";
-import { renderShellPane } from "./console.js?v=20261222l";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222m";
+import { renderSvgChart } from "./charts.js?v=20261222m";
+import { renderShellPane } from "./console.js?v=20261222m";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;

@@ -2494,11 +2494,12 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
         final_files.push(f);
     }
     outcome.created = final_files;
-    if crate::system::get_notification_config().notify_on_backup {
-        let (title, body) = if outcome.errors.is_empty() {
-            (
-                "Scheduled Backup Completed",
-                format!(
+    let ncfg = crate::system::get_notification_config();
+    if ncfg.notify_on_backup {
+        if outcome.errors.is_empty() {
+            // Stage 2: routine success stays silent unless opted in.
+            if ncfg.notify_backup_success {
+                let body = format!(
                     "Backup job #{} ({}) on storage '{}': {} archive(s) created and verified [{}], {} pruned",
                     sched.id,
                     sched.mode,
@@ -2506,20 +2507,31 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                     outcome.created.len(),
                     outcome.created.join(", "),
                     outcome.pruned.len()
-                ),
-            )
+                );
+                let _ = crate::system::dispatch_notification("Scheduled Backup Completed", &body).await;
+            }
         } else {
-            (
-                "Scheduled Backup Failed",
-                format!(
-                    "Backup job #{} had {} error(s): {}",
-                    sched.id,
-                    outcome.errors.len(),
-                    outcome.errors.join("; ")
-                ),
+            let verify_failed = outcome.errors.iter().any(|e| e.contains("verify failed"));
+            let (event, title) = if verify_failed {
+                ("backup-verify-failed", "Backup verify failed")
+            } else {
+                ("backup-failed", "Scheduled Backup Failed")
+            };
+            let body = format!(
+                "Backup job #{} had {} error(s): {}",
+                sched.id,
+                outcome.errors.len(),
+                outcome.errors.join("; ")
+            );
+            let _ = crate::system::dispatch_alert(
+                event,
+                "error",
+                &format!("{event}:{}", sched.id),
+                title,
+                &body,
             )
-        };
-        let _ = crate::system::dispatch_notification(title, &body).await;
+            .await;
+        }
     }
     outcome
 }

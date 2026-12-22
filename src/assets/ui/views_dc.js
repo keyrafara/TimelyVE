@@ -1,5 +1,5 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222l";
-import { renderRingGauge } from "./charts.js?v=20261222l";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261222m";
+import { renderRingGauge } from "./charts.js?v=20261222m";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -676,8 +676,20 @@ export function renderDatacenterView(t, host, toolbar) {
             <div class="field-group"><label>Subject Template (opt.)</label><input name="subject_template" value="${esc(n.subject_template || "")}" placeholder="[Cero VE] {title}" /></div>
             <div class="field-group"><label>Body Template (opt.)</label><input name="body_template" value="${esc(n.body_template || "")}" placeholder="{message}" /></div>
           </div>
-          <label class="check-row"><input type="checkbox" name="notify_on_backup" value="1" ${n.notify_on_backup !== false ? "checked" : ""} /> Notify on scheduled backup events</label><br/>
-          <label class="check-row" style="margin-bottom:12px;"><input type="checkbox" name="notify_on_ha" value="1" ${n.notify_on_ha !== false ? "checked" : ""} /> Notify on HA auto-recovery events</label><br/>
+          <label class="check-row"><input type="checkbox" name="notify_on_backup" value="1" ${n.notify_on_backup !== false ? "checked" : ""} /> Alarm on backup / verify failure</label><br/>
+          <label class="check-row"><input type="checkbox" name="notify_backup_success" value="1" ${n.notify_backup_success ? "checked" : ""} /> Also notify routine backup success (off = failures only)</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_backup_overdue" value="1" ${n.alert_backup_overdue !== false ? "checked" : ""} /> Alarm when a backup job does not report success on time</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_disk_full" value="1" ${n.alert_disk_full !== false ? "checked" : ""} /> Alarm on root disk pressure</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_login_failures" value="1" ${n.alert_login_failures !== false ? "checked" : ""} /> Alarm on repeated failed panel logins</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_guest_crash" value="1" ${n.alert_guest_crash !== false ? "checked" : ""} /> Alarm when an autostart guest stops</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_service_health" value="1" ${n.alert_service_health !== false ? "checked" : ""} /> Alarm when a core panel service is not active</label><br/>
+          <label class="check-row" style="margin-bottom:12px;"><input type="checkbox" name="notify_on_ha" value="1" ${n.notify_on_ha !== false ? "checked" : ""} /> Notify on HA auto-recovery events</label>
+          <div class="field-row">
+            <div class="field-group"><label>Overdue grace (hours)</label><input name="overdue_grace_hours" type="number" min="0" max="168" value="${n.overdue_grace_hours ?? 6}" /></div>
+            <div class="field-group"><label>Disk threshold (%)</label><input name="disk_threshold_pct" type="number" min="50" max="99" value="${n.disk_threshold_pct ?? 90}" /></div>
+            <div class="field-group"><label>Login failures to alarm</label><input name="login_failure_threshold" type="number" min="2" max="50" value="${n.login_failure_threshold ?? 5}" /></div>
+            <div class="field-group"><label>Repeat cooldown (minutes)</label><input name="alert_cooldown_minutes" type="number" min="1" max="10080" value="${n.alert_cooldown_minutes ?? 60}" /></div>
+          </div>
           <button type="submit" class="btn-primary">Save Notification Settings</button>
         </form></section>
         <section class="panel"><div class="panel-head"><h2>Notification Matchers (PVE 9 Routing Rules)</h2></div>
@@ -692,6 +704,11 @@ export function renderDatacenterView(t, host, toolbar) {
           </form>
           <div class="table-wrap"><table><thead><tr><th>Name</th><th>Enabled</th><th>Match Field</th><th>Severity</th><th>Target</th><th>Comment</th><th>Action</th></tr></thead>
           <tbody>${(n.matchers || []).map((m, idx) => `<tr><td><strong>${esc(m.name)}</strong></td><td>${m.enabled !== false ? "Yes" : "No"}</td><td><code>${esc(m.match_field || "*")}</code></td><td><code>${esc(m.match_severity || "any")}</code></td><td><code>${esc(m.target || "all")}</code></td><td>${esc(m.comment || "-")}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-matcher-test="${esc(m.name)}">Test</button><button type="button" class="btn-danger btn-xs" data-matcher-del="${idx}">Remove</button></div></td></tr>`).join("") || `<tr><td colspan="7">No matchers configured (all enabled targets receive alerts).</td></tr>`}</tbody></table></div>
+        </section>
+        <section class="panel"><div class="panel-head"><h2>Alert Delivery History</h2></div>
+          <p class="helper-text">${(state.alertStatus?.configured_targets || []).length ? `Configured channels: ${esc((state.alertStatus.configured_targets).join(", "))}. Failures alarm through matchers above; repeats are held by the cooldown.` : "No channel configured yet — set a Webhook, Gotify, or SMTP target above and send a test. Alerts still record here so nothing is silently lost."}</p>
+          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Severity</th><th>Alert</th><th>Delivered</th></tr></thead>
+          <tbody>${(state.alertStatus?.history || []).map((h) => `<tr><td>${esc(formatDateTime(h.ts))}</td><td><code>${esc(h.event)}</code></td><td><span class="status-tag status-${h.severity === "error" ? "error" : h.severity === "warning" ? "paused" : "running"}">${esc(h.severity)}</span></td><td><strong>${esc(h.title)}</strong><br/><span class="helper-text">${esc(h.message)}</span></td><td>${h.delivered?.length ? esc(h.delivered.join(", ")) : `<span class="helper-text">${esc(h.error || "not delivered")}</span>`}</td></tr>`).join("") || `<tr><td colspan="5">No alerts yet. Backup failures, overdue jobs, disk pressure, login bursts, guest stops, and service failures will appear here.</td></tr>`}</tbody></table></div>
         </section>`;
     } else if (state.tab === "mappings") {
       html = `<section class="panel"><div class="panel-head"><h2>Resource Mappings (PCI / USB / Directory)</h2>${renderTableFilter("tbl-mappings", "Filter mappings...")}</div>
