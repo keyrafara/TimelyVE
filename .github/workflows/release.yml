@@ -72,7 +72,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            dpkg-dev mmdebstrap debootstrap squashfs-tools xorriso mtools \
+            dpkg-dev mmdebstrap debootstrap squashfs-tools xorriso mtools debian-archive-keyring \
             grub-common grub-pc-bin grub-efi-amd64-bin \
             curl ca-certificates
 

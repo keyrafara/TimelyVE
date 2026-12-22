@@ -33,9 +33,17 @@ cleanup() {
     done
     umount -lf "$root" 2>/dev/null || true
   done
-  rm -rf "$WORK_DIR"
+  # Device nodes / lazy-unmounted bind mounts can stay busy on CI runners;
+  # cleanup failure must never fail an otherwise successful ISO build.
+  rm -rf "$WORK_DIR" 2>/dev/null || true
 }
-trap cleanup EXIT
+# Preserve the build's own exit status; cleanup is best-effort only.
+trap 'rc=$?; cleanup || true; exit "$rc"' EXIT
+
+# mmdebstrap apt cache dir must exist (fresh CI runner has no ~/.cache).
+mkdir -p "$HOME/.cache/timely-apt/archives/partial" || true
+export TMPDIR="${TMPDIR:-/tmp}"
+mkdir -p "$TMPDIR" || true
 
 mkdir -p "${ISO_ROOT}/live" "${ISO_ROOT}/boot/grub"
 
