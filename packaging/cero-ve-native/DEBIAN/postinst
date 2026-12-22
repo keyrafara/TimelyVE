@@ -102,7 +102,7 @@ DISP_EOF
 fi
 [ -e /sys/class/net/vmbr0/bridge/multicast_snooping ] && echo 0 > /sys/class/net/vmbr0/bridge/multicast_snooping 2>/dev/null || true
 
-chmod 0755 /usr/sbin/cero-banner 2>/dev/null || true
+chmod 0755 /usr/sbin/cero-banner /usr/sbin/timely-dhcp 2>/dev/null || true
 sysctl -p /etc/sysctl.d/99-cero-console.conf >/dev/null 2>&1 || true
 if [ "$IS_UBUNTU" -eq 0 ]; then
   chmod 0755 /etc/network/if-up.d/cero-banner 2>/dev/null || true
@@ -116,6 +116,7 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl enable lxcfs.service 2>/dev/null || true
   systemctl enable cero-daemon.service cero-proxy.service cero-statd.service cero-ha.service cero-guests.service || true
   [ "$IS_UBUNTU" -eq 0 ] && systemctl enable cero-banner.service || true
+  systemctl enable timely-dhcp.service || true
   if [ ! -s /var/lib/cero-ve/cluster.json ]; then
     systemctl disable corosync.service 2>/dev/null || true
   fi

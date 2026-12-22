@@ -6,7 +6,7 @@
 # Usage: build-timely-iso.sh [version] [deb-path] [installer-bin] [out-dir]
 set -euo pipefail
 
-VERSION="${1:-1.0.4+timely1}"
+VERSION="${1:-1.0.4+timely}"
 DEB_PATH="${2:-build/timely-cloud_${VERSION}_amd64.deb}"
 INSTALLER_BIN="${3:-target/release/cero-installer}"
 OUT_DIR="${4:-build}"
@@ -162,7 +162,7 @@ chmod 0755 /usr/local/sbin/timely-firstboot
 cat > /etc/systemd/system/timely-firstboot.service <<'UNIT'
 [Unit]
 Description=Timely Cloud first-boot TLS + console banner
-After=network-online.target
+After=network-online.target timely-dhcp.service
 Wants=network-online.target
 Before=cero-proxy.service cero-banner.service
 
@@ -175,6 +175,11 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 UNIT
 systemctl enable timely-firstboot.service
+# Management network must come up by itself after install: ifupdown
+# brings up vmbr0 (DHCP/static per installer choice) and timely-dhcp
+# retries DHCP until vmbr0 really has an IPv4 lease (Hyper-V synthetic
+# NICs can miss the first one-shot attempt), then refreshes the banner.
+systemctl enable networking.service timely-dhcp.service
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 CHROOT_TIMELY
