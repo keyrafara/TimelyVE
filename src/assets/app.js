@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222o";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222o";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222o";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222o";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222o";
-import { renderVmView } from "./ui/views_vm.js?v=20261222o";
-import { renderCtView } from "./ui/views_ct.js?v=20261222o";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222o";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222o";
-import { bindWizards } from "./ui/wizards.js?v=20261222o";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222o";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222o";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222o";
-import { initComponents } from "./ui/components.js?v=20261222o";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222p";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222p";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222p";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261222p";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222p";
+import { renderVmView } from "./ui/views_vm.js?v=20261222p";
+import { renderCtView } from "./ui/views_ct.js?v=20261222p";
+import { renderStorageView } from "./ui/views_storage.js?v=20261222p";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222p";
+import { bindWizards } from "./ui/wizards.js?v=20261222p";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222p";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222p";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222p";
+import { initComponents } from "./ui/components.js?v=20261222p";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -1503,7 +1503,7 @@ function bindEvents() {
       return;
     }
     if (e.target.id === "usm-reset-layout-btn") {
-      ["timely-w-tree", "timely-w-ctx", "timely-h-dock", "timely-dock-collapsed", "timely-tree-collapsed", "timely-ctx-expanded", "timely-hidden-cols", "timely-col-widths"].forEach((k) => {
+      ["timely-w2-tree", "timely-w2-ctx", "timely-h-dock", "timely-dock-collapsed", "timely-tree-collapsed", "timely-ctx-expanded", "timely-hidden-cols", "timely-col-widths"].forEach((k) => {
         try { localStorage.removeItem(k); } catch {}
       });
       state.collapsedNodes = {};
