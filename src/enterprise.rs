@@ -669,6 +669,7 @@ fn save_realms(list: &[AuthRealm]) -> Result<(), String> {
 }
 
 pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     let kind = match req.kind.trim() {
         "ldap" | "ad" | "oidc" => req.kind.trim().to_string(),
@@ -699,6 +700,7 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
 }
 
 pub fn delete_realm(name: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut list = list_realms();
     list.retain(|r| r.name != name);
     save_realms(&list)
@@ -714,6 +716,7 @@ pub fn get_acme_config() -> AcmeConfig {
 }
 
 pub fn save_acme_config(mut cfg: AcmeConfig) -> Result<AcmeConfig, String> {
+    let _lock = crate::state::lock();
     let domain = cfg.domain.trim();
     if !domain.is_empty()
         && !domain

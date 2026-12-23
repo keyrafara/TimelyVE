@@ -47,6 +47,7 @@ pub fn get_security_policy() -> SecurityPolicy {
 }
 
 pub fn save_security_policy(p: SecurityPolicy) -> Result<SecurityPolicy, String> {
+    let _lock = crate::state::lock();
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_json(SECURITY_FILE, &p)?;
     Ok(p)
@@ -120,6 +121,7 @@ pub fn list_resource_pools() -> Vec<ResourcePool> {
 }
 
 pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<ResourcePool>, String> {
+    let _lock = crate::state::lock();
     let id = sanitize_tag(&req.id)?;
     let mut list = list_resource_pools();
     let entry = ResourcePool {
@@ -139,6 +141,7 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
 }
 
 pub fn delete_resource_pool(id: &str) -> Result<Vec<ResourcePool>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_resource_pools();
     list.retain(|p| p.id != id);
     let _ = fs::create_dir_all("/etc/timely");
@@ -489,6 +492,7 @@ pub fn sync_realm(
     let mut users_added = 0usize;
     let mut groups_updated = 0usize;
     if !dry_run {
+        let _lock = crate::state::lock();
         let mut existing = load_users();
         for u in &users_found {
             if !existing.iter().any(|x| x.username == *u) {
@@ -621,6 +625,7 @@ pub fn list_groups() -> Vec<UserGroup> {
 }
 
 pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     let members: Vec<String> = req
         .members
@@ -640,6 +645,7 @@ pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
 }
 
 pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_groups();
     list.retain(|g| g.name != name);
     let _ = fs::create_dir_all("/etc/timely");
@@ -648,6 +654,7 @@ pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
 }
 
 pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
+    let _lock = crate::state::lock();
     let path = req.path.trim().to_string();
     if !path.starts_with('/') || path.len() > 120 || path.contains("..") {
         return Err("ACL path must start with / (e.g. /vms/100, /cts/web, /storage/local)".into());
@@ -672,6 +679,7 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
 }
 
 pub fn delete_acl(id: u64) -> Result<Vec<AclEntry>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_acls();
     list.retain(|a| a.id != id);
     let _ = fs::create_dir_all("/etc/timely");
@@ -1663,6 +1671,7 @@ pub fn list_users() -> Vec<UserView> {
 }
 
 pub fn create_user(req: CreateUserRequest) -> Result<(UserView, Option<String>, Vec<String>), String> {
+    let _lock = crate::state::lock();
     let username = sanitize_tag(&req.username)?;
     if username == "root" {
         return Err("Cannot overwrite built-in root user".into());
@@ -1731,6 +1740,7 @@ pub fn verify_local_user_password(username: &str, password: &str) -> bool {
 }
 
 pub fn update_user(username: &str, req: UpdateUserRequest) -> Result<(UserView, Option<String>, Vec<String>), String> {
+    let _lock = crate::state::lock();
     let username = sanitize_tag(username)?;
     if username == "root" {
         if req.password.is_none() && req.enable_totp.is_none() {
@@ -1860,6 +1870,7 @@ pub fn update_user(username: &str, req: UpdateUserRequest) -> Result<(UserView, 
 }
 
 pub fn delete_user(username: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     if username == "root" {
         return Err("Cannot delete built-in root user".into());
     }
@@ -1885,6 +1896,7 @@ pub fn delete_user(username: &str) -> Result<(), String> {
 /// API tokens and passkeys only name the user. Left behind, they would work
 /// again for the next user with that name.
 fn drop_user_keys(username: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut tokens = load_tokens();
     let before = tokens.len();
     tokens.retain(|t| t.user != username);
@@ -1912,6 +1924,7 @@ fn save_groups(list: &[UserGroup]) -> Result<(), String> {
 
 /// Remove the permissions on a guest and its place in resource pools.
 pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut acls = list_acls();
     let before = acls.len();
     acls.retain(|a| !guest.owns_path(&a.path));
@@ -1960,6 +1973,7 @@ pub fn list_tokens() -> Vec<ApiTokenView> {
 }
 
 pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> {
+    let _lock = crate::state::lock();
     let user = sanitize_tag(req.user.as_deref().unwrap_or("root"))?;
     let token_name = sanitize_tag(&req.token_name)?;
     let role = normalize_role(&req.role)?;
@@ -1992,6 +2006,7 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
 }
 
 pub fn delete_token(id: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut list = load_tokens();
     list.retain(|t| t.id != id);
     save_tokens(&list)
@@ -2219,6 +2234,7 @@ pub fn verify_totp_or_recovery(username: &str, secret_b32: &str, code: &str) -> 
             return true;
         }
     }
+    let _lock = crate::state::lock();
     let mut users = load_users();
     if let Some(u) = users.iter_mut().find(|u| u.username == username) {
         if let Some(pos) = u.recovery_codes.iter().position(|rc| verify_secret_or_hash(trimmed, rc)) {

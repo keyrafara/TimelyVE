@@ -120,6 +120,7 @@ fn is_strict_ip_or_cidr(s: &str) -> bool {
 }
 
 pub fn add_rule(req: AddFirewallRuleRequest) -> Result<Vec<FirewallRule>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let dir = match req.direction.to_lowercase().as_str() {
         "in" | "out" => req.direction.to_uppercase(),
@@ -238,6 +239,7 @@ pub fn get_rule_scope(id: u32) -> Option<String> {
 }
 
 pub fn delete_rule(id: u32) -> Result<Vec<FirewallRule>, String> {
+    let _lock = crate::state::lock();
     let mut rules = list_rules();
     rules.retain(|r| r.id != id);
     crate::state::save_json(fw_path(), &rules)?;
@@ -245,7 +247,12 @@ pub fn delete_rule(id: u32) -> Result<Vec<FirewallRule>, String> {
 }
 
 /// Remove the rules and options of a guest.
+pub fn names_guest(guest: &crate::forget::GuestRef) -> bool {
+    list_rules().iter().any(|r| guest.has_scope(&r.scope)) || list_all_guest_fw_options().keys().any(|s| guest.has_scope(s))
+}
+
 pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut rules = list_rules();
     let mut options = list_all_guest_fw_options();
     let before = (rules.len(), options.len());
@@ -264,6 +271,7 @@ pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
 }
 
 pub fn update_rule(id: u32, req: UpdateFirewallRuleRequest) -> Result<Vec<FirewallRule>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let mut rules = list_rules();
     let rule = rules
@@ -897,6 +905,7 @@ pub fn list_ipsets() -> Vec<FwIpSet> {
 }
 
 pub fn add_ipset(name: &str, cidrs: &[String], comment: &str) -> Result<Vec<FwIpSet>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let n = crate::kvm::sanitize_tag(name)?;
     let clean: Vec<String> = cidrs
@@ -926,6 +935,7 @@ pub fn add_ipset(name: &str, cidrs: &[String], comment: &str) -> Result<Vec<FwIp
 }
 
 pub fn delete_ipset(name: &str) -> Result<Vec<FwIpSet>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_ipsets();
     list.retain(|s| s.name != name);
     crate::state::save_json(ipsets_path(), &list)?;
@@ -940,6 +950,7 @@ pub fn get_fw_options() -> FwOptions {
 }
 
 pub fn save_fw_options(mut opts: FwOptions) -> Result<FwOptions, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let norm = |p: &str| -> Result<String, String> {
         match p.trim().to_uppercase().as_str() {
@@ -1006,6 +1017,7 @@ pub fn get_guest_fw_options(scope: &str) -> GuestFwOptions {
 }
 
 pub fn save_guest_fw_options(scope: &str, mut opts: GuestFwOptions) -> Result<GuestFwOptions, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     if !scope.starts_with("vm:") && !scope.starts_with("ct:") {
         return Err("Guest firewall scope must start with vm: or ct:".into());
@@ -1081,6 +1093,7 @@ pub fn list_aliases() -> Vec<FwAlias> {
 }
 
 pub fn add_alias(name: &str, cidr: &str, comment: &str) -> Result<Vec<FwAlias>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let n = crate::kvm::sanitize_tag(name)?;
     let c = cidr.trim();
@@ -1095,6 +1108,7 @@ pub fn add_alias(name: &str, cidr: &str, comment: &str) -> Result<Vec<FwAlias>, 
 }
 
 pub fn delete_alias(name: &str) -> Result<Vec<FwAlias>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_aliases();
     list.retain(|a| a.name != name);
     crate::state::save_json(aliases_path(), &list)?;
@@ -1119,6 +1133,7 @@ pub fn add_security_group_v2(
     comment: &str,
     rules: Vec<FwGroupRule>,
 ) -> Result<Vec<FwSecurityGroup>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let n = crate::kvm::sanitize_tag(name)?;
     let validate_proto_ports = |p_raw: &str, pts_raw: &str| -> Result<(String, String), String> {
@@ -1163,6 +1178,7 @@ pub fn add_security_group_v2(
 }
 
 pub fn delete_security_group(name: &str) -> Result<Vec<FwSecurityGroup>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_security_groups();
     list.retain(|g| g.name != name);
     crate::state::save_json(groups_path(), &list)?;

@@ -2699,6 +2699,7 @@ fn save_schedules(list: &[BackupSchedule]) -> Result<(), String> {
 }
 
 pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
+    let _lock = crate::state::lock();
     let mut list = list_schedules();
     let id = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     let ttype = match req.target_type.as_deref().unwrap_or("vm") {
@@ -2752,6 +2753,7 @@ pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
 }
 
 pub fn delete_schedule(id: u64) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut list = list_schedules();
     list.retain(|s| s.id != id);
     save_schedules(&list)
@@ -2759,6 +2761,7 @@ pub fn delete_schedule(id: u64) -> Result<(), String> {
 
 /// Remove the schedules that back up only this guest.
 pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let _lock = crate::state::lock();
     use crate::forget::GuestRef;
     let mut list = list_schedules();
     let before = list.len();
@@ -3011,6 +3014,7 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
 /// so a concurrent add/delete from the panel is not clobbered, and only
 /// advances last_run/last_success on success.
 fn record_schedule_outcome(id: u64, attempt_at: u64, outcome: &ScheduleOutcome) {
+    let _lock = crate::state::lock();
     let mut list = list_schedules();
     if let Some(s) = list.iter_mut().find(|s| s.id == id) {
         s.last_attempt = attempt_at;
@@ -3447,6 +3451,7 @@ pub fn get_remote_backup_config() -> RemoteBackupConfig {
 }
 
 pub fn save_remote_backup_config(mut cfg: RemoteBackupConfig) -> Result<RemoteBackupConfig, String> {
+    let _lock = crate::state::lock();
     cfg.ca_cert_path = crate::auth::validate_ca_cert_path(&cfg.ca_cert_path)?;
     if cfg.auto_encrypt && cfg.encryption_key.trim().is_empty() {
         return Err("Enter an encryption passphrase to encrypt backups automatically".into());
@@ -3824,6 +3829,7 @@ fn save_pbs_jobs(jobs: &[PbsJob]) -> Result<(), String> {
 }
 
 pub fn add_pbs_job(req: AddPbsJobRequest) -> Result<PbsJob, String> {
+    let _lock = crate::state::lock();
     let mut job = validate_pbs_job_req(&req)?;
     let mut jobs = list_pbs_jobs();
     job.id = jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
@@ -3833,6 +3839,7 @@ pub fn add_pbs_job(req: AddPbsJobRequest) -> Result<PbsJob, String> {
 }
 
 pub fn delete_pbs_job(id: u64) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut jobs = list_pbs_jobs();
     let before = jobs.len();
     jobs.retain(|j| j.id != id);
@@ -3937,6 +3944,7 @@ pub async fn run_pbs_job_now(id: u64) -> Result<String, String> {
     let job = list_pbs_jobs().into_iter().find(|j| j.id == id).ok_or_else(|| format!("PBS job {id} not found"))?;
     let res = execute_pbs_job(&job).await;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _lock = crate::state::lock();
     let mut jobs = list_pbs_jobs();
     if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
         j.last_run = now;

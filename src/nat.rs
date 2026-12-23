@@ -444,6 +444,7 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
 }
 
 pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
+    let _lock = crate::state::lock();
     if req.proto == "all" {
         // TCP+UDP pair on the same public/guest port; collision-checked both.
         let rules = load_rules();
@@ -515,6 +516,7 @@ pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
 }
 
 pub fn set_rule_enabled(id: &str, enabled: bool) -> Result<NatRule, String> {
+    let _lock = crate::state::lock();
     let mut rules = load_rules();
     let idx = rules.iter().position(|r| r.id == id).ok_or("NAT rule not found (external rules are read-only)")?;
     rules[idx].enabled = enabled;
@@ -573,6 +575,7 @@ pub struct DeleteGuestResult {
 /// legacy host rules for the same guest IP are left untouched and counted
 /// in the result so the UI can report a partial delete honestly.
 pub fn delete_guest_rules(guest_ip: &str) -> Result<DeleteGuestResult, String> {
+    let _lock = crate::state::lock();
     if !is_private_ipv4(guest_ip) {
         return Err(format!("guest IP {guest_ip} is not a private IPv4 address"));
     }
@@ -598,6 +601,7 @@ pub fn delete_guest_rules(guest_ip: &str) -> Result<DeleteGuestResult, String> {
 /// Guest-delete hook: remove managed forwards belonging to a deleted
 /// guest, matched by name or IP. External/legacy rules stay untouched.
 pub fn delete_rules_for_guest(name: &str, guest_ip: &str) -> usize {
+    let _lock = crate::state::lock();
     let mut rules = load_rules();
     let (mine, keep): (Vec<NatRule>, Vec<NatRule>) = rules.drain(..).partition(|r| {
         (!name.is_empty() && r.guest_name == name)
@@ -610,6 +614,7 @@ pub fn delete_rules_for_guest(name: &str, guest_ip: &str) -> usize {
 }
 
 pub fn delete_rule(id: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut rules = load_rules();
     let idx = rules.iter().position(|r| r.id == id).ok_or("NAT rule not found (external rules are read-only)")?;
     let rule = rules.remove(idx);

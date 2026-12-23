@@ -123,6 +123,7 @@ pub fn list_esxi_sources() -> Vec<EsxiSourceView> {
 }
 
 pub fn upsert_esxi_source(req: UpsertEsxiSourceRequest) -> Result<EsxiSourceView, String> {
+    let _lock = crate::state::lock();
     let name = sanitize_id(&req.name)?;
     let ds = req.datastore_path.unwrap_or_default().trim().to_string();
     let host_raw = req.host.trim();
@@ -167,6 +168,7 @@ pub fn upsert_esxi_source(req: UpsertEsxiSourceRequest) -> Result<EsxiSourceView
 }
 
 pub fn delete_esxi_source(name: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_id(name)?;
     let mut items = load_sources();
     let before = items.len();
