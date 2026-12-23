@@ -551,6 +551,7 @@ async fn main() {
         peers_cache,
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
+    timely_core::lxc::repair_ct_configs();
     if !list_vnets().is_empty() {
         let _ = apply_sdn();
     }
