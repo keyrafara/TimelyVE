@@ -187,10 +187,11 @@ export function renderStorageView(t, host, toolbar) {
     } else if (state.tab === "permissions") {
       html = renderObjectAclSection(`/storage/${pool.id}`, `Storage '${pool.id}' Permissions`);
     } else {
-      const poolUsed = pool.total_bytes ? pool.used_bytes : (t?.disk_used_bytes || 0);
-      const poolTotal = pool.total_bytes ? pool.total_bytes : (t?.disk_total_bytes || 0);
+      const poolUsed = pool.total_bytes || pool.problem ? pool.used_bytes : (t?.disk_used_bytes || 0);
+      const poolTotal = pool.total_bytes || pool.problem ? pool.total_bytes : (t?.disk_total_bytes || 0);
       const diskPct = pct(poolUsed, poolTotal);
-      html = `<section class="panel"><div class="panel-head"><h2>Storage '${esc(pool.id)}' Summary</h2><span class="status-tag status-running">${esc(pool.kind)}</span></div>
+      html = `<section class="panel"><div class="panel-head"><h2>Storage '${esc(pool.id)}' Summary</h2><span class="status-tag status-${pool.problem ? "stopped" : "running"}">${esc(pool.kind)}</span></div>
+        ${pool.problem ? `<div class="error-inline">${esc(pool.problem)}. Nothing is written to this storage until it is mounted.</div>` : ""}
         <div class="spec-grid" style="margin-bottom:12px;">
           <table class="kv-table"><tbody>
             <tr><td>Storage ID</td><td><strong>${esc(pool.id)}</strong></td></tr>

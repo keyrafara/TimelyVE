@@ -24,6 +24,13 @@ pub struct StoragePool {
     pub used_bytes: u64,
     #[serde(default)]
     pub total_bytes: u64,
+    /// The mount the pool was on when it was added; empty when it is a plain
+    /// directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub needs_mount: String,
+    /// Why the pool cannot be used right now. Not saved.
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub problem: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +92,83 @@ pub fn pool_root_checked(storage_id: Option<&str>) -> Result<std::path::PathBuf,
         return Err(format!("Storage pool '{id}' has no mountpoint"));
     }
     Ok(std::path::PathBuf::from(p.mountpoint))
+}
+
+/// `\040` and the like in /etc/fstab and /proc/self/mounts.
+fn unescape_mount(raw: &str) -> String {
+    let mut out = Vec::new();
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let code = (b[i] == b'\\').then(|| raw.get(i + 1..i + 4)).flatten().and_then(|o| u8::from_str_radix(o, 8).ok());
+        match code {
+            Some(c) => { out.push(c); i += 4; }
+            None => { out.push(b[i]); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Mount points in the second column, without comments.
+fn mount_points(table: &str) -> Vec<String> {
+    table
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter(|m| m.starts_with('/'))
+        .map(unescape_mount)
+        .collect()
+}
+
+fn is_below(path: &str, dir: &str) -> bool {
+    Path::new(path).starts_with(dir)
+}
+
+/// The mount this pool needs and that is not there. Without it, what is
+/// written would end up on the system disk and be hidden by the next mount.
+fn missing_mount(pool: &StoragePool, fstab: &str, mounts: &str) -> Option<String> {
+    let mounted = mount_points(mounts);
+    let is_mounted = |m: &str| mounted.iter().any(|x| Path::new(x) == Path::new(m));
+    if matches!(pool.kind.as_str(), "nfs" | "cifs" | "cephfs") && !is_mounted(&pool.mountpoint) {
+        return Some(pool.mountpoint.clone());
+    }
+    if !pool.needs_mount.is_empty() && !is_mounted(&pool.needs_mount) {
+        return Some(pool.needs_mount.clone());
+    }
+    mount_points(fstab).into_iter().find(|m| m != "/" && is_below(&pool.mountpoint, m) && !is_mounted(m))
+}
+
+/// The mount that `path` is on, unless it is the one of the system.
+fn own_mount(path: &str, mounts: &str) -> String {
+    let real = fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+    mount_points(mounts)
+        .into_iter()
+        .filter(|m| m != "/" && is_below(&real, m) && !is_below(DATA_ROOT, m))
+        .max_by_key(String::len)
+        .unwrap_or_default()
+}
+
+fn pool_problem(pool: &StoragePool) -> Option<String> {
+    if !pool.mountpoint.starts_with('/') || pool.mountpoint.starts_with("/dev/") {
+        return None;
+    }
+    // Not being able to tell is no reason to refuse.
+    let mounts = fs::read_to_string("/proc/self/mounts").ok()?;
+    let fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+    missing_mount(pool, &fstab, &mounts).map(|m| format!("Nothing is mounted at {m}"))
+}
+
+/// Before writing to a pool.
+pub fn require_mounted(storage_id: Option<&str>) -> Result<(), String> {
+    let id = storage_id.map(str::trim).unwrap_or("local");
+    if id.is_empty() || id == "local" {
+        return Ok(());
+    }
+    match load_custom_pools().iter().find(|p| p.id == id).and_then(pool_problem) {
+        Some(why) => Err(format!("Storage '{id}' is not available: {why}. Check its disk, then mount it. Nothing was written.")),
+        None => Ok(()),
+    }
 }
 
 pub fn is_shared_storage_kind(kind: &str) -> bool {
@@ -260,10 +344,16 @@ pub fn list_pools() -> Vec<StoragePool> {
         enabled: true,
         used_bytes: 0,
         total_bytes: 0,
+        needs_mount: String::new(),
+        problem: String::new(),
     }];
     out.extend(load_custom_pools());
     for p in &mut out {
         if p.enabled {
+            if let Some(why) = pool_problem(p) {
+                p.problem = why;
+                continue;
+            }
             let (u, t) = pool_usage(p);
             p.used_bytes = u;
             p.total_bytes = t;
@@ -385,6 +475,12 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
         _ => format!("/dev/{target}"),
     };
 
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let needs_mount = if mountpoint.starts_with('/') && !mountpoint.starts_with("/dev/") {
+        own_mount(&mountpoint, &mounts)
+    } else {
+        String::new()
+    };
     let pool = StoragePool {
         id,
         kind,
@@ -397,6 +493,8 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
         enabled: true,
         used_bytes: 0,
         total_bytes: 0,
+        needs_mount,
+        problem: String::new(),
     };
     list.push(pool.clone());
     save_custom_pools(&list)?;
@@ -962,6 +1060,8 @@ mod tests {
                 enabled: true,
                 used_bytes: 0,
                 total_bytes: 0,
+                needs_mount: String::new(),
+                problem: String::new(),
             },
             StoragePool {
                 id: "nfs-local".into(),
@@ -972,6 +1072,8 @@ mod tests {
                 enabled: true,
                 used_bytes: 0,
                 total_bytes: 0,
+                needs_mount: String::new(),
+                problem: String::new(),
             },
         ];
         assert!(is_shared_storage_kind("nfs"));
@@ -984,5 +1086,27 @@ mod tests {
         assert!(is_shared_volume_path_in_pools("rbd:ceph-vm/vm-100-disk-0", &pools));
         assert!(!is_shared_volume_path_in_pools("/mnt/timely-storage/e2e-nfs-local/images/vm-121.qcow2", &pools));
         assert!(!is_shared_volume_path_in_pools("/var/lib/timely/images/vm-100.qcow2", &pools));
+    }
+
+    #[test]
+    fn a_pool_is_refused_only_without_the_mount_it_needs() {
+        let pool = |kind: &str, dir: &str, needs: &str| StoragePool {
+            id: "p".into(), kind: kind.into(), target: dir.into(), mountpoint: dir.into(), content: String::new(),
+            enabled: true, used_bytes: 0, total_bytes: 0, needs_mount: needs.into(), problem: String::new(),
+        };
+        let fstab = "UUID=1 / ext4 x 0 1\n#UUID=9 /srv ext4 x 0 0\nUUID=2 /mnt/big\\040disk auto nofail 0 2\nUUID=3 none swap sw 0 0\n";
+        let without = "/dev/a / ext4 rw 0 0\nproc /proc proc rw 0 0\n";
+        let with = format!("{without}/dev/b /mnt/big\\040disk ext4 rw 0 0\nsrv:/x /mnt/nas nfs rw 0 0\n");
+        let check = |p: &StoragePool, mounts: &str| missing_mount(p, fstab, mounts);
+        // A directory on the system disk needs nothing.
+        for dir in ["/srv/vms", "/mnt/plain", "/mnt/big disk2"] {
+            assert_eq!(check(&pool("dir", dir, ""), without), None, "{dir}");
+        }
+        assert_eq!(check(&pool("dir", "/mnt/big disk/vms", ""), without).as_deref(), Some("/mnt/big disk"));
+        assert_eq!(check(&pool("dir", "/mnt/big disk", ""), &with), None);
+        assert_eq!(check(&pool("nfs", "/mnt/nas", ""), without).as_deref(), Some("/mnt/nas"));
+        assert_eq!(check(&pool("nfs", "/mnt/nas", ""), &with), None);
+        // Mounted by hand or by systemd when it was added.
+        assert_eq!(check(&pool("dir", "/media/usb/x", "/media/usb"), &with).as_deref(), Some("/media/usb"));
     }
 }

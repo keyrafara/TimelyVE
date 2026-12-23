@@ -862,6 +862,7 @@ pub async fn create_vm_backup_opts(
     mode: &str,
 ) -> Result<String, String> {
     ensure_dirs()?;
+    crate::storage_pools::require_mounted(target_storage)?;
     let bdir = backups_dir_for(target_storage);
     fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
     let cfg_path = vm_config_path(id);
@@ -1009,6 +1010,7 @@ pub async fn create_ct_backup_opts(
 ) -> Result<String, String> {
     let clean = crate::kvm::sanitize_tag(name)?;
     ensure_dirs()?;
+    crate::storage_pools::require_mounted(target_storage)?;
     let bdir = backups_dir_for(target_storage);
     fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
     let ct_dir = format!("/var/lib/lxc/{clean}");
@@ -1307,6 +1309,8 @@ pub async fn restore_backup_opts_ext(
     opts: RestoreOptions,
 ) -> Result<(String, Option<u32>), String> {
     let clean = sanitize_filename(name)?;
+    crate::storage_pools::require_mounted(storage)?;
+    crate::storage_pools::require_mounted(opts.target_storage.as_deref())?;
     let archive_path = backups_dir_for(storage).join(&clean);
     if !archive_path.exists() {
         return Err(format!("Backup {clean} not found"));
@@ -1515,6 +1519,7 @@ async fn restore_vm_archive(
     if let Some(st) = opts.target_storage.as_deref().and_then(|s| crate::kvm::sanitize_tag(s).ok()) {
         cfg.storage = st;
     }
+    crate::storage_pools::require_mounted(Some(&cfg.storage))?;
     cfg.id = new_id;
     cfg.vnc_port = 5900 + ((new_id % 900) as u16);
 
@@ -3455,6 +3460,7 @@ pub fn save_remote_backup_config(mut cfg: RemoteBackupConfig) -> Result<RemoteBa
 
 pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<String, String> {
     let clean = sanitize_filename(name)?;
+    crate::storage_pools::require_mounted(storage)?;
     let cfg = get_remote_backup_config();
     if cfg.encryption_key.trim().is_empty() {
         return Err("Set Backup Encryption Key first under Datacenter -> Backup".into());
