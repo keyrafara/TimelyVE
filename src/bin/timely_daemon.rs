@@ -564,6 +564,15 @@ async fn main() {
         }
     });
 
+    std::thread::spawn(|| {
+        // The setup above may still be running; it turns ip_forward on.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        loop {
+            timely_core::network::keep_nat_forwarding();
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+    });
+
     let app = Router::new()
         .route("/", get(|| async { serve_web_asset("/") }))
         .route("/index.html", get(|| async { serve_web_asset("/index.html") }))
