@@ -892,7 +892,7 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
             let lines = vec![
                 Line::from(""),
                 Line::from(Span::styled("TimelyVE Installation Successful!", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
-                Line::from("• Open http://<SERVER-IP>:8006 after reboot."),
+                Line::from("• Open https://<SERVER-IP>:8006 after reboot."),
                 Line::from("• Press [Enter] to reboot now."),
             ];
             f.render_widget(Paragraph::new(lines).block(block.title(" Complete ")), area);
@@ -911,8 +911,18 @@ fn run_tui_installer() -> io::Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     let mut app = InstallerApp::new();
+    let started = std::time::Instant::now();
+    let mut drawn = None;
 
     loop {
+        // The graphics driver changes the size of the console shortly after
+        // the start, mostly with UEFI, and leaves parts of the old screen. The
+        // first half minute is drawn anew now and then in case the size stays.
+        let now = (std::mem::discriminant(&app.step), terminal.size().ok(), started.elapsed().as_secs().min(30) / 5);
+        if drawn != Some(now) {
+            terminal.clear()?;
+            drawn = Some(now);
+        }
         draw_ui(&mut terminal, &mut app);
         if app.step == Step::Installing {
             let params = InstallParams {
