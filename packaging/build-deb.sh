@@ -23,8 +23,10 @@ cat > "$STAGE/usr/share/doc/timely-cloud/changelog.Debian" <<EOF
 timely-cloud (${VERSION}) trixie; urgency=medium
 
   * TimelyVE release for Timely Cloud.
-  * Commands, services, paths and the package are named "timely". Existing
-    servers are moved to the new names on upgrade; guests keep running.
+  * The migration from the names used up to 1.0.5 is removed. Servers with
+    1.0.5 or older have to install 1.0.6 first; this version refuses them.
+  * Container backups made before the upgrade to 1.0.6 are refused; only
+    1.0.6 can restore them.
   * Restarting the HA service no longer ends VMs it started.
   * WebAuthn/FIDO2 + two-step TFA login, SPICE ticket proxy, ESXi import,
     PBS jobs, CA pinning, LDAP/AD sync, PVE9 API batch 12.

@@ -2545,30 +2545,6 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     Ok(cfg)
 }
 
-/// Record names a guest already depends on, in a VM config file and in the
-/// earlier config stored inside it. Names that are recorded stay as they are.
-pub fn record_guest_names(path: &Path, share_tag: &str, hibernate_snapshot: &str) -> Result<(), String> {
-    let (share_tag, hibernate_snapshot) = (sanitize_tag(share_tag)?, sanitize_tag(hibernate_snapshot)?);
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut cfg: VmConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let record = |c: &mut VmConfig| {
-        if !c.virtiofs_shares.is_empty() && c.share_tag.is_none() {
-            c.share_tag = Some(share_tag.clone());
-        }
-        if c.hibernated && c.hibernate_snapshot.is_none() {
-            c.hibernate_snapshot = Some(hibernate_snapshot.clone());
-        }
-    };
-    record(&mut cfg);
-    if let Some(mut orig) = cfg.pending_orig.take().and_then(|v| serde_json::from_value::<VmConfig>(v).ok()) {
-        record(&mut orig);
-        cfg.pending_orig = serde_json::to_value(orig).ok();
-    }
-    let tmp = path.with_extension("timely-new");
-    fs::write(&tmp, serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
-}
-
 pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
     let mut cfg = get_vm_config(id)?;
     if let Some(orig_val) = cfg.pending_orig.take() {
