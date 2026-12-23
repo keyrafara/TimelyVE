@@ -35,7 +35,7 @@ const SLATE: Color = Color::Rgb(139, 150, 175);     // #8B96AF
 const DANGER: Color = Color::Rgb(248, 113, 113);    // #F87171
 
 const FIXED_HOSTNAME: &str = "timelyve";
-const SQUASHFS_PATH: &str = "/run/live/medium/live/timely-base.squashfs";
+const SQUASHFS_PATH: &str = "/run/live/medium/timelyve/base.squashfs";
 
 const INSTALLER_HTML: &str = include_str!("../assets/installer.html");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
