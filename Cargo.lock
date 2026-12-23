@@ -1113,12 +1113,13 @@ dependencies = [
 
 [[package]]
 name = "timelyve"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "argon2",
  "axum",
  "crossterm",
  "futures-util",
+ "libc",
  "ratatui",
  "ring",
  "rustls-pemfile",
