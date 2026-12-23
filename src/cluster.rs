@@ -546,6 +546,65 @@ pub fn add_cluster_node(req: JoinNodeRequest) -> Result<ClusterState, String> {
     Ok(state)
 }
 
+/// Ask the primary of an existing cluster to add this node. The token is only
+/// sent to a host whose key was read over SSH.
+pub async fn join_existing_cluster(req: JoinNodeRequest) -> Result<ClusterState, String> {
+    ensure_dirs()?;
+    crate::state::check_json::<ClusterState>(&cluster_path())?;
+    let token = req.token.as_deref().map(str::trim).unwrap_or("").to_string();
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Enter the join token that the primary node shows under Datacenter -> Cluster".into());
+    }
+    let endpoint = req.endpoint.trim().trim_end_matches('/').to_string();
+    if !endpoint.starts_with("https://") || endpoint.contains('@') {
+        return Err("The endpoint must look like https://192.168.1.50:8006".into());
+    }
+    let host = extract_host(&endpoint);
+    if host.is_empty() || is_loopback_host(&host) {
+        return Err("Enter the address of the other node, not of this one".into());
+    }
+    let ep = endpoint.clone();
+    let tls_pin = tokio::task::spawn_blocking(move || fetch_tls_pin_over_ssh(&ep))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("This node has no root SSH access to {host}. Set up SSH keys between the nodes first (ssh-copy-id root@{host}, and the same the other way round)"))?;
+    let primary = ClusterNode {
+        name: sanitize_tag(&req.name)?,
+        endpoint,
+        role: "primary".into(),
+        status: "online".into(),
+        added_at: now_secs(),
+        tls_pin,
+    };
+    let me = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+    let body = serde_json::json!({
+        "name": sanitize_tag(&me)?,
+        "endpoint": detect_primary_endpoint(None, std::slice::from_ref(&host)),
+        "token": token,
+    });
+    let mut call = peer_request(&primary, "/api/v1/cluster/join", &token, PeerCreds::default())?;
+    // On stdin with the headers: arguments are visible to other users.
+    call.headers.push_str("header = \"Content-Type: application/json\"\n");
+    call.headers.push_str(&format!("data = {}\n", serde_json::to_string(&body.to_string()).map_err(|e| e.to_string())?));
+    let out = run_peer_curl(&call, &["-s", "--max-time", "60"]).await?;
+    if !out.status.success() {
+        return Err(format!("{host} cannot be reached: {}", peer_curl_error(&out)));
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| format!("{host} gave no usable answer"))?;
+    if let Some(e) = answer.get("error").and_then(|e| e.as_str()) {
+        return Err(if e == "Authentication required" { format!("{host} does not accept this join token") } else { format!("{host}: {e}") });
+    }
+    let mut state: ClusterState = serde_json::from_value(answer["data"].clone()).map_err(|_| format!("{host} gave no usable answer"))?;
+    if let Some(node) = state.nodes.iter_mut().find(|n| n.tls_pin.is_empty() && extract_host(&n.endpoint) == host) {
+        node.tls_pin = primary.tls_pin;
+    }
+    save_cluster(&state)?;
+    // The primary only sends its files to a node with an older version.
+    let _ = fs::remove_file("/etc/timely/cluster.version");
+    Ok(state)
+}
+
 pub fn remove_cluster_node(name: &str) -> Result<ClusterState, String> {
     let mut state = load_cluster().ok_or_else(|| "No cluster configured".to_string())?;
     state.nodes.retain(|n| n.name != name || n.role == "primary");

@@ -187,7 +187,7 @@ export function renderDatacenterView(t, host, toolbar) {
                  </form>
                  <div class="table-wrap"><table><thead><tr><th>Node</th><th>Endpoint</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
                  <tbody>${c.nodes.map((n) => `<tr><td><strong>${esc(n.name)}</strong></td><td><code>${esc(n.endpoint)}</code></td><td>${esc(n.role)}</td><td><span class="status-tag status-running">${esc(n.status)}</span></td><td>${n.role !== "primary" ? `<button type="button" class="btn-danger btn-xs" data-cluster-rm="${esc(n.name)}">Remove</button>` : "-"}</td></tr>`).join("")}</tbody></table></div>`
-              : `<p class="helper-text">No cluster configured yet. Create a cluster above, or register/join a primary peer node below.</p>
+              : `<p class="helper-text">No cluster configured yet. Create a cluster above, or join an existing one below. Both nodes need root SSH access to each other.</p>
                  <form id="join-cluster-self-form" class="field-row" style="align-items:end;">
                    <div class="field-group" style="margin:0;"><label for="jcs-name">Peer / Primary Name</label><input id="jcs-name" name="name" required placeholder="timelyve-01" /></div>
                    <div class="field-group" style="margin:0;"><label for="jcs-ep">Peer / Primary Endpoint</label><input id="jcs-ep" name="endpoint" required placeholder="https://192.168.1.50:8006" /></div>
