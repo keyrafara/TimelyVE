@@ -61,13 +61,13 @@ the host sits behind a shared public IPv4 address.
 | **Virtual machines** | KVM/QEMU VMs with SeaBIOS/OVMF UEFI, cloud-init, snapshots, full/linked clones, templates, live disk resize, SPICE and noVNC consoles, ESXi import |
 | **Containers** | Unprivileged LXC containers with one-click templates, first-boot SSH provisioning, staged create flow (Creating → Provisioning → Starting → Running) |
 | **NAT Gateway** | Per-guest port forwarding on a shared public IPv4, one-click **full port pack** (SSH, common app/database ports, Minecraft Java & Bedrock), collision-safe random port allocation, CGNAT detection with clear in-panel warnings |
-| **Guest networking** | Isolated guest bridge with NAT IPv4 and public IPv6 where the host connection provides it; guests are blocked from the host and LAN by default |
+| **Guest networking** | Isolated guest bridge (`vmbr1`) with DHCP and NAT IPv4: guests on it are blocked from the host, the LAN, and link-local/CGNAT ranges (DNS excepted). Created on Debian installs unless a `vmbr1` already exists. Guests bridged to `vmbr0` join the LAN directly, including its IPv6 |
 | **Backups** | Scheduled backups with SHA-256 verification, retention policies, restore with checksum validation and identity regeneration, failure/overdue alerting |
 | **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, and repeated failed logins — via webhook, Gotify, or SMTP, with deduplication and delivery history |
 | **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC, API tokens |
 | **Console** | Real PTY web shell for node and containers, selection copy on desktop and mobile, light/dark design system, fully responsive layout |
 | **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares |
-| **Cluster** | Multi-node clustering with a single-pane proxy, CA pinning, and atomic configuration sync |
+| **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
 | **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
 | **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
@@ -76,7 +76,7 @@ the host sits behind a shared public IPv4 address.
 Two artifacts are published per release: a `.deb` for an existing
 Debian/Ubuntu host, and a bootable `.iso` for a fresh machine. Download
 them from the
-[GitHub Releases](https://github.com/yardanshaq/TimelyVE/releases) page
+[GitHub Releases](https://github.com/keyrafara/TimelyVE/releases) page
 and verify your download against `SHA256SUMS` before installing:
 
 ```bash
@@ -108,9 +108,19 @@ Debian-only setup there.
 > on the target machine first.
 
 The ISO installs fully offline (Debian 13 base, hybrid BIOS+UEFI). No
-credentials or certificates are baked into the image — a per-machine TLS
-certificate is generated on first boot, and the console banner shows the
-node IP and panel URL when it is ready.
+credentials, certificates, or SSH host keys are baked into the image — SSH
+host keys are generated during installation, a per-machine TLS certificate
+on first boot, and the console banner shows the node IP and panel URL when
+it is ready.
+
+> **Installed from an ISO up to `1.0.4+timely`?** Those images contained SSH
+> host keys, so every machine installed from them shares the same ones.
+> Regenerate them once on each such machine (SSH clients will then warn
+> about the changed key):
+>
+> ```bash
+> sudo sh -c 'rm -f /etc/ssh/ssh_host_* && ssh-keygen -A && systemctl restart ssh'
+> ```
 
 ### First login
 
@@ -176,7 +186,7 @@ ISO you additionally need root plus `mmdebstrap`, `squashfs-tools`,
 `xorriso`, and GRUB EFI/PC binaries.
 
 ```bash
-git clone https://github.com/yardanshaq/TimelyVE.git
+git clone https://github.com/keyrafara/TimelyVE.git
 cd TimelyVE
 
 cargo test --release        # unit tests
@@ -212,8 +222,12 @@ preserved across upgrades.
   VPN, a tunnel, or a firewalled network rather than exposing port 8006
   to the whole internet; if you do expose it, enable WebAuthn/TOTP and
   use a strong, unique root password.
-- Guests are isolated from the host and LAN by default, but forwarded
-  ports are public — treat every port pack entry as internet-facing.
+- Only guests on the isolated `vmbr1` bridge are kept off the host and LAN;
+  a guest bridged to `vmbr0` is a normal LAN member. Forwarded ports are
+  public — treat every port pack entry as internet-facing.
+- Cluster nodes need root SSH access to each other. A node is sent cluster
+  credentials only over HTTPS and only after its public key was read over
+  SSH during a sync; upgrade all nodes together.
 - New containers enable root SSH password login with the wizard password
   for convenience. Switch to key-based login for anything long-lived.
 - Backups are checksum-verified; still keep an off-host copy of anything
