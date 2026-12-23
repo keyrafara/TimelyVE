@@ -1584,15 +1584,13 @@ pub async fn qmp_hotplug_nic(id: u32, bridge: &str, vlan: Option<u16>) -> Result
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     require_not_hibernated(&cfg)?;
+    crate::known::bridge(&br)?;
     let idx = cfg.extra_nics.len() + 1;
-    let spec = if let Some(v) = vlan.filter(|v| (1..=4094).contains(v)) {
-        format!("bridge={br};tag={v}")
-    } else {
-        br.clone()
-    };
+    let mac = crate::new_guest::free_mac(id, idx as u8, Some(&crate::forget::GuestRef::Vm(id)));
+    let tag = vlan.filter(|v| (1..=4094).contains(v)).map(|v| format!(";tag={v}")).unwrap_or_default();
+    let spec = format!("bridge={br}{tag};mac={mac}");
     if read_running_pid(id).is_some() {
         let tap = format!("tap{id}i{idx}");
-        let mac = default_mac_for_id(id, idx as u8);
         let nic_dev = match cfg.nic_model.as_str() {
             "e1000" => "e1000",
             "vmxnet3" => "vmxnet3",
@@ -1802,6 +1800,7 @@ pub fn move_vm_disk_idx_offline(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     let dst_pool = sanitize_tag(target_storage)?;
+    crate::known::storage(&dst_pool)?;
     crate::storage_pools::require_mounted(Some(&dst_pool))?;
     let (src_str, src_blk, disk_gb, dst_file) = if disk_idx == 0 {
         if cfg.storage == dst_pool {
@@ -1889,6 +1888,7 @@ pub async fn move_vm_disk_live_opts(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     let dst_pool = sanitize_tag(target_storage)?;
+    crate::known::storage(&dst_pool)?;
     crate::storage_pools::require_mounted(Some(&dst_pool))?;
     let (src, dst, drive_id) = if disk_idx == 0 {
         if cfg.storage == dst_pool {
@@ -2343,11 +2343,24 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     if name.is_empty() {
         return Err("VM name is required".into());
     }
-    let existing = list_vms()?;
-    let id = req.id.unwrap_or_else(|| next_vm_id(&existing));
-    if let Some(why) = vm_id_taken(id) {
-        return Err(why);
+    if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if !valid_mac(mac) {
+            return Err(format!("'{mac}' is not a MAC address for a guest"));
+        }
+        crate::new_guest::require_free_mac(mac, None)?;
     }
+    if let Some(machine) = req.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        crate::known::machine(machine)?;
+    }
+    let bridged = crate::network::normalize_net_mode(req.net_mode.as_deref())? == "bridge";
+    if let Some(bridge) = req.bridge.as_deref().map(str::trim).filter(|b| bridged && !b.is_empty()) {
+        crate::known::bridge(bridge)?;
+    }
+    if let Some(storage) = req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::known::storage(storage)?;
+    }
+    let new = crate::new_guest::claim_vm(req.id)?;
+    let id = new.id;
 
     let storage_id = req
         .storage
@@ -2649,6 +2662,9 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     if let Some(machine) = req.machine {
         let clean = sanitize_machine_type(&machine);
         if !clean.is_empty() {
+            if clean != cfg.machine {
+                crate::known::machine(&clean)?;
+            }
             cfg.machine = clean;
         }
     }
@@ -2657,10 +2673,27 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     }
     if let Some(nics) = req.extra_nics {
         let def_m = cfg.nic_model.clone();
-        cfg.extra_nics = nics
-            .into_iter()
-            .filter_map(|n| sanitize_nic_spec_str(&n, &def_m))
-            .collect();
+        let before = std::mem::take(&mut cfg.extra_nics);
+        let guest = crate::forget::GuestRef::Vm(id);
+        for (idx, raw) in nics.iter().enumerate() {
+            let Some(spec) = parse_nic_spec(raw, &def_m) else { continue };
+            let old: Vec<_> = before.iter().filter_map(|n| parse_nic_spec(n, &def_m)).collect();
+            if !old.iter().any(|o| o.bridge == spec.bridge) {
+                crate::known::bridge(&spec.bridge)?;
+            }
+            match spec.mac.as_deref() {
+                Some(mac) if !old.iter().any(|o| o.mac.as_deref() == Some(mac)) => crate::new_guest::require_free_mac(mac, Some(&guest))?,
+                _ => {}
+            }
+            // An interface without an address gets one when it is new. An old
+            // one keeps what it has been using.
+            let clean = if spec.mac.is_none() && idx >= before.len() {
+                nic_spec_with_mac(raw, &def_m, &crate::new_guest::free_mac(id, (idx + 1) as u8, Some(&guest)))
+            } else {
+                sanitize_nic_spec_str(raw, &def_m)
+            };
+            cfg.extra_nics.extend(clean);
+        }
     }
     if let Some(pcis) = req.pci_devices {
         cfg.pci_devices = clean_pci_devices(pcis);
@@ -4137,11 +4170,11 @@ pub fn clone_vm_full_opts(
     if !linked && read_running_pid(source_id).is_some() {
         return Err(format!("Stop running VM {source_id} before full offline clone"));
     }
-    let existing = list_vms()?;
-    let new_id = target_id.unwrap_or_else(|| next_vm_id(&existing));
-    if let Some(why) = vm_id_taken(new_id) {
-        return Err(why);
+    if let Some(storage) = target_storage.map(str::trim).filter(|s| !s.is_empty()) {
+        crate::known::storage(storage)?;
     }
+    let new = crate::new_guest::claim_vm(target_id)?;
+    let new_id = new.id;
     let norm_target_storage = target_storage
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -4316,6 +4349,9 @@ pub fn add_vm_disk_opts(
         .filter(|s| !s.is_empty())
         .and_then(|s| sanitize_tag(s).ok())
         .unwrap_or_else(|| cfg.storage.clone());
+    if chosen_st != cfg.storage {
+        crate::known::storage(&chosen_st)?;
+    }
     crate::storage_pools::require_mounted(Some(&chosen_st))?;
     let chosen_bus = bus
         .map(str::trim)

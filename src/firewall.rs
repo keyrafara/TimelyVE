@@ -140,9 +140,10 @@ pub fn add_rule(req: AddFirewallRuleRequest) -> Result<Vec<FirewallRule>, String
         .scope
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')))
+        .filter(|s| !s.is_empty())
         .unwrap_or("datacenter")
         .to_string();
+    crate::known::firewall_scope(&scope)?;
     let target_ip = req
         .target_ip
         .as_deref()
@@ -331,7 +332,8 @@ pub fn update_rule(id: u32, req: UpdateFirewallRuleRequest) -> Result<Vec<Firewa
     }
     if let Some(ref sc) = req.scope {
         let s = sc.trim();
-        if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')) {
+        if !s.is_empty() && s != rule.scope {
+            crate::known::firewall_scope(s)?;
             rule.scope = s.to_string();
         }
     }
@@ -1033,6 +1035,9 @@ pub fn save_guest_fw_options(scope: &str, mut opts: GuestFwOptions) -> Result<Gu
     opts.policy_in = norm(&opts.policy_in)?;
     opts.policy_out = norm(&opts.policy_out)?;
     let mut map = list_all_guest_fw_options();
+    if !map.contains_key(scope) {
+        crate::known::firewall_scope(scope)?;
+    }
     map.insert(scope.to_string(), opts.clone());
     crate::state::save_json(guest_fw_options_path(), &map)?;
     Ok(opts)
