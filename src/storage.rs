@@ -212,6 +212,15 @@ pub fn list_pool_volumes_in(storage: Option<&str>) -> Vec<PoolVolumeEntry> {
     let images_dir = resolve(&crate::storage_pools::pool_root(storage).join("images"));
     for v in crate::kvm::list_vms().unwrap_or_default() {
         let vm_lbl = format!("VM {} ({})", v.config.id, v.config.name);
+        if v.status == crate::kvm::DAMAGED {
+            // Which disks it has is not known, so all with its ID are its.
+            for entry in fs::read_dir(&images_dir).into_iter().flatten().flatten() {
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                if [format!("vm-{}.", v.config.id), format!("vm-{}-", v.config.id)].iter().any(|p| name.starts_with(p.as_str())) {
+                    owners.insert(name, vm_lbl.clone());
+                }
+            }
+        }
         if v.config.storage == pool_id {
             owners.insert(format!("vm-{}.qcow2", v.config.id), vm_lbl.clone());
             owners.insert(format!("vm-{}-disk-0", v.config.id), vm_lbl.clone());

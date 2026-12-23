@@ -86,7 +86,7 @@ export function renderTree() {
       for (const g of tagMap.get(tg).sort((a, b) => a.numId - b.numId)) {
         const iconName = g.tpl ? "template" : (g.kind.endsWith("vm") ? "vm" : "ct");
         const iconCls = g.status === "running" ? "ico-ok" : "ico-muted";
-        const stateTag = (g.status === "paused" || g.status === "hibernated") ? ` <span class="badge warn">${esc(g.status)}</span>` : "";
+        const stateTag = ["paused", "hibernated", "damaged"].includes(g.status) ? ` <span class="badge warn">${esc(g.status)}</span>` : "";
         items.push(`<button type="button" class="tree-item tree-indent-2 ${isActive(g.kind, g.scopeId) ? "active" : ""}" data-scope="${g.kind}" data-id="${esc(g.scopeId)}">${ico(iconName, iconCls)}<span>${g.numId} (${esc(g.name)})${stateTag}</span></button>`);
       }
     }
@@ -108,7 +108,7 @@ export function renderTree() {
     ];
     items.push(`<div class="tree-item tree-indent-1">${ico("vm", "ico-indigo")}<span>Virtual Machine (${allVms.filter((v) => !v.is_template).length})</span></div>`);
     for (const v of allVms.filter((x) => !x.is_template).sort((a, b) => a.id - b.id)) {
-      const sb = (v.status === "paused" || v.status === "hibernated") ? ` <span class="badge warn">${esc(v.status)}</span>` : "";
+      const sb = ["paused", "hibernated", "damaged"].includes(v.status) ? ` <span class="badge warn">${esc(v.status)}</span>` : "";
       items.push(`<button type="button" class="tree-item tree-indent-2 ${isActive(v.scope, v.scopeId) ? "active" : ""}" data-scope="${v.scope}" data-id="${esc(v.scopeId)}">${ico("vm", v.status === "running" ? "ico-ok" : "ico-muted")}<span>${v.id} (${esc(v.name)})${sb}${renderTagPills(v.tags)}</span></button>`);
     }
     items.push(`<div class="tree-item tree-indent-1">${ico("ct", "ico-indigo")}<span>LXC Container (${allCts.filter((c) => !c.is_template).length})</span></div>`);
@@ -175,7 +175,7 @@ export function renderTree() {
         for (const g of guests) {
           const iconName = g.tpl ? "template" : (g.kind.endsWith("vm") ? "vm" : "ct");
           const iconCls = g.status === "running" ? "ico-ok" : "ico-muted";
-          const stBadge = (g.status === "paused" || g.status === "hibernated") ? ` <span class="badge warn">${esc(g.status)}</span>` : "";
+          const stBadge = ["paused", "hibernated", "damaged"].includes(g.status) ? ` <span class="badge warn">${esc(g.status)}</span>` : "";
           items.push(`<button type="button" class="tree-item tree-indent-2 ${isActive(g.kind, g.scopeId) ? "active" : ""}" data-scope="${g.kind}" data-id="${esc(g.scopeId)}">
             ${ico(iconName, iconCls)}<span>${g.numId} (${esc(g.name)})${stBadge}${renderTagPills(g.tags)}</span>
           </button>`);

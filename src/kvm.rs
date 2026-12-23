@@ -2055,8 +2055,9 @@ pub fn read_running_pid(id: u32) -> Option<u32> {
 }
 
 pub fn get_vm_config(id: u32) -> Result<VmConfig, String> {
-    let raw = fs::read_to_string(vm_config_path(id)).map_err(|_| format!("VM {id} not found"))?;
-    serde_json::from_str(&raw).map_err(|e| e.to_string())
+    let path = vm_config_path(id);
+    let raw = fs::read_to_string(&path).map_err(|_| format!("VM {id} not found"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("The settings of VM {id} in {} are damaged ({e}). Restore the VM from a backup, or repair the file", path.display()))
 }
 
 fn read_proc_guest_stats(pid: u32) -> (u64, u64, u64, u64) {
@@ -2118,6 +2119,29 @@ pub fn read_vm_tap_net_bytes(id: u32) -> u64 {
     total
 }
 
+pub const DAMAGED: &str = "damaged";
+
+/// In place of a VM whose settings cannot be read. Its disks may be fine, so
+/// it must not look as if it were gone. Uses nothing that lists the VMs.
+fn damaged_vm(id: u32) -> Option<VmView> {
+    let config = serde_json::json!({
+        "id": id, "name": "settings damaged", "cores": 1, "memory_mb": 0, "disk_gb": 0, "bridge": "", "bios": "seabios",
+        "machine": "q35", "vnc_port": 5900 + id % 900,
+    });
+    Some(VmView {
+        config: serde_json::from_value(config).ok()?,
+        status: DAMAGED.into(),
+        pid: read_running_pid(id),
+        mem_used_bytes: 0,
+        cpu_usage_usec: 0,
+        disk_io_bytes: 0,
+        net_bytes: 0,
+        disk_used_bytes: 0,
+        uptime_secs: 0,
+        guest_ips: Vec::new(),
+    })
+}
+
 pub fn list_vms() -> Result<Vec<VmView>, String> {
     let _ = ensure_dirs();
     let mut out = Vec::new();
@@ -2127,7 +2151,11 @@ pub fn list_vms() -> Result<Vec<VmView>, String> {
             continue;
         }
         if let Ok(raw) = fs::read_to_string(entry.path()) {
-            if let Ok(cfg) = serde_json::from_str::<VmConfig>(&raw) {
+            let parsed = serde_json::from_str::<VmConfig>(&raw);
+            if parsed.is_err() {
+                out.extend(entry.path().file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()).and_then(damaged_vm));
+            }
+            if let Ok(cfg) = parsed {
                 let pid = read_running_pid(cfg.id);
                 let status = if pid.is_some() {
                     if is_vm_paused(cfg.id) { "paused" } else { "running" }
@@ -4746,6 +4774,12 @@ mod tests {
         assert_eq!(full.rate_mbps, 50);
         assert_eq!(resolve_qemu_cpu_model("Skylake-Client"), "Skylake-Client-IBRS");
         assert_eq!(resolve_qemu_cpu_model("x86-64-v2-AES"), "x86-64-v2-AES");
+    }
+
+    #[test]
+    fn a_damaged_vm_is_still_listed() {
+        let vm = damaged_vm(4_000_000_031).unwrap();
+        assert_eq!((vm.config.id, vm.status.as_str()), (4_000_000_031, DAMAGED));
     }
 
     #[test]
