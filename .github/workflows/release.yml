@@ -5,7 +5,7 @@ name: Release TimelyVE (.deb + .iso)
 # local `gh` login required. Pushing the tag is the only manual step;
 # nothing is published on branch pushes or pull requests.
 #
-# Example: git tag timelyve-v1.0.4+timely && git push fork timelyve-v1.0.4+timely
+# Example: git tag timelyve-v1.0.0 && git push fork timelyve-v1.0.0
 #
 # Can also be run manually (Actions → Release TimelyVE → Run workflow)
 # with a version input: it builds fresh .deb/.iso from the selected branch
@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version, e.g. 1.0.4+timely (tag timelyve-v<version> is created at HEAD)'
+        description: 'Release version, e.g. 1.0.0 (tag timelyve-v<version> is created at HEAD)'
         required: true
         type: string
 
@@ -101,7 +101,7 @@ jobs:
                     "timelyve-${VERSION}-amd64.iso" > SHA256SUMS
           cat SHA256SUMS
           cd ..
-          # Releases up to 1.0.10 have the tag timely-cloud-v<version>.
+          # Releases before 1.0.0 have the tag timely-cloud-v<version>.
           PREV_TAG=$(git tag --sort=-creatordate \
             | grep -E '^(timelyve|timely-cloud)-v' | grep -v "^${{ steps.ver.outputs.tag }}$" \
             | head -n1 || true)

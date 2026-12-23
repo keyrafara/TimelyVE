@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.0.9%2Btimely-informational.svg" alt="Version 1.0.9+timely">
+  <img src="https://img.shields.io/badge/version-1.0.0-informational.svg" alt="Version 1.0.0">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -212,23 +212,25 @@ sudo apt install ./timelyve_<new-version>_amd64.deb
 Panel data, guests, credentials, certificates, and NAT rules are
 preserved across upgrades.
 
-### From 1.0.10 or older to 1.0.11
+### From `timely-cloud` 1.0.6 to 1.0.9
 
-The package is called `timelyve` since 1.0.11, before that `timely-cloud`.
-Install it the same way. `apt` says that it removes `timely-cloud` and
-installs `timelyve`: that is the same panel under its new name. Guests keep
-running, and data, settings and services stay where they are.
+TimelyVE 1.0.0 is the first release under its own name. It is newer than
+`timely-cloud` 1.0.9, although the number is lower. Install it the same way.
+`apt` says that it removes `timely-cloud` and installs `timelyve`: that is
+the same panel under its new name. Guests keep running, and data, settings
+and services stay where they are.
 
-### From 1.0.5 or older to 1.0.6
+### From `timely-cloud` 1.0.5 or older
 
 Up to 1.0.5 the package, commands, services and paths still had the name of
 the project TimelyVE is based on. The upgrade to 1.0.6 moves a server to the
 name `timely`; running guests keep running and nothing has to be set up
 again.
 
-> **Only 1.0.6 does this.** 1.0.7 and later refuse to install over 1.0.5 or
-> older, without changing anything: install 1.0.6 first, then the newer
-> version. Before you leave 1.0.6, make new container backups. The ones made
+> **Only `timely-cloud` 1.0.6 does this.** TimelyVE refuses to install over
+> 1.0.5 or older, without changing anything: install 1.0.6 first, then
+> TimelyVE. It is no longer listed under Releases; open an issue to get it.
+> Before you leave 1.0.6, make new container backups. The ones made
 > before the upgrade to 1.0.6 can only be restored with 1.0.6.
 
 | | Before | Now |
