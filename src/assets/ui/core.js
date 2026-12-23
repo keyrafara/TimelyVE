@@ -98,6 +98,8 @@ export const state = {
   currentUser: "root",
   currentRole: "Administrator",
   hostAudit: true,
+  damagedFiles: [],
+  loadFailures: [],
   tlsCert: null,
   aptRepos: [],
   guestFwOptions: {},
@@ -1688,6 +1690,9 @@ export async function api(path, method = "GET", body = null) {
   let res;
   try {
     res = await fetch(`/api/v1${path}`, opts);
+  } catch (err) {
+    err.path = cleanPath;
+    throw err;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -1705,7 +1710,7 @@ export async function api(path, method = "GET", body = null) {
     }
     throw new Error(json.error || "Invalid credentials");
   }
-  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(json.error || `HTTP ${res.status}`), { status: res.status, path: cleanPath });
   return json;
 }
 

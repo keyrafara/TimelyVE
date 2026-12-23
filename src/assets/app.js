@@ -22,6 +22,11 @@ async function refreshAll(silent = false) {
   if (silent && state.refreshing) return;
   const reqEpoch = getAuthEpoch();
   state.refreshing = true;
+  const failures = [];
+  const loadFailed = (err) => {
+    if (err?.message !== "AUTH_REQUIRED") failures.push({ path: err?.path || "", status: err?.status || 0, message: err?.message || "No answer" });
+    return null;
+  };
   try {
     // Fast core endpoints only (~10ms) so login and 2.5s polling stay instant & ultra-low CPU
     const node = await api("/node/telemetry");
@@ -44,9 +49,9 @@ async function refreshAll(silent = false) {
       api("/vms"),
       api("/containers"),
       api("/tasks"),
-      api("/storage/pools").catch(() => ({ data: [] })),
-      !audit ? { data: [] } : api(`/node/history?range=${encodeURIComponent(state.historyRange || "hour")}`).catch(() => ({ data: [] })),
-      api("/cluster/peers").catch(() => null),
+      api("/storage/pools").catch(loadFailed),
+      !audit ? { data: [] } : api(`/node/history?range=${encodeURIComponent(state.historyRange || "hour")}`).catch(loadFailed),
+      api("/cluster/peers").catch(loadFailed),
     ]);
     if (reqEpoch !== getAuthEpoch()) return;
     if (cpeers) {
@@ -115,14 +120,15 @@ async function refreshAll(silent = false) {
       if (h.cpu.length > 40) { h.cpu.shift(); h.mem.shift(); h.net.shift(); h.io.shift(); }
     }
     state.tasks = tasks.data || [];
-    state.pools = pools.data || [];
-    state.history = hist.data || [];
+    if (pools) state.pools = pools.data || [];
+    if (hist) state.history = hist.data || [];
+    state.damagedFiles = node.damaged_files || [];
     if ((state.clusterPeers || []).length && (Date.now() - (state.lastClusterTasksMs || 0) > 10000 || !silent)) {
       state.lastClusterTasksMs = Date.now();
       api("/cluster/tasks").then((r) => {
         state.clusterTasks = r.data || [];
         renderTasksDock();
-      }).catch(() => {});
+      }).catch(loadFailed);
     } else if (!(state.clusterPeers || []).length) {
       state.clusterTasks = [];
     }
@@ -131,24 +137,24 @@ async function refreshAll(silent = false) {
     const sc = state.scopeType;
     const tb = state.tab;
     const lazy = [];
-    if (tb === "summary") lazy.push(api("/notes").then((r) => { state.notes = r.data || {}; }).catch(() => {}));
+    if (tb === "summary") lazy.push(api("/notes").then((r) => { state.notes = r.data || {}; }).catch(loadFailed));
     if ((sc === "vm" || sc === "ct") && tb === "summary") {
-      lazy.push(api("/ha").then((r) => { state.ha = r.data || []; }).catch(() => {}));
+      lazy.push(api("/ha").then((r) => { state.ha = r.data || []; }).catch(loadFailed));
       if (sc === "vm") {
         const vm = state.vms.find((v) => String(v.id) === String(state.scopeId));
         lazy.push(api(`/vms/${state.scopeId}/rrd`).then((r) => {
           const h = (state.vmHistory[state.scopeId] ||= { cpu: [], mem: [], net: [], io: [], lastCpu: null, lastIo: null, lastNet: null, lastMs: 0, cpuPct: 0 });
           hydrateGuestRrd(h, r.data || [], (vm?.sockets || 1) * (vm?.cores || 1));
-        }).catch(() => {}));
+        }).catch(loadFailed));
       } else {
         const ct = state.containers.find((c) => c.name === state.scopeId);
         lazy.push(api(`/containers/${encodeURIComponent(state.scopeId)}/rrd`).then((r) => {
           const h = (state.ctHistory[state.scopeId] ||= { cpu: [], mem: [], net: [], io: [], lastCpu: null, lastIo: null, lastNet: null, lastMs: 0, cpuPct: 0 });
           hydrateGuestRrd(h, r.data || [], ct?.cores || 1);
-        }).catch(() => {}));
+        }).catch(loadFailed));
       }
     }
-    if (!state.dcOptions) lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(() => {}));
+    if (!state.dcOptions) lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(loadFailed));
     if (!state.machineTypes) {
       lazy.push(api("/vms/machine-types").then((r) => {
         state.machineTypes = r.data || ["q35", "pc", "pc-q35-9.2", "pc-i440fx-9.2"];
@@ -157,142 +163,142 @@ async function refreshAll(silent = false) {
           const cur = sel.value || "q35";
           sel.innerHTML = state.machineTypes.map((m) => `<option value="${esc(m)}" ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("");
         }
-      }).catch(() => {}));
+      }).catch(loadFailed));
     }
-    if (sc === "datacenter" && tb === "options") lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(() => {}));
+    if (sc === "datacenter" && tb === "options") lazy.push(api("/datacenter/options").then((r) => { state.dcOptions = r.data || state.dcOptions; }).catch(loadFailed));
     if (sc === "node" && tb === "options") {
-      lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
-      lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
+      lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(loadFailed));
+      lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(loadFailed));
     }
     if ((sc === "node" && tb === "natgateway") || (audit && (sc === "ct" || sc === "vm") && tb === "summary")) {
       lazy.push(api("/nat").then((r) => { state.nat = r.data || null; }).catch((err) => { state.nat = { error: err.message, rules: [], guests: [] }; }));
     }
     if (sc === "node" && tb === "pci") {
-      lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(() => {}));
+      lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(loadFailed));
     }
     if ((sc === "vm" || sc === "ct" || sc === "storage") && tb === "permissions") {
-      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(() => {}));
-      lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(() => {}));
-      lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(() => {}));
+      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(loadFailed));
     }
     if (sc === "datacenter" && (tb === "summary" || tb === "cluster")) {
-      lazy.push(api("/cluster").then((r) => { state.cluster = r.data || null; }).catch(() => {}));
+      lazy.push(api("/cluster").then((r) => { state.cluster = r.data || null; }).catch(loadFailed));
       if (tb === "cluster") {
-        lazy.push(api("/cluster/quorum").then((r) => { state.quorum = r.data || null; }).catch(() => {}));
-        lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
+        lazy.push(api("/cluster/quorum").then((r) => { state.quorum = r.data || null; }).catch(loadFailed));
+        lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(loadFailed));
       }
     }
     if (sc === "datacenter" && tb === "ha") {
-      lazy.push(api("/ha").then((r) => { state.ha = r.data || []; }).catch(() => {}));
-      lazy.push(api("/ha/groups").then((r) => { state.haGroups = r.data || []; }).catch(() => {}));
-      lazy.push(api("/ha/affinity").then((r) => { state.haAffinity = r.data || []; }).catch(() => {}));
-      lazy.push(api("/ha/maintenance").then((r) => { state.haMaintenance = r.data || { maintenance_nodes: [] }; }).catch(() => {}));
-      lazy.push(api("/ha/watchdog").then((r) => { state.haWatchdog = { ...(r.data || {}), device_present: Boolean(r.device_present) }; }).catch(() => {}));
+      lazy.push(api("/ha").then((r) => { state.ha = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/ha/groups").then((r) => { state.haGroups = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/ha/affinity").then((r) => { state.haAffinity = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/ha/maintenance").then((r) => { state.haMaintenance = r.data || { maintenance_nodes: [] }; }).catch(loadFailed));
+      lazy.push(api("/ha/watchdog").then((r) => { state.haWatchdog = { ...(r.data || {}), device_present: Boolean(r.device_present) }; }).catch(loadFailed));
     }
     if ((sc === "datacenter" || sc === "node") && tb === "firewall") {
-      lazy.push(api("/firewall").then((r) => { state.firewall = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/options").then((r) => { state.fwOptions = r.data || state.fwOptions; }).catch(() => {}));
-      lazy.push(api("/firewall/log").then((r) => { state.fwLog = r.data || []; }).catch(() => {}));
+      lazy.push(api("/firewall").then((r) => { state.firewall = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/firewall/options").then((r) => { state.fwOptions = r.data || state.fwOptions; }).catch(loadFailed));
+      lazy.push(api("/firewall/log").then((r) => { state.fwLog = r.data || []; }).catch(loadFailed));
     }
     if ((sc === "vm" || sc === "ct") && tb === "firewall") {
       const fwScope = sc === "vm" ? `vm:${state.scopeId}` : `ct:${state.scopeId}`;
-      lazy.push(api("/firewall").then((r) => { state.firewall = r.data || []; }).catch(() => {}));
-      if (audit) lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(() => {}));
-      if (audit) lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(() => {}));
-      if (audit) lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(() => {}));
-      lazy.push(api(`/firewall/guest-options?scope=${encodeURIComponent(fwScope)}`).then((r) => { if (r.data) state.guestFwOptions[fwScope] = r.data; }).catch(() => {}));
+      lazy.push(api("/firewall").then((r) => { state.firewall = r.data || []; }).catch(loadFailed));
+      if (audit) lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(loadFailed));
+      if (audit) lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(loadFailed));
+      if (audit) lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(loadFailed));
+      lazy.push(api(`/firewall/guest-options?scope=${encodeURIComponent(fwScope)}`).then((r) => { if (r.data) state.guestFwOptions[fwScope] = r.data; }).catch(loadFailed));
     }
     if (sc === "datacenter" && tb === "backup") {
-      lazy.push(api("/schedules").then((r) => { state.schedules = r.data || []; }).catch(() => {}));
-      lazy.push(api("/backups/remote-config").then((r) => { state.remoteBackup = r.data || {}; }).catch(() => {}));
-      lazy.push(api("/backups/pbs-jobs").then((r) => { state.pbsJobs = r.data || []; }).catch(() => {}));
-      lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
+      lazy.push(api("/schedules").then((r) => { state.schedules = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/backups/remote-config").then((r) => { state.remoteBackup = r.data || {}; }).catch(loadFailed));
+      lazy.push(api("/backups/pbs-jobs").then((r) => { state.pbsJobs = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(loadFailed));
     }
-    if ((sc === "datacenter" || sc === "node" || sc === "vm" || sc === "ct") && tb === "replication") lazy.push(api("/replication").then((r) => { state.replications = r.data || []; }).catch(() => {}));
+    if ((sc === "datacenter" || sc === "node" || sc === "vm" || sc === "ct") && tb === "replication") lazy.push(api("/replication").then((r) => { state.replications = r.data || []; }).catch(loadFailed));
     if (sc === "datacenter" && (tb === "summary" || tb === "sdn" || tb === "firewall")) {
-      lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(() => {}));
+      lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(loadFailed));
       if (tb === "sdn") {
-        lazy.push(api("/sdn/ipam").then((r) => { state.sdnIpam = r.data || []; }).catch(() => {}));
-        if (state.sdnSubTab === "frr") lazy.push(api("/sdn/frr").then((r) => { state.frrConfig = r.data || null; }).catch(() => {}));
+        lazy.push(api("/sdn/ipam").then((r) => { state.sdnIpam = r.data || []; }).catch(loadFailed));
+        if (state.sdnSubTab === "frr") lazy.push(api("/sdn/frr").then((r) => { state.frrConfig = r.data || null; }).catch(loadFailed));
       }
     }
     if (sc === "datacenter" && tb === "permissions") {
-      lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(() => {}));
-      lazy.push(api("/access/roles").then((r) => { state.roles = r.data || []; }).catch(() => {}));
-      lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(() => {}));
-      lazy.push(api("/tokens").then((r) => { state.tokens = r.data || []; }).catch(() => {}));
-      lazy.push(api("/realms").then((r) => { state.realms = r.data || []; }).catch(() => {}));
-      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(() => {}));
-      lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
-      lazy.push(api("/security/policy").then((r) => { state.secPolicy = r.data || { enforce_2fa: false }; }).catch(() => {}));
-      lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(() => {}));
-      lazy.push(api("/auth/webauthn/credentials").then((r) => { state.webauthnCreds = r.data || []; }).catch(() => {}));
+      lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/access/roles").then((r) => { state.roles = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/tokens").then((r) => { state.tokens = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/realms").then((r) => { state.realms = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/security/policy").then((r) => { state.secPolicy = r.data || { enforce_2fa: false }; }).catch(loadFailed));
+      lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/auth/webauthn/credentials").then((r) => { state.webauthnCreds = r.data || []; }).catch(loadFailed));
     }
-    if (state.treeView === "pool") lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(() => {}));
+    if (state.treeView === "pool") lazy.push(api("/resource-pools").then((r) => { state.rpools = r.data || []; }).catch(loadFailed));
     if (sc === "datacenter" && tb === "storage") {
-      lazy.push(api("/storage/zfs").then((r) => { state.zfsPools = r.data || []; state.zfsSnaps = r.snapshots || []; }).catch(() => {}));
-      lazy.push(api("/storage/lvmthin").then((r) => { state.lvmThin = r.data || []; }).catch(() => {}));
-      lazy.push(api("/storage/iscsi").then((r) => { state.iscsi = r.data || []; }).catch(() => {}));
-      lazy.push(api("/esxi/sources").then((r) => { state.esxiSources = r.data || []; }).catch(() => {}));
+      lazy.push(api("/storage/zfs").then((r) => { state.zfsPools = r.data || []; state.zfsSnaps = r.snapshots || []; }).catch(loadFailed));
+      lazy.push(api("/storage/lvmthin").then((r) => { state.lvmThin = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/storage/iscsi").then((r) => { state.iscsi = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/esxi/sources").then((r) => { state.esxiSources = r.data || []; }).catch(loadFailed));
     }
     if (sc === "datacenter" && tb === "acme") {
-      lazy.push(api("/acme").then((r) => { state.acme = r.data || state.acme; }).catch(() => {}));
-      lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
+      lazy.push(api("/acme").then((r) => { state.acme = r.data || state.acme; }).catch(loadFailed));
+      lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(loadFailed));
     }
-    if (sc === "datacenter" && tb === "notifications") lazy.push(api("/notifications").then((r) => { state.notifications = r.data || state.notifications; state.alertStatus = r.alert_status || null; }).catch(() => {}));
+    if (sc === "datacenter" && tb === "notifications") lazy.push(api("/notifications").then((r) => { state.notifications = r.data || state.notifications; state.alertStatus = r.alert_status || null; }).catch(loadFailed));
     if (sc === "datacenter" && tb === "mappings") {
-      lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
-      lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(() => {}));
-      lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(() => {}));
+      lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(loadFailed));
     }
-    if (sc === "datacenter" && tb === "cpumodels") lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(() => {}));
-    if (sc === "datacenter" && tb === "metrics") lazy.push(api("/metrics/config").then((r) => { state.metricConfig = r.data || null; }).catch(() => {}));
+    if (sc === "datacenter" && tb === "cpumodels") lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(loadFailed));
+    if (sc === "datacenter" && tb === "metrics") lazy.push(api("/metrics/config").then((r) => { state.metricConfig = r.data || null; }).catch(loadFailed));
     if (sc === "localnet") {
-      lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(() => {}));
-      lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(() => {}));
-      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(() => {}));
+      lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
+      lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
     }
     if (sc === "node" && tb === "services") {
-      lazy.push(api("/node/services").then((r) => { state.services = r.data || []; }).catch(() => {}));
-      lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
+      lazy.push(api("/node/services").then((r) => { state.services = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(loadFailed));
     }
-    if (sc === "node" && tb === "accesslog") lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(() => {}));
-    if (sc === "node" && tb === "network") lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(() => {}));
-    if (sc === "node" && tb === "syslog") lazy.push(api("/node/syslog").then((r) => { state.syslog = r.data || []; }).catch(() => {}));
+    if (sc === "node" && tb === "accesslog") lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(loadFailed));
+    if (sc === "node" && tb === "network") lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
+    if (sc === "node" && tb === "syslog") lazy.push(api("/node/syslog").then((r) => { state.syslog = r.data || []; }).catch(loadFailed));
     if (sc === "node" && tb === "updates") {
-      lazy.push(api("/node/updates").then((r) => { state.updates = r.data || []; state.upgrading = Boolean(r.upgrading); state.upgradeLog = r.log || []; }).catch(() => {}));
-      lazy.push(api("/node/apt-repos").then((r) => { state.aptRepos = r.data || []; }).catch(() => {}));
-      lazy.push(api("/node/apt-history").then((r) => { state.aptHistory = r.data || []; }).catch(() => {}));
+      lazy.push(api("/node/updates").then((r) => { state.updates = r.data || []; state.upgrading = Boolean(r.upgrading); state.upgradeLog = r.log || []; }).catch(loadFailed));
+      lazy.push(api("/node/apt-repos").then((r) => { state.aptRepos = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/node/apt-history").then((r) => { state.aptHistory = r.data || []; }).catch(loadFailed));
     }
-    if (sc === "node" && tb === "summary") lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
+    if (sc === "node" && tb === "summary") lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(loadFailed));
     if (sc === "node" && tb === "pci") {
-      lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(() => {}));
-      lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
+      lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(loadFailed));
     }
     if (sc === "vm" && tb === "hardware") {
-      lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(() => {}));
+      lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(loadFailed));
     }
     if (sc === "node" && tb === "disks") {
-      lazy.push(api("/disks/detailed").then((r) => { state.detailedDisks = r.data || []; }).catch(() => {}));
-      lazy.push(api("/raid").then((r) => { state.raidArrays = r.data || []; }).catch(() => {}));
+      lazy.push(api("/disks/detailed").then((r) => { state.detailedDisks = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/raid").then((r) => { state.raidArrays = r.data || []; }).catch(loadFailed));
     }
-    if (sc === "node" && tb === "smb") lazy.push(api("/smb").then((r) => { if (r.data) state.smb = r.data; }).catch(() => {}));
+    if (sc === "node" && tb === "smb") lazy.push(api("/smb").then((r) => { if (r.data) state.smb = r.data; }).catch(loadFailed));
     if (sc === "node" && tb === "ceph") {
-      lazy.push(api("/ceph/status").then((r) => { state.ceph = r.data || null; }).catch(() => {}));
-      lazy.push(api("/ceph/pools").then((r) => { state.cephPools = r.data || []; }).catch(() => {}));
-      lazy.push(api("/ceph/osds").then((r) => { state.cephOsds = r.data || []; }).catch(() => {}));
+      lazy.push(api("/ceph/status").then((r) => { state.ceph = r.data || null; }).catch(loadFailed));
+      lazy.push(api("/ceph/pools").then((r) => { state.cephPools = r.data || []; }).catch(loadFailed));
+      lazy.push(api("/ceph/osds").then((r) => { state.cephOsds = r.data || []; }).catch(loadFailed));
       if (["log", "osds", "rgw"].includes(state.cephSubTab)) {
-        lazy.push(api("/ceph/diagnostics").then((r) => { state.cephDiag = r.data || null; }).catch(() => {}));
+        lazy.push(api("/ceph/diagnostics").then((r) => { state.cephDiag = r.data || null; }).catch(loadFailed));
       }
     }
-    if (sc === "node" && tb === "certificates") lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
+    if (sc === "node" && tb === "certificates") lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(loadFailed));
     if (sc === "vm" && tb === "hardware") {
-      lazy.push(api("/storage/isos").then((r) => { state.isos = r.data || []; }).catch(() => {}));
-      if (audit) lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(() => {}));
-      if (audit) lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
+      lazy.push(api("/storage/isos").then((r) => { state.isos = r.data || []; }).catch(loadFailed));
+      if (audit) lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(loadFailed));
+      if (audit) lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(loadFailed));
     }
     if (sc === "peernode" && tb !== "summary") {
       const peerMap = {
@@ -361,21 +367,22 @@ async function refreshAll(silent = false) {
         .then((r) => { state.peerDetail = r.data || []; state.peerDetailStatus = "ready"; })
         .catch((err) => { state.peerDetail = null; state.peerDetailStatus = "error"; state.peerDetailError = err?.message || "Peer guest proxy failed"; }));
     }
-    if (sc === "vm" && tb === "snapshots") lazy.push(api(`/vms/${state.scopeId}/snapshots`).then((r) => { state.snapshots = r.data || []; }).catch(() => {}));
-    if (sc === "ct" && tb === "snapshots") lazy.push(api(`/containers/${encodeURIComponent(state.scopeId)}/snapshots`).then((r) => { state.ctSnapshots = r.data || []; }).catch(() => {}));
+    if (sc === "vm" && tb === "snapshots") lazy.push(api(`/vms/${state.scopeId}/snapshots`).then((r) => { state.snapshots = r.data || []; }).catch(loadFailed));
+    if (sc === "ct" && tb === "snapshots") lazy.push(api(`/containers/${encodeURIComponent(state.scopeId)}/snapshots`).then((r) => { state.ctSnapshots = r.data || []; }).catch(loadFailed));
     if ((sc === "vm" || sc === "ct") && tb === "backup") {
       const bst = sc === "vm" ? (state.vmBakStorage || "local") : (state.ctBakStorage || "local");
-      lazy.push(api(`/backups?storage=${encodeURIComponent(bst)}`).then((r) => { state.backups = r.data || []; }).catch(() => {}));
+      lazy.push(api(`/backups?storage=${encodeURIComponent(bst)}`).then((r) => { state.backups = r.data || []; }).catch(loadFailed));
     }
-    if (sc === "storage" && (tb === "vmdisks" || tb === "ctvolumes")) lazy.push(api(`/storage/volumes${storageQS()}`).then((r) => { state.poolVolumes = r.data || []; }).catch(() => {}));
-    if (sc === "storage" && tb === "snippets") lazy.push(api(`/storage/snippets${storageQS()}`).then((r) => { state.snippets = r.data || []; }).catch(() => {}));
-    if (sc === "storage" && tb === "isos") lazy.push(api(`/storage/isos${storageQS()}`).then((r) => { state.isos = r.data || []; }).catch(() => {}));
-    if (sc === "storage" && tb === "backups") lazy.push(api(`/backups${storageQS()}`).then((r) => { state.backups = r.data || []; }).catch(() => {}));
+    if (sc === "storage" && (tb === "vmdisks" || tb === "ctvolumes")) lazy.push(api(`/storage/volumes${storageQS()}`).then((r) => { state.poolVolumes = r.data || []; }).catch(loadFailed));
+    if (sc === "storage" && tb === "snippets") lazy.push(api(`/storage/snippets${storageQS()}`).then((r) => { state.snippets = r.data || []; }).catch(loadFailed));
+    if (sc === "storage" && tb === "isos") lazy.push(api(`/storage/isos${storageQS()}`).then((r) => { state.isos = r.data || []; }).catch(loadFailed));
+    if (sc === "storage" && tb === "backups") lazy.push(api(`/backups${storageQS()}`).then((r) => { state.backups = r.data || []; }).catch(loadFailed));
     if (sc === "storage" && tb === "cttemplates") {
-      lazy.push(api(`/storage/lxc-templates${storageQS()}`).then((r) => { state.lxcTemplates = r.data || []; state.localTemplates = r.local || []; }).catch(() => {}));
+      lazy.push(api(`/storage/lxc-templates${storageQS()}`).then((r) => { state.lxcTemplates = r.data || []; state.localTemplates = r.local || []; }).catch(loadFailed));
     }
     if (lazy.length) await Promise.all(lazy);
     if (reqEpoch !== getAuthEpoch()) return;
+    state.loadFailures = failures;
 
     if (!silent) state.error = "";
     renderAuth();
@@ -396,6 +403,26 @@ async function refreshAll(silent = false) {
   } finally {
     if (reqEpoch === getAuthEpoch()) state.refreshing = false;
   }
+}
+
+// Shown above the page until the next refresh works, so that a list that did
+// not load does not look like an empty one.
+function loadNotices() {
+  const isId = state.uiLang === "id";
+  const names = (list, why) => [...new Map(list.map((f) => [f.path.replace(/^\//, ""), f.message]))].map(([n, msg]) => `<code>${esc(n)}</code>${why ? ` (${esc(msg)})` : ""}`).join(", ");
+  const failed = state.loadFailures.filter((f) => f.status !== 403);
+  const denied = state.loadFailures.filter((f) => f.status === 403);
+  let out = "";
+  if (state.damagedFiles.length) {
+    out += `<div class="error-inline" id="damaged-files">${isId ? "File rusak atau tidak bisa dibaca. Isinya tampil kosong dan tidak akan ditimpa:" : "Damaged or unreadable files. Their content is shown as empty and is not overwritten:"} ${state.damagedFiles.map((f) => `<code>${esc(f)}</code>`).join(", ")}</div>`;
+  }
+  if (failed.length) {
+    out += `<div class="error-inline" id="load-failed">${isId ? "Gagal memuat, jadi daftarnya mungkin tidak lengkap:" : "Could not be loaded, so lists may be incomplete:"} ${names(failed, true)}</div>`;
+  }
+  if (denied.length) {
+    out += `<p class="helper-text" id="load-denied">${isId ? "Tidak ditampilkan untuk peran kamu:" : "Not shown for your role:"} ${names(denied)}</p>`;
+  }
+  return out;
 }
 
 function syncLoginRealmUi() {
@@ -705,7 +732,7 @@ function renderMain() {
     });
   }
   const err = state.error ? `<div class="error-inline">${esc(state.error)}</div>` : "";
-  const nextHtml = `${err}${html}`;
+  const nextHtml = `${err}${loadNotices()}${html}`;
   $("#main-heading").textContent = heading;
   if (toolbarDraft.innerHTML !== state._lastToolbarHtml) {
     toolbar.innerHTML = toolbarDraft.innerHTML;
