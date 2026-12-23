@@ -28,6 +28,10 @@ NETPLAN_DIR="${TIMELY_DHCP_NETPLAN_DIR:-/etc/netplan}"
 DEADLINE_SECS="${TIMELY_DHCP_DEADLINE:-300}"
 SYSNET="${TIMELY_DHCP_SYSNET:-/sys/class/net}"
 
+# Same files as ifupdown2, so ifdown and ifreload find a client started here.
+DHCLIENT_FILES="-pf /run/dhclient.${IFACE}.pid -lf /var/lib/dhcp/dhclient.${IFACE}.leases"
+DHCLIENT_PATTERN="dhclient.*[[:space:]]${IFACE}([[:space:]]|$)"
+
 has_ipv4() {
   ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | grep -q 'inet '
 }
@@ -61,6 +65,31 @@ fi
 [ -d "${SYSNET}/${IFACE}" ] || exit 0
 
 # --- pin bridge MAC to physical port MAC -----------------------------
+# The bridge stays up: taking it down would delete its routes, and nothing
+# would bring the default route back. arp_notify makes the kernel announce
+# the new MAC to neighbours that still have the previous one.
+set_bridge_mac() {
+  notify="/proc/sys/net/ipv4/conf/${IFACE}/arp_notify"
+  before=$(cat "$notify" 2>/dev/null || echo 0)
+  { echo 1 > "$notify"; } 2>/dev/null || true
+  ip link set "$IFACE" address "$1"
+  rc=$?
+  { echo "$before" > "$notify"; } 2>/dev/null || true
+  return "$rc"
+}
+
+# A running dhclient keeps using the MAC it saw at its start, and its lease
+# is for that MAC. End it; the retry loop below gets a lease for the new one.
+# systemd-networkd notices the change and renews by itself.
+stop_old_dhclient() {
+  [ "$MODE" = "dhcp" ] || return 0
+  pgrep -f "$DHCLIENT_PATTERN" >/dev/null 2>&1 || return 0
+  # shellcheck disable=SC2086
+  dhclient -4 -r $DHCLIENT_FILES "$IFACE" >/dev/null 2>&1 || true
+  pkill -f "$DHCLIENT_PATTERN" 2>/dev/null || true
+  ip -4 addr flush dev "$IFACE" scope global dynamic 2>/dev/null || true
+}
+
 pin_bridge_mac() {
   port=$(sed -n "s/^[[:space:]]*bridge-ports[[:space:]]\+\([^[:space:]]\+\).*/\1/p" "$INTERFACES" 2>/dev/null | head -n1)
   if [ -z "$port" ] || [ "$port" = "none" ]; then
@@ -77,9 +106,9 @@ pin_bridge_mac() {
   bridge_mac=$(cat "${SYSNET}/${IFACE}/address")
   if [ "$port_mac" != "$bridge_mac" ]; then
     echo "timely-dhcp: pinning ${IFACE} MAC ${bridge_mac} -> ${port_mac} (port ${port})"
-    ip link set "$IFACE" down 2>/dev/null || true
-    ip link set "$IFACE" address "$port_mac" 2>/dev/null || true
-    ip link set "$IFACE" up 2>/dev/null || true
+    if set_bridge_mac "$port_mac"; then
+      stop_old_dhclient
+    fi
   fi
 }
 
@@ -101,7 +130,7 @@ while [ "$elapsed" -lt "$DEADLINE_SECS" ]; do
   ip link set "$IFACE" up 2>/dev/null || true
   pin_bridge_mac
 
-  if pgrep -f "dhclient.*[[:space:]]${IFACE}([[:space:]]|$)" >/dev/null 2>&1; then
+  if pgrep -f "$DHCLIENT_PATTERN" >/dev/null 2>&1; then
     sleep 5
     elapsed=$((elapsed + 5))
     continue
@@ -111,7 +140,8 @@ while [ "$elapsed" -lt "$DEADLINE_SECS" ]; do
   if command -v dhclient >/dev/null 2>&1; then
     # -1: one attempt; this loop controls retry timing. On success
     # dhclient daemonizes and renews the lease itself.
-    dhclient -4 -1 -v "$IFACE" 2>&1 | sed 's/^/timely-dhcp: /' || true
+    # shellcheck disable=SC2086
+    dhclient -4 -1 -v $DHCLIENT_FILES "$IFACE" 2>&1 | sed 's/^/timely-dhcp: /' || true
   elif command -v networkctl >/dev/null 2>&1; then
     # Ubuntu/netplan + systemd-networkd without dhclient installed.
     networkctl reconfigure "$IFACE" >/dev/null 2>&1 || true
