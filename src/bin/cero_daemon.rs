@@ -17,7 +17,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
-use futures_util::{stream, SinkExt, StreamExt};
+use futures_util::{stream, FutureExt, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -533,8 +533,10 @@ async fn main() {
     let peers_bg = Arc::clone(&peers_cache);
     tokio::spawn(async move {
         loop {
-            let fresh = fetch_cluster_peers(None, None).await;
-            *peers_bg.write().await = fresh;
+            // Own task: a panic in one round must not end the loop.
+            if let Ok(fresh) = tokio::spawn(fetch_cluster_peers(None, None)).await {
+                *peers_bg.write().await = fresh;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
@@ -857,7 +859,10 @@ async fn security_middleware(
             }
         }
     }
-    let mut res = next.run(req).await;
+    // A bug in one handler must not take the daemon down.
+    let mut res = std::panic::AssertUnwindSafe(next.run(req)).catch_unwind().await.unwrap_or_else(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Internal error" }))).into_response()
+    });
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));

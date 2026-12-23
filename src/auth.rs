@@ -2414,6 +2414,46 @@ uid: root\n";
     }
 
     #[test]
+    fn pam_login_needs_an_enabled_panel_user() {
+        let user = |name: &str, enabled: bool| UserRecord {
+            username: name.into(),
+            password: String::new(),
+            role: "PVEAdmin".into(),
+            enabled,
+            comment: String::new(),
+            totp_secret: None,
+            recovery_codes: Vec::new(),
+        };
+        let users = [user("alice", true), user("bob", false)];
+        assert_eq!(pam_panel_role(&users, "alice").as_deref(), Some("PVEAdmin"));
+        assert_eq!(pam_panel_role(&users, "bob"), None);
+        assert_eq!(pam_panel_role(&users, "carol"), None);
+    }
+
+    #[test]
+    fn cbor_rejects_lengths_beyond_the_input() {
+        let decode = |bytes: &[u8]| cbor_decode(bytes, &mut 0, 0);
+        for major in [0x40u8, 0x60, 0x80, 0xa0] {
+            for (add, len) in [(24u8, 1usize), (25, 2), (26, 4), (27, 8)] {
+                let mut huge = vec![major | add];
+                huge.extend(std::iter::repeat_n(0xffu8, len));
+                assert!(decode(&huge).is_err(), "{huge:x?}");
+                assert!(decode(&huge[..len]).is_err());
+            }
+            assert!(decode(&[major | 28]).is_err());
+        }
+        // Negative integers beyond i64 are refused, the smallest one decodes.
+        assert!(decode(&[0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).is_err());
+        assert!(decode(&[0x3b, 0x80, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        assert!(matches!(
+            decode(&[0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+            Ok(CborVal::Neg(i64::MIN))
+        ));
+        assert!(matches!(decode(&[0x26]), Ok(CborVal::Neg(-7))));
+        assert!(matches!(decode(&[0x19, 0x01, 0x00]), Ok(CborVal::Uint(256))));
+    }
+
+    #[test]
     fn webauthn_registration_and_es256_assertion_verify() {
         use ring::rand::SystemRandom;
         use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -2532,31 +2572,21 @@ enum CborVal {
     Other,
 }
 
+/// Next `n` bytes, or an error when the input is shorter. `n` comes from the
+/// input itself, so the end position must not overflow.
+fn cbor_take<'a>(buf: &'a [u8], pos: &mut usize, n: u64) -> Result<&'a [u8], String> {
+    let end = usize::try_from(n).ok().and_then(|n| pos.checked_add(n)).ok_or("CBOR length out of range")?;
+    let out = buf.get(*pos..end).ok_or("CBOR EOF")?;
+    *pos = end;
+    Ok(out)
+}
+
 fn cbor_len(buf: &[u8], pos: &mut usize, add: u8) -> Result<u64, String> {
     match add {
         0..=23 => Ok(add as u64),
-        24 => {
-            let b = *buf.get(*pos).ok_or("CBOR EOF")?;
-            *pos += 1;
-            Ok(b as u64)
-        }
-        25 => {
-            if *pos + 2 > buf.len() { return Err("CBOR EOF".into()); }
-            let v = u16::from_be_bytes([buf[*pos], buf[*pos + 1]]) as u64;
-            *pos += 2;
-            Ok(v)
-        }
-        26 => {
-            if *pos + 4 > buf.len() { return Err("CBOR EOF".into()); }
-            let v = u32::from_be_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]) as u64;
-            *pos += 4;
-            Ok(v)
-        }
-        27 => {
-            if *pos + 8 > buf.len() { return Err("CBOR EOF".into()); }
-            let v = u64::from_be_bytes(buf[*pos..*pos + 8].try_into().map_err(|_| "CBOR len")?);
-            *pos += 8;
-            Ok(v)
+        24..=27 => {
+            let bytes = cbor_take(buf, pos, 1 << (add - 24))?;
+            Ok(bytes.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64))
         }
         _ => Err("Unsupported CBOR length".into()),
     }
@@ -2570,32 +2600,30 @@ fn cbor_decode(buf: &[u8], pos: &mut usize, depth: u8) -> Result<CborVal, String
     let add = hdr & 0x1f;
     match major {
         0 => Ok(CborVal::Uint(cbor_len(buf, pos, add)?)),
-        1 => Ok(CborVal::Neg(-1 - (cbor_len(buf, pos, add)? as i64))),
+        1 => {
+            let n = i64::try_from(cbor_len(buf, pos, add)?).map_err(|_| "CBOR integer out of range")?;
+            Ok(CborVal::Neg(-1 - n))
+        }
         2 => {
-            let n = cbor_len(buf, pos, add)? as usize;
-            if *pos + n > buf.len() { return Err("CBOR bstr EOF".into()); }
-            let v = buf[*pos..*pos + n].to_vec();
-            *pos += n;
-            Ok(CborVal::Bytes(v))
+            let n = cbor_len(buf, pos, add)?;
+            Ok(CborVal::Bytes(cbor_take(buf, pos, n)?.to_vec()))
         }
         3 => {
-            let n = cbor_len(buf, pos, add)? as usize;
-            if *pos + n > buf.len() { return Err("CBOR tstr EOF".into()); }
-            let s = String::from_utf8(buf[*pos..*pos + n].to_vec()).map_err(|_| "CBOR utf8")?;
-            *pos += n;
+            let n = cbor_len(buf, pos, add)?;
+            let s = String::from_utf8(cbor_take(buf, pos, n)?.to_vec()).map_err(|_| "CBOR utf8")?;
             Ok(CborVal::Text(s))
         }
         4 => {
-            let n = cbor_len(buf, pos, add)? as usize;
+            let n = cbor_len(buf, pos, add)?;
             if n > 256 { return Err("CBOR array limit".into()); }
-            let mut items = Vec::with_capacity(n);
+            let mut items = Vec::new();
             for _ in 0..n { items.push(cbor_decode(buf, pos, depth + 1)?); }
             Ok(CborVal::Array(items))
         }
         5 => {
-            let n = cbor_len(buf, pos, add)? as usize;
+            let n = cbor_len(buf, pos, add)?;
             if n > 256 { return Err("CBOR map limit".into()); }
-            let mut items = Vec::with_capacity(n);
+            let mut items = Vec::new();
             for _ in 0..n {
                 let k = cbor_decode(buf, pos, depth + 1)?;
                 let v = cbor_decode(buf, pos, depth + 1)?;
@@ -2609,7 +2637,7 @@ fn cbor_decode(buf: &[u8], pos: &mut usize, depth: u8) -> Result<CborVal, String
 
 fn cbor_map_int<'a>(entries: &'a [(CborVal, CborVal)], target: i64) -> Option<&'a CborVal> {
     entries.iter().find_map(|(k, v)| match k {
-        CborVal::Uint(u) if (*u as i64) == target => Some(v),
+        CborVal::Uint(u) if i64::try_from(*u) == Ok(target) => Some(v),
         CborVal::Neg(n) if *n == target => Some(v),
         _ => None,
     })
