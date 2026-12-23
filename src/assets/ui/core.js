@@ -1038,6 +1038,8 @@ const I18N_ID = {
   "Out": "Keluar",
   "Output": "Keluaran",
   "Override Network Bridge (optional)": "Timpa Bridge Jaringan (opsional)",
+  "Overwrite the existing VM / container (it must be stopped)": "Timpa VM / container yang ada (harus dalam keadaan mati)",
+  "Discard Saved State": "Buang State Tersimpan",
   "Owner Node": "Node Pemilik",
   "Parent BDF": "BDF Induk",
   "Password (SMB opt.)": "Kata Sandi (SMB ops.)",
