@@ -1217,7 +1217,7 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
         if let Ok(mut cfg) = get_vm_config(id) {
             cfg.hibernated = true;
             cfg.hibernate_snapshot = Some(HIBERNATE_SNAPSHOT.into());
-            let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+            crate::state::save_json_or_log(vm_config_path(id), &cfg);
         }
         return Ok(format!("VM {id} hibernate executed"));
     }
@@ -1375,8 +1375,7 @@ pub async fn qmp_hotplug_vcpu(id: u32, cores: u32) -> Result<String, String> {
         }
     }
     cfg.cores = target;
-    fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(format!("Updated VM {id} vCPUs to {target}"))
 }
 
@@ -1518,13 +1517,11 @@ pub async fn qmp_hotplug_nic(id: u32, bridge: &str, vlan: Option<u16>) -> Result
         .await?;
         check_hmp_snap_output(&out2)?;
         cfg.extra_nics.push(spec);
-        fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        crate::state::save_json(vm_config_path(id), &cfg)?;
         return Ok(format!("Hotplugged NIC net{idx} ({tap} -> {br}) into running VM {id}"));
     }
     cfg.extra_nics.push(spec);
-    fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(format!("Added NIC net{idx} ({br}) to VM {id}"))
 }
 
@@ -1587,7 +1584,7 @@ pub async fn qmp_live_delete_snapshot(id: u32, tag: &str) -> Result<(), String> 
     check_hmp_snap_output(&out)?;
     let mut meta = load_snaps_meta(id);
     meta.retain(|s| s.tag != clean);
-    let _ = fs::write(snaps_meta_path(id), serde_json::to_string_pretty(&meta).unwrap_or_default());
+    crate::state::save_json_or_log(snaps_meta_path(id), &meta);
     Ok(())
 }
 
@@ -1642,8 +1639,7 @@ pub fn upsert_custom_cpu_model(mut m: CustomCpuModel) -> Result<Vec<CustomCpuMod
     let mut list = list_custom_cpu_models();
     list.retain(|x| x.id != m.id);
     list.push(m);
-    fs::write(CPU_MODELS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(CPU_MODELS_FILE, &list)?;
     Ok(list)
 }
 
@@ -1652,8 +1648,7 @@ pub fn delete_custom_cpu_model(id: &str) -> Result<Vec<CustomCpuModel>, String> 
     let mut list = list_custom_cpu_models();
     list.retain(|x| x.id != clean);
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(CPU_MODELS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(CPU_MODELS_FILE, &list)?;
     Ok(list)
 }
 
@@ -1679,8 +1674,7 @@ pub fn upsert_mapping(mut m: ResourceMapping) -> Result<Vec<ResourceMapping>, St
     let mut list = list_mappings();
     list.retain(|x| x.id != m.id);
     list.push(m);
-    fs::write(MAPPINGS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(MAPPINGS_FILE, &list)?;
     Ok(list)
 }
 
@@ -1689,8 +1683,7 @@ pub fn delete_mapping(id: &str) -> Result<Vec<ResourceMapping>, String> {
     let mut list = list_mappings();
     list.retain(|x| x.id != clean);
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(MAPPINGS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(MAPPINGS_FILE, &list)?;
     Ok(list)
 }
 
@@ -1780,8 +1773,7 @@ pub fn move_vm_disk_idx_offline(
         cfg.extra_disk_meta[disk_idx - 1].storage = dst_pool.clone();
         cfg.extra_disk_meta[disk_idx - 1].volume_uri = new_vol_uri;
     }
-    fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(format!("Moved VM {id} disk {disk_idx} to '{dst_pool}'"))
 }
 
@@ -1933,8 +1925,7 @@ pub async fn move_vm_disk_live_opts(
         }
         cfg.extra_disk_meta[disk_idx - 1].storage = dst_pool.clone();
     }
-    fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(format!("Live-moved VM {id} disk {disk_idx} to '{dst_pool}'"))
     }
 }
@@ -2288,8 +2279,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     };
     normalize_config_strings(&mut cfg);
 
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
 
     Ok(VmView {
         config: cfg,
@@ -2601,8 +2591,7 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
         cfg.pending.insert("hardware".into(), format!("{}C / {} MiB / {} / {}", cfg.cores, cfg.memory_mb, cfg.bios, cfg.nic_model));
     }
 
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -2617,8 +2606,7 @@ pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
     }
     cfg.pending.clear();
     cfg.pending_orig = None;
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -2641,7 +2629,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     run_guest_hookscript(&cfg.hookscript, &id.to_string(), "pre-start")?;
     if !cfg.pending.is_empty() {
         cfg.pending.clear();
-        let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+        crate::state::save_json_or_log(vm_config_path(id), &cfg);
     }
     let sockets = cfg.sockets.max(1);
     let total_vcpus = sockets.saturating_mul(cfg.cores).max(1);
@@ -3166,7 +3154,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     if cfg.hibernated {
         cfg.hibernated = false;
         cfg.hibernate_snapshot = None;
-        let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+        crate::state::save_json_or_log(vm_config_path(id), &cfg);
     }
     Ok(())
 }
@@ -3414,7 +3402,7 @@ pub fn record_snapshot_meta(id: u32, tag: &str, description: &str, include_ram: 
         description: description.trim().to_string(),
         include_ram,
     });
-    let _ = fs::write(snaps_meta_path(id), serde_json::to_string_pretty(&meta).unwrap_or_default());
+    crate::state::save_json_or_log(snaps_meta_path(id), &meta);
 }
 
 pub fn list_snapshots(id: u32) -> Result<Vec<SnapshotInfo>, String> {
@@ -3570,7 +3558,7 @@ pub fn rollback_snapshot(id: u32, name: &str) -> Result<(), String> {
         if cfg.hibernated {
             cfg.hibernated = false;
             cfg.hibernate_snapshot = None;
-            let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+            crate::state::save_json_or_log(vm_config_path(id), &cfg);
         }
     }
     Ok(())
@@ -3580,7 +3568,7 @@ pub fn delete_snapshot(id: u32, name: &str) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
     let mut meta = load_snaps_meta(id);
     meta.retain(|s| s.tag != clean);
-    let _ = fs::write(snaps_meta_path(id), serde_json::to_string_pretty(&meta).unwrap_or_default());
+    crate::state::save_json_or_log(snaps_meta_path(id), &meta);
     let cfg_opt = get_vm_config(id).ok();
     let handled_primary_blk = cfg_opt.as_ref().is_some_and(|c| !c.volume_uri.is_empty());
     if handled_primary_blk {
@@ -3854,8 +3842,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
     }
 
     cfg.cloudinit = Some(ci);
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(iso_path.to_string_lossy().to_string())
 }
 
@@ -3866,8 +3853,7 @@ pub fn convert_to_template(id: u32) -> Result<VmConfig, String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     cfg.is_template = true;
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4044,8 +4030,7 @@ pub fn clone_vm_full_opts(
         })
         .collect();
     cloned.protection = false;
-    let json = serde_json::to_string_pretty(&cloned).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(new_id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(new_id), &cloned)?;
     if let Some(ref ci) = cloned.cloudinit {
         let _ = generate_cloudinit_iso(new_id, ci.clone());
     }
@@ -4123,8 +4108,7 @@ pub fn add_vm_disk_opts(
         volume_uri,
         ..Default::default()
     });
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4157,8 +4141,7 @@ pub fn remove_vm_extra_disk(id: u32, idx: usize) -> Result<VmConfig, String> {
     if idx < cfg.extra_disk_meta.len() {
         cfg.extra_disk_meta.remove(idx);
     }
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4180,8 +4163,7 @@ pub async fn change_vm_cdrom(id: u32, iso: Option<String>) -> Result<String, Str
         None
     };
     cfg.iso = clean_iso.clone();
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
 
     if read_running_pid(id).is_some() && vm_qmp_path(id).exists() {
         if let Some(path) = resolved_path {
@@ -4248,8 +4230,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
         } else {
             cfg.extra_disks[disk_idx - 1] = new_total_gb;
         }
-        let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+        crate::state::save_json(vm_config_path(id), &cfg)?;
         return Ok(cfg);
     }
     let (disk, drive_id) = if disk_idx == 0 {
@@ -4297,8 +4278,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
     } else {
         cfg.extra_disks[disk_idx - 1] = new_total_gb;
     }
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4357,8 +4337,7 @@ pub fn import_vm_disk(id: u32, source_path: &str) -> Result<VmConfig, String> {
         volume_uri: vol_uri,
         ..Default::default()
     });
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 

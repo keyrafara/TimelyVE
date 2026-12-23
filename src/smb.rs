@@ -59,8 +59,7 @@ pub fn list_shares() -> Vec<SmbShare> {
 
 fn save_shares(list: &[SmbShare]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(SHARES_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(SHARES_FILE, &list.to_vec())
 }
 
 pub fn list_smb_users() -> Vec<String> {
@@ -72,8 +71,7 @@ pub fn list_smb_users() -> Vec<String> {
 
 fn save_smb_users(list: &[String]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(SMB_USERS_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(SMB_USERS_FILE, &list.to_vec())
 }
 
 pub fn smb_status() -> SmbStatus {
@@ -145,7 +143,7 @@ pub fn apply_smb_config() -> Result<(), String> {
         let _ = fs::create_dir_all(&s.path);
     }
     let _ = fs::create_dir_all("/etc/samba");
-    fs::write("/etc/samba/smb.conf", render_smb_conf(&shares))
+    crate::state::save_text("/etc/samba/smb.conf", &render_smb_conf(&shares))
         .map_err(|e| format!("Failed writing /etc/samba/smb.conf: {e}"))?;
     if Path::new("/usr/sbin/smbd").exists() {
         let _ = Command::new("systemctl").args(["enable", "--now", "smbd"]).status();

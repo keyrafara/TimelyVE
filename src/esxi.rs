@@ -103,8 +103,7 @@ fn load_sources() -> Vec<EsxiSource> {
 }
 
 fn save_sources(items: &[EsxiSource]) -> Result<(), String> {
-    let data = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-    write_secret_file(Path::new(ESXI_SOURCES_FILE), &data)
+    crate::state::save_secret_json(ESXI_SOURCES_FILE, &items.to_vec())
 }
 
 pub fn list_esxi_sources() -> Vec<EsxiSourceView> {

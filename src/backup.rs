@@ -384,7 +384,7 @@ pub fn write_checksum_sidecar_in_dir(dir: &Path, name: &str) -> Result<String, S
         return Err(format!("Backup '{clean}' not found"));
     }
     let hex = sha256_file_hex(&path)?;
-    fs::write(dir.join(format!("{clean}.sha256")), format!("{hex}  {clean}\n"))
+    crate::state::save_text(dir.join(format!("{clean}.sha256")), &format!("{hex}  {clean}\n"))
         .map_err(|e| format!("write checksum sidecar failed: {e}"))?;
     Ok(hex)
 }
@@ -480,9 +480,9 @@ pub fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, Stri
                 }
             }
             if report.error.is_empty() && expected.is_none() {
-                match fs::write(
+                match crate::state::save_text(
                     dir.join(format!("{clean}.sha256")),
-                    format!("{hex}  {clean}\n"),
+                    &format!("{hex}  {clean}\n"),
                 ) {
                     Ok(()) => report.baseline_created = true,
                     Err(e) => report.error = format!("write checksum sidecar failed: {e}"),
@@ -1533,8 +1533,7 @@ async fn restore_vm_archive(
     } else if src_efi_raw.is_file() {
         let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
     }
-    fs::write(vm_config_path(new_id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(new_id), &cfg)?;
     Ok((format!("Restored VM {new_id} ('{}') from {clean}", cfg.name), Some(new_id)))
 }
 
@@ -1724,7 +1723,7 @@ async fn restore_backup_from_path(
             if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
                 cfg.bridge = br;
             }
-            let _ = fs::write(vm_config_path(cfg.id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+            crate::state::save_json_or_log(vm_config_path(cfg.id), &cfg);
             if let Some(dst_st) = opts.target_storage.as_deref().filter(|s| !s.is_empty() && *s != "local") {
                 let _ = crate::kvm::move_vm_disk(cfg.id, dst_st);
             }
@@ -2018,7 +2017,7 @@ async fn restore_backup_from_path(
         .lines()
         .find_map(|l| l.trim().strip_prefix("# timely-ctid:").and_then(|v| v.trim().parse::<u32>().ok()))
         .or(opts.target_id);
-    fs::write(ct_dir.join("config"), cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
+    crate::state::save_text(ct_dir.join("config"), &cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
 
     let disk_note = if used_raw {
         let gb = final_disk_gb
@@ -2688,8 +2687,7 @@ pub fn list_schedules() -> Vec<BackupSchedule> {
 
 fn save_schedules(list: &[BackupSchedule]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(SCHEDULES_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(SCHEDULES_FILE, &list.to_vec())
 }
 
 pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
@@ -3154,8 +3152,7 @@ pub async fn restore_proxmox_vma(
         }
     }
     drop(work_dir);
-    fs::write(vm_config_path(vmid), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(vm_config_path(vmid), &cfg)?;
     Ok((format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()), vmid))
 }
 
@@ -3449,8 +3446,7 @@ pub fn get_remote_backup_config() -> RemoteBackupConfig {
 
 pub fn save_remote_backup_config(mut cfg: RemoteBackupConfig) -> Result<RemoteBackupConfig, String> {
     cfg.ca_cert_path = crate::auth::validate_ca_cert_path(&cfg.ca_cert_path)?;
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(Path::new(REMOTE_BACKUP_FILE), &json)?;
+    crate::state::save_secret_json(REMOTE_BACKUP_FILE, &cfg)?;
     Ok(cfg)
 }
 
@@ -3781,8 +3777,7 @@ pub fn list_pbs_jobs() -> Vec<PbsJob> {
 fn save_pbs_jobs(jobs: &[PbsJob]) -> Result<(), String> {
     let dir = Path::new(PBS_JOBS_FILE).parent().unwrap_or_else(|| Path::new("/etc/timely"));
     let _ = fs::create_dir_all(dir);
-    let data = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
-    fs::write(PBS_JOBS_FILE, data).map_err(|e| e.to_string())
+    crate::state::save_json(PBS_JOBS_FILE, &jobs.to_vec())
 }
 
 pub fn add_pbs_job(req: AddPbsJobRequest) -> Result<PbsJob, String> {

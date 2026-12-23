@@ -205,8 +205,7 @@ pub fn add_rule(req: AddFirewallRuleRequest) -> Result<Vec<FirewallRule>, String
         comment: req.comment.unwrap_or_default(),
         enabled: true,
     });
-    let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-    fs::write(fw_path(), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(fw_path(), &rules)?;
     Ok(rules)
 }
 
@@ -241,8 +240,7 @@ pub fn get_rule_scope(id: u32) -> Option<String> {
 pub fn delete_rule(id: u32) -> Result<Vec<FirewallRule>, String> {
     let mut rules = list_rules();
     rules.retain(|r| r.id != id);
-    let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-    fs::write(fw_path(), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(fw_path(), &rules)?;
     Ok(rules)
 }
 
@@ -254,12 +252,10 @@ pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
     rules.retain(|r| !guest.has_scope(&r.scope));
     options.retain(|scope, _| !guest.has_scope(scope));
     if rules.len() != before.0 {
-        let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-        fs::write(fw_path(), json).map_err(|e| e.to_string())?;
+        crate::state::save_json(fw_path(), &rules)?;
     }
     if options.len() != before.1 {
-        let json = serde_json::to_string_pretty(&options).map_err(|e| e.to_string())?;
-        fs::write(guest_fw_options_path(), json).map_err(|e| e.to_string())?;
+        crate::state::save_json(guest_fw_options_path(), &options)?;
     }
     if (rules.len(), options.len()) != before && get_fw_options().enabled {
         apply_nftables()?;
@@ -375,8 +371,7 @@ pub fn update_rule(id: u32, req: UpdateFirewallRuleRequest) -> Result<Vec<Firewa
             }
         }
     }
-    let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-    fs::write(fw_path(), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(fw_path(), &rules)?;
     Ok(rules)
 }
 
@@ -811,6 +806,11 @@ fn format_nft_rule(r: &FirewallRule, prefix: &str, any_addr: bool, is_v6: bool, 
 }
 
 pub fn apply_nftables() -> Result<(), String> {
+    // Without the rules of a damaged file the host would be open. What is in
+    // force stays.
+    for path in [fw_path(), fw_options_path(), guest_fw_options_path(), ipsets_path(), aliases_path(), groups_path()] {
+        crate::state::check_json::<serde::de::IgnoredAny>(path.as_ref())?;
+    }
     let rules = list_rules();
     let aliases = list_aliases();
     let groups = list_security_groups();
@@ -820,7 +820,7 @@ pub fn apply_nftables() -> Result<(), String> {
     let nft_text = render_nftables_ruleset_v3(&rules, &aliases, &groups, &ipsets, &opts, &gopts);
     let nft_file = "/etc/timely/firewall.nft";
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(nft_file, nft_text).map_err(|e| e.to_string())?;
+    crate::state::save_text(nft_file, &nft_text).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("nft")
         .args(["-f", nft_file])
         .output()
@@ -911,22 +911,14 @@ pub fn add_ipset(name: &str, cidrs: &[String], comment: &str) -> Result<Vec<FwIp
         cidrs: clean,
         comment: comment.trim().into(),
     });
-    fs::write(
-        ipsets_path(),
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(ipsets_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_ipset(name: &str) -> Result<Vec<FwIpSet>, String> {
     let mut list = list_ipsets();
     list.retain(|s| s.name != name);
-    fs::write(
-        ipsets_path(),
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(ipsets_path(), &list)?;
     Ok(list)
 }
 
@@ -955,11 +947,7 @@ pub fn save_fw_options(mut opts: FwOptions) -> Result<FwOptions, String> {
         }
         _ => "nolog".into(),
     };
-    fs::write(
-        fw_options_path(),
-        serde_json::to_string_pretty(&opts).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(fw_options_path(), &opts)?;
     Ok(opts)
 }
 
@@ -1024,11 +1012,7 @@ pub fn save_guest_fw_options(scope: &str, mut opts: GuestFwOptions) -> Result<Gu
     opts.policy_out = norm(&opts.policy_out)?;
     let mut map = list_all_guest_fw_options();
     map.insert(scope.to_string(), opts.clone());
-    fs::write(
-        guest_fw_options_path(),
-        serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(guest_fw_options_path(), &map)?;
     Ok(opts)
 }
 
@@ -1096,14 +1080,14 @@ pub fn add_alias(name: &str, cidr: &str, comment: &str) -> Result<Vec<FwAlias>, 
     let mut list = list_aliases();
     list.retain(|a| a.name != n);
     list.push(FwAlias { name: n, cidr: c.into(), comment: comment.trim().into() });
-    fs::write(aliases_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    crate::state::save_json(aliases_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_alias(name: &str) -> Result<Vec<FwAlias>, String> {
     let mut list = list_aliases();
     list.retain(|a| a.name != name);
-    fs::write(aliases_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    crate::state::save_json(aliases_path(), &list)?;
     Ok(list)
 }
 
@@ -1164,14 +1148,14 @@ pub fn add_security_group_v2(
         comment: comment.trim().into(),
         rules: valid_rules,
     });
-    fs::write(groups_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    crate::state::save_json(groups_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_security_group(name: &str) -> Result<Vec<FwSecurityGroup>, String> {
     let mut list = list_security_groups();
     list.retain(|g| g.name != name);
-    fs::write(groups_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    crate::state::save_json(groups_path(), &list)?;
     Ok(list)
 }
 

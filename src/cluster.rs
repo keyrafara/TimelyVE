@@ -158,8 +158,7 @@ pub fn set_ha_maintenance(node: &str, enabled: bool) -> Result<HaMaintenanceStat
         st.maintenance_nodes.push(clean);
     }
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(HA_MAINTENANCE_FILE, serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(HA_MAINTENANCE_FILE, &st)?;
     Ok(st)
 }
 
@@ -252,8 +251,7 @@ pub fn load_cluster() -> Option<ClusterState> {
 }
 
 fn save_cluster(state: &ClusterState) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(&cluster_path(), &json)
+    crate::state::save_secret_json(cluster_path(), state)
 }
 
 pub fn curl_cfg_header(name: &str, value: &str) -> Option<String> {
@@ -467,7 +465,7 @@ pub fn unregister_cluster_guest_id(id: u32) {
             let prev = ids.len();
             ids.retain(|x| *x != id);
             if ids.len() != prev {
-                let _ = fs::write(&reg, serde_json::to_string(&ids).unwrap_or_default());
+                crate::state::save_json_or_log(&reg, &ids);
             }
         }
     }
@@ -483,7 +481,7 @@ pub fn unregister_cluster_guest_id(id: u32) {
                 }
             }
             if changed {
-                let _ = fs::write(&by_node, serde_json::to_string(&map).unwrap_or_default());
+                crate::state::save_json_or_log(&by_node, &map);
             }
         }
     }
@@ -586,16 +584,14 @@ pub fn upsert_ha_group(req: UpsertHaGroupRequest) -> Result<Vec<HaGroup>, String
         priorities: req.priorities.unwrap_or_default(),
         comment: req.comment.unwrap_or_default(),
     });
-    fs::write(ha_groups_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_groups_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_ha_group(name: &str) -> Result<Vec<HaGroup>, String> {
     let mut list = list_ha_groups();
     list.retain(|g| g.name != name);
-    fs::write(ha_groups_path(), serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_groups_path(), &list)?;
     Ok(list)
 }
 
@@ -639,22 +635,14 @@ pub fn upsert_ha_affinity(req: UpsertHaAffinityRequest) -> Result<Vec<HaAffinity
         resources,
         comment: req.comment.unwrap_or_default(),
     });
-    fs::write(
-        ha_affinity_path(),
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_affinity_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_ha_affinity(name: &str) -> Result<Vec<HaAffinityRule>, String> {
     let mut list = list_ha_affinity();
     list.retain(|r| r.name != name);
-    fs::write(
-        ha_affinity_path(),
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_affinity_path(), &list)?;
     Ok(list)
 }
 
@@ -671,8 +659,7 @@ pub fn get_watchdog_cfg() -> HaWatchdogConfig {
 
 pub fn save_watchdog_cfg(cfg: HaWatchdogConfig) -> Result<HaWatchdogConfig, String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(Path::new("/etc/timely/ha-watchdog.json"), &json)?;
+    crate::state::save_secret_json("/etc/timely/ha-watchdog.json", &cfg)?;
     let _ = fs::create_dir_all("/etc/modules-load.d");
     if cfg.softdog_enabled {
         let _ = fs::write("/etc/modules-load.d/timely-softdog.conf", "softdog\n");
@@ -750,16 +737,14 @@ pub fn upsert_ha_resource(req: UpsertHaRequest) -> Result<Vec<HaResource>, Strin
     } else {
         list.push(entry);
     }
-    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    fs::write(ha_path(), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_path(), &list)?;
     Ok(list)
 }
 
 pub fn delete_ha_resource(vmid: u32) -> Result<Vec<HaResource>, String> {
     let mut list = list_ha_resources();
     list.retain(|r| r.vmid != vmid);
-    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    fs::write(ha_path(), json).map_err(|e| e.to_string())?;
+    crate::state::save_json(ha_path(), &list)?;
     Ok(list)
 }
 
@@ -773,16 +758,14 @@ pub fn forget_ha_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
         GuestRef::Ct(name, id) => r.resource_type != "ct" || (r.ct_name != *name && Some(r.vmid) != *id),
     });
     if list.len() != before {
-        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-        fs::write(ha_path(), json).map_err(|e| e.to_string())?;
+        crate::state::save_json(ha_path(), &list)?;
     }
     let mut rules = list_ha_affinity();
     let before: usize = rules.iter().map(|r| r.resources.len()).sum();
     rules.iter_mut().for_each(|r| r.resources.retain(|s| !guest.has_scope(s)));
     if rules.iter().map(|r| r.resources.len()).sum::<usize>() != before {
         rules.retain(|r| !r.resources.is_empty());
-        let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-        fs::write(ha_affinity_path(), json).map_err(|e| e.to_string())?;
+        crate::state::save_json(ha_affinity_path(), &rules)?;
     }
     Ok(())
 }
@@ -1029,7 +1012,7 @@ pub async fn run_ha_watchdog() {
                                     let mut updated = list_ha_resources();
                                     if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
                                         ent.owner_node = local_host.clone();
-                                        let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                                        crate::state::save_json_or_log(ha_path(), &updated);
                                     }
                                 }
                                 if crate::system::get_notification_config().notify_on_ha {
@@ -1059,7 +1042,7 @@ pub async fn run_ha_watchdog() {
                                 let mut updated = list_ha_resources();
                                 if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
                                     ent.owner_node = local_host.clone();
-                                    let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                                    crate::state::save_json_or_log(ha_path(), &updated);
                                 }
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                             }
@@ -1104,7 +1087,7 @@ pub async fn run_ha_watchdog() {
                     let mut updated = list_ha_resources();
                     if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
                         ent.owner_node = live_owner;
-                        let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                        crate::state::save_json_or_log(ha_path(), &updated);
                     }
                     continue;
                 }
@@ -1145,7 +1128,7 @@ pub async fn run_ha_watchdog() {
                                 let mut updated = list_ha_resources();
                                 if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
                                     ent.owner_node = local_host.clone();
-                                    let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                                    crate::state::save_json_or_log(ha_path(), &updated);
                                 }
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                                 if crate::system::get_notification_config().notify_on_ha {
@@ -1195,7 +1178,7 @@ pub async fn run_ha_watchdog() {
                     let mut updated = list_ha_resources();
                     if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
                         ent.owner_node = live_owner;
-                        let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                        crate::state::save_json_or_log(ha_path(), &updated);
                     }
                     continue;
                 }
@@ -1226,7 +1209,7 @@ pub async fn run_ha_watchdog() {
                                 let mut updated = list_ha_resources();
                                 if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
                                     ent.owner_node = local_host.clone();
-                                    let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
+                                    crate::state::save_json_or_log(ha_path(), &updated);
                                 }
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                             }
@@ -1744,7 +1727,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
         let mut ha_list = list_ha_resources();
         if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == c.ctid && r.resource_type == "ct") {
             ent.owner_node = target_node.to_string();
-            let _ = fs::write(ha_path(), serde_json::to_string_pretty(&ha_list).unwrap_or_default());
+            crate::state::save_json_or_log(ha_path(), &ha_list);
             push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
         }
     }
@@ -2222,7 +2205,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         let mut ha_list = list_ha_resources();
         if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == "vm") {
             ent.owner_node = target_node.to_string();
-            let _ = fs::write(ha_path(), serde_json::to_string_pretty(&ha_list).unwrap_or_default());
+            crate::state::save_json_or_log(ha_path(), &ha_list);
             push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
         }
         return Ok(format!("Live migration completed to {target_node} ({host}:{mig_port})"));
@@ -2376,7 +2359,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     let mut ha_list = list_ha_resources();
     if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == "vm") {
         ent.owner_node = target_node.to_string();
-        let _ = fs::write(ha_path(), serde_json::to_string_pretty(&ha_list).unwrap_or_default());
+        crate::state::save_json_or_log(ha_path(), &ha_list);
         push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
     }
     let disk_cnt = if primary_is_rbd { disk_transfers.len() + 1 } else { disk_transfers.len() };
@@ -2437,18 +2420,6 @@ impl Drop for SyncLockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
-}
-
-fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("timely-tmp.{}", std::process::id()));
-    fs::write(&tmp, contents).map_err(|e| format!("write temp {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("rename {} -> {}: {e}", tmp.display(), path.display())
-    })
 }
 
 pub fn should_push_cluster_version(local_ver: u64, peer_ver: u64) -> bool {
@@ -2531,19 +2502,19 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
             by_node.insert(node.name.clone(), ids);
         }
     }
-    let _ = atomic_write_file(&by_node_path, serde_json::to_string(&by_node).unwrap_or_default().as_bytes());
+    let _ = crate::state::save_text(&by_node_path, &serde_json::to_string(&by_node).map_err(|e| e.to_string())?);
 
     let mut guest_ids: Vec<u32> = by_node.values().flatten().copied().collect();
     guest_ids.sort_unstable();
     guest_ids.dedup();
-    let _ = atomic_write_file(Path::new("/var/lib/timely/cluster-guests.json"), serde_json::to_string(&guest_ids).unwrap_or_default().as_bytes());
+    let _ = crate::state::save_text("/var/lib/timely/cluster-guests.json", &serde_json::to_string(&guest_ids).map_err(|e| e.to_string())?);
 
     let prev_ver: u64 = fs::read_to_string("/etc/timely/cluster.version")
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     let local_ver = prev_ver + 1;
-    let _ = atomic_write_file(Path::new("/etc/timely/cluster.version"), local_ver.to_string().as_bytes());
+    let _ = crate::state::save_text("/etc/timely/cluster.version", &local_ver.to_string());
 
     let sync_files = [
         ("/var/lib/timely/cluster.json", "/var/lib/timely/cluster.json"),
@@ -2696,6 +2667,13 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         for (src, dst) in sync_files.iter().map(|(a, b)| (*a, *b)).chain(dynamic_sync.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
             if !Path::new(src).exists() {
                 continue;
+            }
+            // The other nodes may still have a good copy.
+            if src.ends_with(".json") {
+                if let Err(e) = crate::state::check_json::<serde::de::IgnoredAny>(Path::new(src)) {
+                    eprintln!("Not sent to {}: {e}", node.name);
+                    continue;
+                }
             }
             let tmp_dst = format!("{dst}.timely-tmp");
             let ok = tokio::process::Command::new("scp")

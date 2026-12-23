@@ -48,8 +48,7 @@ pub fn get_security_policy() -> SecurityPolicy {
 
 pub fn save_security_policy(p: SecurityPolicy) -> Result<SecurityPolicy, String> {
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(SECURITY_FILE, serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(SECURITY_FILE, &p)?;
     Ok(p)
 }
 
@@ -135,8 +134,7 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
         list.push(entry);
     }
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(RPOOLS_FILE, &list)?;
     Ok(list)
 }
 
@@ -144,8 +142,7 @@ pub fn delete_resource_pool(id: &str) -> Result<Vec<ResourcePool>, String> {
     let mut list = list_resource_pools();
     list.retain(|p| p.id != id);
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(RPOOLS_FILE, &list)?;
     Ok(list)
 }
 
@@ -638,11 +635,7 @@ pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
         comment: req.comment.unwrap_or_default(),
     });
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(
-        GROUPS_FILE,
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(GROUPS_FILE, &list)?;
     Ok(list)
 }
 
@@ -650,11 +643,7 @@ pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
     let mut list = list_groups();
     list.retain(|g| g.name != name);
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(
-        GROUPS_FILE,
-        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(GROUPS_FILE, &list)?;
     Ok(list)
 }
 
@@ -678,8 +667,7 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
     let propagate = req.propagate.unwrap_or(true);
     list.push(AclEntry { id, path, user, role, propagate });
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(ACL_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(ACL_FILE, &list)?;
     Ok(list)
 }
 
@@ -687,8 +675,7 @@ pub fn delete_acl(id: u64) -> Result<Vec<AclEntry>, String> {
     let mut list = list_acls();
     list.retain(|a| a.id != id);
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(ACL_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::state::save_json(ACL_FILE, &list)?;
     Ok(list)
 }
 
@@ -975,43 +962,7 @@ fn load_persisted_sessions() -> HashMap<String, SessionInfo> {
 }
 
 pub fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("secret");
-    let tmp = path.with_file_name(format!("{fname}.tmp.{}", random_hex(6)));
-    // Create the tmp file 0600 from the start; never world-readable, even briefly.
-    let write_res = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(content.as_bytes())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    Ok(())
+    crate::state::save_secret_text(path, content)
 }
 
 fn persist_sessions(map: &HashMap<String, SessionInfo>) {
@@ -1636,8 +1587,7 @@ fn load_users() -> Vec<UserRecord> {
 }
 
 fn save_users(list: &[UserRecord]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    write_secret_file(std::path::Path::new(USERS_FILE), &json)
+    crate::state::save_secret_json(USERS_FILE, &list.to_vec())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1946,14 +1896,12 @@ fn drop_user_keys(username: &str) -> Result<(), String> {
 
 fn save_acls(list: &[AclEntry]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(ACL_FILE, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    crate::state::save_json(ACL_FILE, &list.to_vec())
 }
 
 fn save_groups(list: &[UserGroup]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    fs::write(GROUPS_FILE, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    crate::state::save_json(GROUPS_FILE, &list.to_vec())
 }
 
 /// Remove the permissions on a guest and its place in resource pools.
@@ -1973,8 +1921,7 @@ pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
         }
     }
     if serde_json::to_string(&pools).unwrap_or_default() != before {
-        fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&pools).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        crate::state::save_json(RPOOLS_FILE, &pools)?;
     }
     Ok(())
 }
@@ -1987,8 +1934,7 @@ fn load_tokens() -> Vec<ApiTokenRecord> {
 }
 
 fn save_tokens(list: &[ApiTokenRecord]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    write_secret_file(std::path::Path::new(TOKENS_FILE), &json)
+    crate::state::save_secret_json(TOKENS_FILE, &list.to_vec())
 }
 
 pub fn list_tokens() -> Vec<ApiTokenView> {
@@ -2814,8 +2760,7 @@ fn load_webauthn_creds() -> Vec<WebAuthnCredential> {
 }
 
 fn save_webauthn_creds(list: &[WebAuthnCredential]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    write_secret_file(std::path::Path::new(WEBAUTHN_FILE), &json)
+    crate::state::save_secret_json(WEBAUTHN_FILE, &list.to_vec())
 }
 
 pub fn list_webauthn_creds(username_filter: Option<&str>) -> Vec<WebAuthnCredView> {
