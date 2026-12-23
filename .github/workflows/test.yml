@@ -1,0 +1,40 @@
+name: Tests
+
+# Runs on every push and pull request. Publishes nothing: releases and ISO
+# builds live in release.yml and build.yml.
+
+on:
+  push:
+    branches: [TimelyVE]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check shell scripts
+        run: |
+          for f in installer/*.sh packaging/*.sh packaging/cero-ve-native/DEBIAN/postinst; do
+            bash -n "$f"
+          done
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Release build
+        run: cargo build --release --locked
