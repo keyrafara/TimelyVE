@@ -725,9 +725,10 @@ fn is_iso_media_present() -> bool {
 }
 
 fn try_eject_media() {
-    let _ = Command::new("umount").args(["-lf", "/run/live/medium"]).status();
-    let _ = Command::new("umount").args(["-lf", "/lib/live/mount/medium"]).status();
-    let _ = Command::new("eject").args(["-f", "/dev/sr0"]).status();
+    // With `output`, so that messages do not land on the installer screen.
+    let _ = Command::new("umount").args(["-lf", "/run/live/medium"]).output();
+    let _ = Command::new("umount").args(["-lf", "/lib/live/mount/medium"]).output();
+    let _ = Command::new("eject").args(["-f", "/dev/sr0"]).output();
 }
 
 async fn web_api_reboot(
@@ -889,12 +890,16 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
             f.render_widget(Paragraph::new(log_lines), inner[1]);
         }
         Step::Done => {
-            let lines = vec![
+            let mut lines = vec![
                 Line::from(""),
                 Line::from(Span::styled("TimelyVE Installation Successful!", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
                 Line::from("• Open https://<SERVER-IP>:8006 after reboot."),
                 Line::from("• Press [Enter] to reboot now."),
             ];
+            if let Some(note) = &app.validation_error {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(note.as_str(), Style::default().fg(DANGER))));
+            }
             f.render_widget(Paragraph::new(lines).block(block.title(" Complete ")), area);
         }
         Step::Failed(msg) => {
@@ -1004,7 +1009,7 @@ fn run_tui_installer() -> io::Result<()> {
                             try_eject_media();
                             if is_iso_media_present() && app.validation_error.is_none() {
                                 app.validation_error = Some(
-                                    "ISO still attached (/dev/sr0)! Remove disk from VirtualBox Optical Drive, then press [Enter] again.".into(),
+                                    "The ISO is still in the drive (/dev/sr0). Remove it, then press [Enter] again to reboot.".into(),
                                 );
                             } else {
                                 let _ = Command::new("systemctl").arg("reboot").status();
