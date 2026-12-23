@@ -45,4 +45,4 @@ DEB="$OUT_DIR/timelyve_${VERSION}_amd64.deb"
 dpkg-deb --root-owner-group --build "$STAGE" "$DEB"
 (cd "$OUT_DIR" && sha256sum "$(basename "$DEB")" >> SHA256SUMS.tmp && sort -u SHA256SUMS.tmp > SHA256SUMS && rm SHA256SUMS.tmp)
 ls -lh "$DEB"
-dpkg-deb --info "$DEB" | head -20
+dpkg-deb --info "$DEB" | sed -n 1,20p
