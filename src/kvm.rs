@@ -2107,6 +2107,40 @@ pub fn guest_id_in_use(id: u32) -> Option<String> {
     None
 }
 
+/// A disk of a VM whose config is gone. The ID looks free, but a new VM would
+/// overwrite the disk.
+pub fn disk_without_vm(id: u32) -> Option<PathBuf> {
+    if vm_config_path(id).exists() {
+        return None;
+    }
+    let own = format!("vm-{id}.qcow2");
+    let extra = format!("vm-{id}-disk-");
+    vm_image_dirs().iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).find(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == own || n.starts_with(&extra))
+    })
+}
+
+fn vm_image_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![images_dir()];
+    for pool in crate::storage_pools::list_pools() {
+        let dir = Path::new(&pool.mountpoint).join("images");
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Why a new VM cannot have this ID.
+pub fn vm_id_taken(id: u32) -> Option<String> {
+    if let Some(owner) = guest_id_in_use(id) {
+        return Some(format!("Guest ID {id} is already used by {owner}"));
+    }
+    disk_without_vm(id).map(|p| {
+        format!("There is a disk of an earlier VM {id} without its settings: {}. Move or remove it, or choose another ID", p.display())
+    })
+}
+
 pub fn next_vm_id(existing: &[VmView]) -> u32 {
     let opts = crate::system::get_datacenter_options();
     let mut used = std::collections::HashSet::new();
@@ -2129,9 +2163,26 @@ pub fn next_vm_id(existing: &[VmView]) -> u32 {
             }
         }
     }
+    let left = image_ids(&vm_image_dirs());
+    used.extend(&left);
+    max_id = left.into_iter().fold(max_id, u32::max);
     (opts.next_id_min.max(100)..=opts.next_id_max.max(100))
         .find(|cand| !used.contains(cand))
         .unwrap_or_else(|| max_id.max(99) + 1)
+}
+
+/// IDs of the VMs that disks in these directories belong to.
+fn image_ids(dirs: &[PathBuf]) -> Vec<u32> {
+    dirs.iter()
+        .filter_map(|d| fs::read_dir(d).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let rest = name.strip_prefix("vm-")?.strip_suffix(".qcow2")?;
+            rest.split('-').next()?.parse().ok()
+        })
+        .collect()
 }
 
 fn allocate_vnc_port(id: u32) -> u16 {
@@ -2165,8 +2216,8 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     }
     let existing = list_vms()?;
     let id = req.id.unwrap_or_else(|| next_vm_id(&existing));
-    if let Some(owner) = guest_id_in_use(id) {
-        return Err(format!("Guest ID {id} is already used by {owner}"));
+    if let Some(why) = vm_id_taken(id) {
+        return Err(why);
     }
 
     let storage_id = req
@@ -3887,8 +3938,8 @@ pub fn clone_vm_full_opts(
     }
     let existing = list_vms()?;
     let new_id = target_id.unwrap_or_else(|| next_vm_id(&existing));
-    if let Some(owner) = guest_id_in_use(new_id) {
-        return Err(format!("Guest ID {new_id} is already used by {owner}"));
+    if let Some(why) = vm_id_taken(new_id) {
+        return Err(why);
     }
     let norm_target_storage = target_storage
         .map(str::trim)
@@ -4076,6 +4127,9 @@ pub fn add_vm_disk_opts(
         uri
     } else {
         let disk = vm_extra_disk_path_for(id, idx, &chosen_st);
+        if disk.exists() {
+            return Err(format!("{} exists already and is not in use by VM {id}. Move or remove it first", disk.display()));
+        }
         if let Some(parent) = disk.parent() {
             let _ = fs::create_dir_all(parent);
         }

@@ -1494,9 +1494,12 @@ async fn restore_vm_archive(
         return Err(format!("Stop running VM {new_id} before restoring over it"));
     }
     if !opts.force.unwrap_or(false) {
-        if let Some(owner) = crate::kvm::guest_id_in_use(new_id) {
-            return Err(format!("Target VM ID {new_id} is already used by {owner} (enable force overwrite or choose another ID)"));
+        if let Some(why) = crate::kvm::vm_id_taken(new_id) {
+            return Err(format!("{why} (or enable force overwrite)"));
         }
+    } else {
+        // Before the disks are replaced: the new settings could not be saved.
+        crate::state::check_json::<crate::kvm::VmConfig>(&vm_config_path(new_id))?;
     }
     crate::kvm::sanitize_restored_config(&mut cfg, opts.trusted);
     if crate::foreign::vm_needs_conversion(&cfg) {

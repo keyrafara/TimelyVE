@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::auth::{random_hex, write_secret_file};
-use crate::kvm::{create_vm, delete_vm, get_vm_config, guest_id_in_use, list_vms, next_vm_id, vm_disk_path_for, CreateVmRequest};
+use crate::auth::random_hex;
+use crate::kvm::{create_vm, delete_vm, get_vm_config, list_vms, next_vm_id, vm_disk_path_for, CreateVmRequest};
 
 const ESXI_SOURCES_FILE: &str = "/etc/timely/esxi-sources.json";
 
@@ -456,8 +456,8 @@ pub async fn import_esxi_vm(source_name: &str, req: ImportEsxiVmRequest) -> Resu
     };
     let existing = list_vms()?;
     let new_id = req.vmid.unwrap_or_else(|| next_vm_id(&existing));
-    if let Some(owner) = guest_id_in_use(new_id) {
-        return Err(format!("Guest ID {new_id} is already used by {owner}"));
+    if let Some(why) = crate::kvm::vm_id_taken(new_id) {
+        return Err(why);
     }
     let vm_name = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty())
         .map(String::from)
