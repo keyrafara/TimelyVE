@@ -203,6 +203,8 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             Some(owner) => Err(format!("the ID is already used by {owner}")),
             None => Ok(()),
         },
+        // Not `stop`: that is what somebody wants for the VM, wherever it runs.
+        Some("drop-incoming") => timely_core::kvm::stop_vm(parse_id(args.get(1))?, true),
         Some("took-over") => {
             timely_core::kvm::wait_until_taken_over(parse_id(args.get(1))?, args.get(2).map(String::as_str) != Some("paused")).await?;
             println!("running");

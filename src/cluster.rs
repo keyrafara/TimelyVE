@@ -2611,7 +2611,7 @@ async fn cleanup_remote_vm_migration(host: &str, vmid: u32, remote_disks: &[Stri
             "-o", "StrictHostKeyChecking=accept-new",
             &format!("root@{host}"),
             &format!(
-                "timely vm stop {vmid} >/dev/null 2>&1 || true; rm -f {} && rm -rf '/var/lib/timely/tpm/vm-{vmid}'",
+                "timely vm drop-incoming {vmid} >/dev/null 2>&1 || {{ [ -e /run/timely/vm-{vmid}.pid ] && kill $(cat /run/timely/vm-{vmid}.pid) 2>/dev/null; sleep 1; }}; rm -f {} && rm -rf '/var/lib/timely/tpm/vm-{vmid}'",
                 rm_parts.join(" ")
             ),
         ])
