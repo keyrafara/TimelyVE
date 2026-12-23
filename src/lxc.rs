@@ -2361,6 +2361,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
             lines.push(format!("# timely-hookscript: {valid_hs}"));
         }
     }
+    put_net_types_first(&mut lines);
     fs::write(&cfg_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
 
     // Live cgroup2 hot-apply when container is running (1:1 Proxmox online memory/cpu resize)
@@ -3378,8 +3379,64 @@ fn cgroup2_has_cpuset() -> bool {
         .unwrap_or(false)
 }
 
+/// LXC reads a config from top to bottom and rejects settings of a network
+/// interface that come before its type. A container with such a config can
+/// neither start nor stop nor be removed.
+fn put_net_types_first(lines: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    for idx in 0..=16 {
+        let prefix = format!("lxc.net.{idx}.");
+        let is_type = |l: &String| {
+            l.trim().strip_prefix(&prefix).and_then(|r| r.strip_prefix("type")).is_some_and(|r| r.trim_start().starts_with('='))
+        };
+        let Some(first) = lines.iter().position(|l| l.trim().starts_with(&prefix)) else { continue };
+        let Some(at) = lines.iter().position(is_type) else { continue };
+        if at > first {
+            let line = lines.remove(at);
+            lines.insert(first, line);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Repairs the order in an existing config, e.g. one that a version up to
+/// 1.0.9 has saved or that comes from a backup or snapshot of that time.
+fn repair_ct_config(name: &str) {
+    let path = format!("/var/lib/lxc/{name}/config");
+    let Ok(raw) = fs::read_to_string(&path) else { return };
+    let mut lines: Vec<String> = raw.lines().map(String::from).collect();
+    if !put_net_types_first(&mut lines) {
+        return;
+    }
+    // Written beside it first: a config cut off in the middle is worse.
+    let tmp = format!("{path}.timely-new");
+    let done = fs::write(&tmp, lines.join("\n") + "\n").and_then(|_| fs::rename(&tmp, &path));
+    match done {
+        Ok(()) => eprintln!("CT '{name}': order of the network settings repaired"),
+        Err(e) => eprintln!("CT '{name}': network settings could not be repaired: {e}"),
+    }
+}
+
+/// The ID in a container's config.
+pub fn ct_id(name: &str) -> Option<u32> {
+    let clean = sanitize_tag(name).ok()?;
+    let cfg = fs::read_to_string(format!("/var/lib/lxc/{clean}/config")).ok()?;
+    cfg.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:").and_then(|v| v.trim().parse().ok()))
+}
+
+pub fn repair_ct_configs() {
+    let Ok(entries) = fs::read_dir("/var/lib/lxc") else { return };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            repair_ct_config(name);
+        }
+    }
+}
+
 pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
+    repair_ct_config(&clean);
     if matches!(action, "start" | "reboot" | "destroy") {
         crate::foreign::ensure_ct(&clean)?;
     }
@@ -4778,5 +4835,21 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
         assert_eq!(parse_ct_net_mode_from_str("lxc.net.0.type = veth\nlxc.net.0.link = timelynat0\n"), "nat");
         assert_eq!(parse_ct_net_mode_from_str("lxc.net.0.type = empty\n"), "none");
         assert_eq!(parse_ct_net_mode_from_str("# timely-net-mode: nat\nlxc.net.0.type = empty\n"), "none");
+    }
+
+    #[test]
+    fn type_of_an_interface_comes_before_its_settings() {
+        let fix = |text: &str| {
+            let mut lines: Vec<String> = text.lines().map(String::from).collect();
+            let changed = put_net_types_first(&mut lines);
+            (changed, lines.join("\n"))
+        };
+        // As saved by 1.0.9, with a second interface that is in order.
+        let broken = "lxc.uts.name = a\nlxc.net.0.ipv4.address = 10.0.0.2/24\nlxc.net.0.veth.pair = veth100i0\n# x\nlxc.net.1.type = veth\nlxc.net.1.link = b\nlxc.net.0.type = veth\nlxc.net.0.link = vmbr1";
+        let good = "lxc.uts.name = a\nlxc.net.0.type = veth\nlxc.net.0.ipv4.address = 10.0.0.2/24\nlxc.net.0.veth.pair = veth100i0\n# x\nlxc.net.1.type = veth\nlxc.net.1.link = b\nlxc.net.0.link = vmbr1";
+        assert_eq!(fix(broken), (true, good.to_string()));
+        assert_eq!(fix(good), (false, good.to_string()));
+        let second = "lxc.net.0.type = empty\nlxc.net.2.hwaddr = x\nlxc.net.2.type = veth\nlxc.net.10.link = y";
+        assert_eq!(fix(second).1, "lxc.net.0.type = empty\nlxc.net.2.type = veth\nlxc.net.2.hwaddr = x\nlxc.net.10.link = y");
     }
 }
