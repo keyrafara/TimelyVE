@@ -3335,13 +3335,30 @@ async fn api_move_vm_disk(State(state): State<AppState>, headers: HeaderMap, Pat
     }
 }
 
-async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+struct RemoveQuery {
+    /// Remove the guest although it runs.
+    #[serde(default)]
+    force: Option<String>,
+}
+
+impl RemoveQuery {
+    fn refuses(&self, name: &str, running: bool) -> Result<(), String> {
+        if running && !matches!(self.force.as_deref(), Some("1" | "true")) {
+            return Err(format!("{name} is running. Stop it first, or remove it with force=1"));
+        }
+        Ok(())
+    }
+}
+
+async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>, Query(q): Query<RemoveQuery>) -> impl IntoResponse {
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Allocate").await {
         return e.into_response();
     }
     let vm_guest = list_vms().ok().and_then(|vms| vms.into_iter().find(|v| v.config.id == id))
         .map(|v| (v.config.name.clone(), v.guest_ips.iter().find(|i| i.split('.').count() == 4).cloned().unwrap_or_default()));
-    let res = delete_vm(id);
+    let running = timely_core::kvm::read_running_pid(id).is_some();
+    let res = q.refuses(&format!("VM {id}"), running).and_then(|()| delete_vm(id));
     if res.is_ok() {
         if let Some((name, ip)) = vm_guest {
             let _ = tokio::task::spawn_blocking(move || timely_core::nat::delete_rules_for_guest(&name, &ip)).await;
@@ -3716,7 +3733,7 @@ async fn api_template_ct(State(state): State<AppState>, headers: HeaderMap, Path
     }
 }
 
-async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((name, action)): Path<(String, String)>) -> impl IntoResponse {
+async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((name, action)): Path<(String, String)>, Query(q): Query<RemoveQuery>) -> impl IntoResponse {
     let need_priv = if action == "destroy" { "VM.Allocate" } else { "VM.PowerMgmt" };
     if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), need_priv).await {
         return e.into_response();
