@@ -94,6 +94,48 @@ fn dns_servers_csv(resolv_conf: &str) -> String {
 
 /// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
 /// and DHCP-only dnsmasq (`--port=0`) are active for NAT containers.
+/// Interfaces with a default route, from the text of /proc/net/route.
+fn default_route_interfaces(table: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in table.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if let [iface, "00000000", ..] = cols[..] {
+            if !out.iter().any(|i| i == iface) {
+                out.push(iface.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Keeps forwarding on for the uplink and the bridges of NAT guests.
+///
+/// ifupdown2 turns it off for a bridge without a static address, which is
+/// vmbr0 with DHCP. Answers from outside are then dropped, and guests behind
+/// NAT have no network. Writing 1 to ip_forward does not help when it is 1
+/// already, so each interface is checked. ifupdown2 may run after the daemon
+/// started and again at any `ifreload`, so this is repeated.
+pub fn keep_nat_forwarding() {
+    let guest_bridges: Vec<String> = [nat_bridge(), "vmbr1".to_string()]
+        .into_iter()
+        .filter(|b| Path::new("/sys/class/net").join(b).exists())
+        .collect();
+    let on = |path: &str| fs::read_to_string(path).is_ok_and(|v| v.trim() == "1");
+    if guest_bridges.is_empty() || !on("/proc/sys/net/ipv4/ip_forward") {
+        return;
+    }
+    let uplinks = default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default());
+    for iface in uplinks.iter().chain(&guest_bridges) {
+        let path = format!("/proc/sys/net/ipv4/conf/{iface}/forwarding");
+        if Path::new(&path).exists() && !on(&path) {
+            match fs::write(&path, "1") {
+                Ok(()) => println!("Forwarding turned on for {iface}: guests behind NAT need it"),
+                Err(e) => eprintln!("Forwarding could not be turned on for {iface}: {e}"),
+            }
+        }
+    }
+}
+
 pub fn ensure_nat_bridge() -> Result<(), String> {
     let bridge = nat_bridge();
     let bridge = bridge.as_str();
@@ -927,5 +969,12 @@ iface eth1 inet dhcp
         assert_eq!(normalize_net_mode(Some(" NAT ")).unwrap(), "nat");
         assert_eq!(normalize_net_mode(Some("none")).unwrap(), "none");
         assert!(normalize_net_mode(Some("macvlan")).is_err());
+    }
+
+    #[test]
+    fn finds_the_interfaces_with_a_default_route() {
+        let table = "Iface\tDestination\tGateway\tFlags\nvmbr0\t00000000\t0202000A\t0003\nvmbr0\t0002000A\t00000000\t0001\nwg0\t00000000\t00000000\t0001\nvmbr1\t000A0A0A\t00000000\t0001\n";
+        assert_eq!(default_route_interfaces(table), ["vmbr0", "wg0"]);
+        assert!(default_route_interfaces("Iface\tDestination\n").is_empty());
     }
 }
