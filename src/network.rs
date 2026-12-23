@@ -241,6 +241,16 @@ fn guest_nat_ruleset(dns_csv: &str) -> String {
     )
 }
 
+/// Bridges on which this host is the DHCP and DNS server of the guests.
+pub fn guest_bridges() -> Vec<String> {
+    let mut out = vec![nat_bridge()];
+    if fs::read_to_string("/etc/network/interfaces").is_ok_and(|c| c.contains("# Timely guest NAT (vmbr1)")) {
+        out.push("vmbr1".into());
+    }
+    out.extend(crate::sdn::list_vnets().into_iter().filter(|v| !v.dhcp_range.is_empty()).map(|v| v.name));
+    out
+}
+
 /// Isolated guest NAT on vmbr1 (10.10.10.1/24), only when the installer
 /// or .deb postinst marked it in /etc/network/interfaces. Guests default
 /// to vmbr1, get DHCP from dnsmasq here and NAT out via the host, so

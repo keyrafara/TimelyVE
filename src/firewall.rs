@@ -562,9 +562,9 @@ pub fn render_nftables_ruleset_v3(
     // Key: (is_wildcard, if_match_pattern, chain_iface_id, dir_tag) - exact NICs jump before wildcards
     let mut guest_chains: std::collections::BTreeMap<(bool, String, String, String), Vec<String>> = std::collections::BTreeMap::new();
 
-    let nat_bridge = crate::network::nat_bridge();
+    let guest_services = guest_service_rules(&crate::network::guest_bridges());
     let mut out = format!(
-        "table inet timely_fw\ndelete table inet timely_fw\ntable bridge timely_fw_bridge\ndelete table bridge timely_fw_bridge\ntable inet timely_fw {{\n  chain input {{\n    type filter hook input priority 0; policy {policy_in_base};\n    iif \"lo\" accept\n    iifname \"{nat_bridge}\" udp dport {{ 53, 67 }} accept\n    ct state established,related accept\n"
+        "table inet timely_fw\ndelete table inet timely_fw\ntable bridge timely_fw_bridge\ndelete table bridge timely_fw_bridge\ntable inet timely_fw {{\n  chain input {{\n    type filter hook input priority 0; policy {policy_in_base};\n    iif \"lo\" accept\n{guest_services}    ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert }} accept\n    ct state established,related accept\n"
     );
     let mut blocks_mgmt_22 = false;
     let mut blocks_mgmt_8006 = false;
@@ -803,6 +803,16 @@ fn format_nft_rule(r: &FirewallRule, prefix: &str, any_addr: bool, is_v6: bool, 
     } else {
         format!("    {prefix}{sip_clause}{sp_clause}meta l4proto {} {log_prefix}{verdict}\n", r.protocol)
     }
+}
+
+/// DHCP and DNS for guests behind this host. The host hands them out itself,
+/// so a closed input policy must not stop them.
+fn guest_service_rules(bridges: &[String]) -> String {
+    if bridges.is_empty() {
+        return String::new();
+    }
+    let names = bridges.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ");
+    format!("    iifname {{ {names} }} udp dport {{ 53, 67 }} accept\n    iifname {{ {names} }} tcp dport 53 accept\n")
 }
 
 pub fn apply_nftables() -> Result<(), String> {
@@ -1308,6 +1318,14 @@ mod tests {
             },
         );
         assert!(logged.contains("log prefix \"timely_fw DROP: \""));
+        // A closed policy leaves guests their DHCP and DNS and the host its
+        // IPv6 neighbours, and nothing more.
+        assert!(txt.contains("udp dport { 53, 67 } accept"));
+        assert!(txt.contains("ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept"));
+        assert_eq!(
+            guest_service_rules(&["natbr".into(), "vmbr1".into()]),
+            "    iifname { \"natbr\", \"vmbr1\" } udp dport { 53, 67 } accept\n    iifname { \"natbr\", \"vmbr1\" } tcp dport 53 accept\n"
+        );
 
         // Node scope + Macro DNS + Multi-rule Security Group expansion
         let node_macro_txt = render_nftables_ruleset_v2(

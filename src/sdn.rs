@@ -265,6 +265,18 @@ fn run_sdn_cmd(bin: &str, args: &[&str], errs: &mut Vec<String>, ignore_exists: 
 }
 
 pub fn apply_sdn() -> Result<(), String> {
+    let res = apply_vnets();
+    // The firewall lets guests reach the DHCP servers started here.
+    let dhcp = list_vnets().iter().any(|v| !v.dhcp_range.is_empty());
+    if dhcp && crate::firewall::get_fw_options().enabled {
+        if let Err(e) = crate::firewall::apply_nftables() {
+            eprintln!("Firewall not updated after the SDN change: {e}");
+        }
+    }
+    res
+}
+
+fn apply_vnets() -> Result<(), String> {
     let vnets = list_vnets();
     let mut nat_rules = Vec::new();
     let mut errs = Vec::new();
