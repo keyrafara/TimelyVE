@@ -141,6 +141,7 @@ use cero_core::tasks::TaskStore;
 use cero_core::telemetry::{
     collect_telemetry, load_history_range, read_guest_rrd, NodeTelemetry, TELEMETRY_CACHE_PATH,
 };
+use cero_core::upload::{store_upload, UploadError};
 
 #[derive(Clone)]
 struct AppState {
@@ -3289,6 +3290,17 @@ async fn api_backup_vm(
     (StatusCode::ACCEPTED, Json(json!({ "ok": true, "task_id": tid_ret }))).into_response()
 }
 
+async fn upload_failed(state: &AppState, action: &str, name: &str, err: UploadError) -> axum::response::Response {
+    let code = match err {
+        UploadError::Exists(_) => StatusCode::CONFLICT,
+        UploadError::Interrupted(_) => StatusCode::BAD_REQUEST,
+        UploadError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let msg = err.to_string();
+    state.tasks.record_instant(action, name, &Err(msg.clone())).await;
+    (code, Json(json!({ "error": msg }))).into_response()
+}
+
 async fn api_upload_backup(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3301,20 +3313,13 @@ async fn api_upload_backup(
     }
     let dir = backups_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
-    while let Ok(Some(mut field)) = multipart.next_field().await {
+    while let Ok(Some(field)) = multipart.next_field().await {
         let Some(fname) = field.file_name().map(String::from) else { continue };
         let Ok(clean) = sanitize_filename(&fname) else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid backup filename" }))).into_response();
         };
-        let dest = dir.join(&clean);
-        let Ok(mut f) = tokio::fs::File::create(&dest).await else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Failed creating backup file" }))).into_response();
-        };
-        while let Ok(Some(chunk)) = field.chunk().await {
-            if f.write_all(&chunk).await.is_err() {
-                let _ = fs::remove_file(&dest);
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Backup write failed" }))).into_response();
-            }
+        if let Err(e) = store_upload(&dir, &clean, field).await {
+            return upload_failed(&state, "backup-upload", &clean, e).await;
         }
         {
             let st = q.storage.clone();
@@ -3563,21 +3568,14 @@ async fn api_upload_iso(State(state): State<AppState>, headers: HeaderMap, Query
     }
     let dir = isos_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
-    while let Ok(Some(mut field)) = multipart.next_field().await {
+    while let Ok(Some(field)) = multipart.next_field().await {
         if let Some(raw_name) = field.file_name().map(|s| s.to_string()) {
             let clean = match sanitize_filename(&raw_name) {
                 Ok(n) => n,
                 Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
             };
-            let dest = dir.join(&clean);
-            let mut file = match tokio::fs::File::create(&dest).await {
-                Ok(f) => f,
-                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
-            };
-            while let Ok(Some(chunk)) = field.chunk().await {
-                if let Err(e) = file.write_all(&chunk).await {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
-                }
+            if let Err(e) = store_upload(&dir, &clean, field).await {
+                return upload_failed(&state, "iso-upload", &clean, e).await;
             }
             state.tasks.record_instant("iso-upload", &clean, &Ok(())).await;
             return (StatusCode::CREATED, Json(json!({ "ok": true, "filename": clean }))).into_response();
@@ -4661,20 +4659,13 @@ async fn api_upload_lxc_template(
     }
     let dir = templates_cache_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
-    while let Ok(Some(mut field)) = multipart.next_field().await {
+    while let Ok(Some(field)) = multipart.next_field().await {
         let Some(fname) = field.file_name().map(String::from) else { continue };
         let Ok(clean) = sanitize_filename(&fname) else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid template filename" }))).into_response();
         };
-        let dest = dir.join(&clean);
-        let Ok(mut f) = tokio::fs::File::create(&dest).await else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Failed creating file" }))).into_response();
-        };
-        while let Ok(Some(chunk)) = field.chunk().await {
-            if f.write_all(&chunk).await.is_err() {
-                let _ = fs::remove_file(&dest);
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Write failed" }))).into_response();
-            }
+        if let Err(e) = store_upload(&dir, &clean, field).await {
+            return upload_failed(&state, "lxc-template-upload", &clean, e).await;
         }
         state.tasks.record_instant("lxc-template-upload", &clean, &Ok(())).await;
         return (StatusCode::CREATED, Json(json!({ "ok": true, "name": clean }))).into_response();
