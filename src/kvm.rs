@@ -190,6 +190,24 @@ pub fn extra_disk_storage_and_bus(cfg: &VmConfig, zero_idx: usize) -> (String, S
     (st, bus)
 }
 
+/// Image or block volume behind an extra disk and its format, exactly as the
+/// VM is started with it. `None` when no such file exists.
+pub fn extra_disk_source(id: u32, cfg: &VmConfig, zero_idx: usize) -> Option<(String, &'static str)> {
+    if let Some(m) = cfg.extra_disk_meta.get(zero_idx).filter(|m| !m.volume_uri.is_empty()) {
+        return Some((m.volume_uri.clone(), "raw"));
+    }
+    let (st, _) = extra_disk_storage_and_bus(cfg, zero_idx);
+    let d_idx = zero_idx + 1;
+    [
+        vm_extra_disk_path_for(id, d_idx, &st),
+        vm_extra_disk_path_for(id, d_idx, &cfg.storage),
+        images_dir().join(format!("vm-{id}-disk-{d_idx}.qcow2")),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .map(|p| (p.to_string_lossy().to_string(), "qcow2"))
+}
+
 fn default_cpu_units() -> u32 {
     1024
 }
@@ -2132,7 +2150,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         .filter(|m| valid_mac(m))
         .map(|m| m.to_uppercase())
         .unwrap_or_else(|| default_mac_for_id(id, 0));
-    let cfg = VmConfig {
+    let mut cfg = VmConfig {
         id,
         name,
         sockets: req.sockets.unwrap_or(1).clamp(1, 4),
@@ -2194,6 +2212,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         extra_disk_meta: Vec::new(),
         hookscript: validate_hookscript(req.hookscript.as_deref().unwrap_or(""))?,
     };
+    normalize_config_strings(&mut cfg);
 
     let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
@@ -2210,6 +2229,108 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         uptime_secs: 0,
         guest_ips: Vec::new(),
     })
+}
+
+/// Bring the free-text settings of a config into the same shape `update_vm`
+/// accepts. They end up on the QEMU command line, so an odd value falls back
+/// to its default.
+pub fn normalize_config_strings(cfg: &mut VmConfig) {
+    let one_of = |value: &mut String, allowed: &[&str], fallback: &str| {
+        if !allowed.contains(&value.as_str()) {
+            *value = fallback.to_string();
+        }
+    };
+    cfg.name = cfg.name.replace(|c: char| c.is_control(), " ").trim().to_string();
+    if cfg.name.is_empty() {
+        cfg.name = format!("vm-{}", cfg.id);
+    }
+    cfg.sockets = cfg.sockets.clamp(1, 4);
+    cfg.cores = cfg.cores.clamp(1, 128);
+    cfg.memory_mb = cfg.memory_mb.max(256);
+    cfg.cpu_type = sanitize_cpu_token(cfg.cpu_type.trim());
+    cfg.cpu_limit = cfg.cpu_limit.clamp(0.0, 128.0);
+    cfg.cpu_units = cfg.cpu_units.clamp(1, 10000);
+    cfg.iso = cfg.iso.as_deref().and_then(|i| crate::storage::sanitize_filename(i).ok());
+    cfg.bridge = sanitize_tag(&cfg.bridge).unwrap_or_else(|_| "vmbr0".into());
+    cfg.net_mode = crate::network::normalize_net_mode(Some(&cfg.net_mode)).unwrap_or_else(|_| default_net_mode());
+    cfg.vlan = cfg.vlan.filter(|v| (1..=4094).contains(v));
+    cfg.net0_rate_mbps = cfg.net0_rate_mbps.min(100_000);
+    one_of(&mut cfg.bios, &["seabios", "ovmf"], "seabios");
+    cfg.machine = sanitize_machine_type(cfg.machine.split(',').next().unwrap_or(""));
+    if cfg.machine.is_empty() {
+        cfg.machine = "q35".into();
+    }
+    one_of(&mut cfg.disk_bus, &["virtio", "scsi", "sata"], "virtio");
+    one_of(&mut cfg.nic_model, &["virtio", "e1000", "vmxnet3", "rtl8139"], "virtio");
+    if !valid_mac(&cfg.mac_addr) {
+        cfg.mac_addr = String::new(); // start_vm derives one from the ID
+    }
+    let nic_model = cfg.nic_model.clone();
+    cfg.extra_nics = cfg.extra_nics.iter().filter_map(|n| sanitize_nic_spec_str(n, &nic_model)).collect();
+    cfg.boot_order.retain(|c| matches!(c, 'c' | 'd' | 'n'));
+    if cfg.boot_order.is_empty() {
+        cfg.boot_order = default_boot_order();
+    }
+    one_of(&mut cfg.display, &["std", "virtio", "virtio-gl", "qxl", "spice", "serial0"], "std");
+    one_of(&mut cfg.os_type, &["linux", "windows", "other"], "linux");
+    one_of(&mut cfg.disk_cache, &["", "none", "writeback", "writethrough", "directsync"], "");
+    cfg.io_mbps = cfg.io_mbps.min(100_000);
+    cfg.io_iops = cfg.io_iops.min(1_000_000);
+    cfg.startup_delay = cfg.startup_delay.min(3600);
+    cfg.tags = cfg.tags.iter().filter_map(|t| sanitize_tag(t).ok()).take(12).collect();
+    cfg.storage = sanitize_tag(&cfg.storage).unwrap_or_else(|_| default_storage());
+    for m in &mut cfg.extra_disk_meta {
+        if !m.storage.is_empty() {
+            m.storage = sanitize_tag(&m.storage).unwrap_or_default();
+        }
+        one_of(&mut m.bus, &["", "virtio", "scsi", "sata"], "");
+        one_of(&mut m.cache, &["", "none", "writeback", "writethrough", "directsync"], "");
+        m.io_mbps = m.io_mbps.min(100_000);
+        m.io_iops = m.io_iops.min(1_000_000);
+    }
+}
+
+/// Clean a config that comes out of a backup archive. Settings that reach
+/// into the host (scripts, devices, shared directories) survive only when an
+/// Administrator restores.
+pub fn sanitize_restored_config(cfg: &mut VmConfig, trusted: bool) {
+    normalize_config_strings(cfg);
+    // An edit that was pending on the source VM; Revert would bring back a
+    // config that was never checked.
+    cfg.pending.clear();
+    cfg.pending_orig = None;
+    if !trusted {
+        cfg.hookscript.clear();
+        cfg.pci_devices.clear();
+        cfg.usb_devices.clear();
+        cfg.virtiofs_shares.clear();
+        return;
+    }
+    cfg.hookscript = validate_hookscript(&cfg.hookscript).unwrap_or_default();
+    cfg.pci_devices = clean_pci_devices(std::mem::take(&mut cfg.pci_devices));
+    cfg.usb_devices = clean_usb_devices(std::mem::take(&mut cfg.usb_devices));
+    cfg.virtiofs_shares = clean_virtiofs_shares(std::mem::take(&mut cfg.virtiofs_shares));
+}
+
+fn clean_pci_devices(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'))
+        .collect()
+}
+
+fn clean_usb_devices(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_hexdigit() || c == ':'))
+        .collect()
+}
+
+fn clean_virtiofs_shares(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with('/') && !s.contains("..") && !s.contains('\n'))
+        .collect()
 }
 
 pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
@@ -2286,15 +2407,7 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
             .collect();
     }
     if let Some(pcis) = req.pci_devices {
-        cfg.pci_devices = pcis
-            .into_iter()
-            .map(|p| p.trim().to_string())
-            .filter(|p| {
-                !p.is_empty()
-                    && p.chars()
-                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-            })
-            .collect();
+        cfg.pci_devices = clean_pci_devices(pcis);
     }
     if let Some(tpm2) = req.tpm2 {
         cfg.tpm2 = tpm2;
@@ -2314,18 +2427,10 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
         }
     }
     if let Some(usbs) = req.usb_devices {
-        cfg.usb_devices = usbs
-            .into_iter()
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_hexdigit() || c == ':'))
-            .collect();
+        cfg.usb_devices = clean_usb_devices(usbs);
     }
     if let Some(shares) = req.virtiofs_shares {
-        cfg.virtiofs_shares = shares
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| s.starts_with('/') && !s.contains("..") && !s.contains('\n'))
-            .collect();
+        cfg.virtiofs_shares = clean_virtiofs_shares(shares);
     }
     if let Some(d) = req.discard {
         cfg.discard = d;
@@ -2761,27 +2866,11 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     let mut ext_scsi_added = cfg.disk_bus == "scsi";
     let mut ext_ahci_added = cfg.disk_bus == "sata";
     for (idx, _size) in cfg.extra_disks.iter().enumerate() {
-        let (st, bus) = extra_disk_storage_and_bus(&cfg, idx);
+        let (_, bus) = extra_disk_storage_and_bus(&cfg, idx);
         let d_idx = idx + 1;
         let meta = cfg.extra_disk_meta.get(idx);
-        let blk_uri = meta.map(|m| m.volume_uri.as_str()).filter(|s| !s.is_empty());
-        let (file_str, fmt_str) = if let Some(uri) = blk_uri {
-            (uri.to_string(), "raw")
-        } else {
-            let extra = vm_extra_disk_path_for(id, d_idx, &st);
-            let fallback_primary = vm_extra_disk_path_for(id, d_idx, &cfg.storage);
-            let fallback_local = images_dir().join(format!("vm-{id}-disk-{d_idx}.qcow2"));
-            let target_extra = if extra.exists() {
-                extra
-            } else if fallback_primary.exists() {
-                fallback_primary
-            } else {
-                fallback_local
-            };
-            if !target_extra.exists() {
-                continue;
-            }
-            (target_extra.to_string_lossy().to_string(), "qcow2")
+        let Some((file_str, fmt_str)) = extra_disk_source(id, &cfg, idx) else {
+            continue;
         };
         let mut ext_opts = format!("file={file_str},format={fmt_str},if=none,id=drive-extra{d_idx}");
         if meta.map(|m| m.discard).unwrap_or(true) {
@@ -3028,28 +3117,81 @@ fn apply_vm_cgroup_and_balloon(id: u32, cfg: &VmConfig) {
     }
 }
 
-pub async fn qmp_shutdown(id: u32) -> Result<(), String> {
-    if get_vm_config(id).map(|c| c.agent).unwrap_or(false) && qga_exec(id, "shutdown").await.is_ok() {
+/// Press the virtual power button.
+pub async fn acpi_powerdown(id: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let mut reader = qmp_connect_handshake(id).await?;
+        reader
+            .get_mut()
+            .write_all(b"{\"execute\":\"system_powerdown\"}\n")
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = reader.get_mut().flush().await;
+        let _ = qmp_read_reply(&mut reader, std::time::Duration::from_secs(3)).await;
+        let _ = fs::remove_file(vm_paused_path(id));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        Err("QMP requires Linux".into())
+    }
+}
+
+/// Ask the guest to power off (guest agent, else ACPI). Never kills QEMU.
+pub async fn request_guest_shutdown(id: u32) -> Result<(), String> {
+    // A shutdown request gets no reply, so first check that an agent answers;
+    // the setting alone does not mean one is installed in the guest.
+    if get_vm_config(id).map(|c| c.agent).unwrap_or(false)
+        && qga_exec(id, "ping").await.is_ok()
+        && qga_exec(id, "shutdown").await.is_ok()
+    {
         let _ = fs::remove_file(vm_paused_path(id));
         return Ok(());
     }
-    #[cfg(unix)]
-    {
-    if vm_qmp_path(id).exists() {
-        if let Ok(mut reader) = qmp_connect_handshake(id).await {
-            if reader.get_mut().write_all(b"{\"execute\":\"system_powerdown\"}\n").await.is_ok() {
-                let _ = reader.get_mut().flush().await;
-                let _ = qmp_read_reply(&mut reader, std::time::Duration::from_secs(3)).await;
-                let _ = fs::remove_file(vm_paused_path(id));
-                return Ok(());
-            }
-        }
-    }
+    acpi_powerdown(id).await
+}
+
+pub async fn qmp_shutdown(id: u32) -> Result<(), String> {
+    if request_guest_shutdown(id).await.is_ok() {
+        return Ok(());
     }
     stop_vm(id, false)
 }
 
-fn cleanup_vm_runtime(id: u32) {
+/// Wait until the QEMU process of this VM is gone.
+pub async fn wait_vm_exit(id: u32, timeout: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while read_running_pid(id).is_some() {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    true
+}
+
+/// Whether the vCPUs are executing right now, asked from QEMU itself.
+#[cfg(unix)]
+pub async fn qmp_vcpus_running(id: u32) -> Result<bool, String> {
+    let mut reader = qmp_connect_handshake(id).await?;
+    reader
+        .get_mut()
+        .write_all(b"{\"execute\":\"query-status\"}\n")
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = reader.get_mut().flush().await;
+    let ret = qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await?;
+    ret.get("running").and_then(|v| v.as_bool()).ok_or_else(|| "Unexpected QMP query-status reply".into())
+}
+
+#[cfg(not(unix))]
+pub async fn qmp_vcpus_running(_id: u32) -> Result<bool, String> {
+    Err("QMP requires Linux".into())
+}
+
+pub(crate) fn cleanup_vm_runtime(id: u32) {
     let _ = fs::remove_file(vm_paused_path(id));
     let tpm_pid = Path::new(RUN_ROOT).join(format!("vm-{id}.swtpm.pid"));
     if let Ok(raw) = fs::read_to_string(&tpm_pid) {
@@ -4223,6 +4365,46 @@ mod tests {
         let snaps = parse_qemu_snapshots(sample);
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].tag, "before-upgrade");
+    }
+
+    fn archived_config() -> VmConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": 105, "name": "web\n01", "cores": 2, "memory_mb": 1024, "disk_gb": 8, "iso": "../../etc/passwd",
+            "bridge": "vmbr0,script=/x", "bios": "ovmf", "machine": "q35,kernel=/x", "vnc_port": 5905,
+            "mac_addr": "52:54:00:00:00:01,x=y", "display": "vnc,x", "hookscript": "local:run.sh",
+            "pci_devices": ["01:00.0", "01:00.0,romfile=/x"], "usb_devices": ["1234:abcd"],
+            "virtiofs_shares": ["/srv", "/srv/../etc"], "pending": {"a": "b"}, "pending_orig": {"hookscript": "local:x.sh"},
+            "extra_disks": [4], "extra_disk_meta": [{"storage": "a,b", "bus": "scsi", "cache": "x,file=/y"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn restored_config_drops_host_settings_unless_trusted() {
+        let mut cfg = archived_config();
+        sanitize_restored_config(&mut cfg, false);
+        assert!(cfg.hookscript.is_empty() && cfg.pci_devices.is_empty());
+        assert!(cfg.usb_devices.is_empty() && cfg.virtiofs_shares.is_empty());
+        assert!(cfg.pending.is_empty() && cfg.pending_orig.is_none());
+
+        let mut cfg = archived_config();
+        sanitize_restored_config(&mut cfg, true);
+        assert_eq!(cfg.hookscript, "local:run.sh");
+        assert_eq!(cfg.pci_devices, vec!["01:00.0"]);
+        assert_eq!(cfg.usb_devices, vec!["1234:abcd"]);
+        assert_eq!(cfg.virtiofs_shares, vec!["/srv"]);
+        assert!(cfg.pending_orig.is_none());
+    }
+
+    #[test]
+    fn restored_config_strings_fall_back_to_safe_values() {
+        let mut cfg = archived_config();
+        normalize_config_strings(&mut cfg);
+        assert_eq!((cfg.name.as_str(), cfg.bridge.as_str(), cfg.machine.as_str()), ("web 01", "vmbr0", "q35"));
+        assert_eq!((cfg.display.as_str(), cfg.bios.as_str(), cfg.mac_addr.as_str()), ("std", "ovmf", ""));
+        assert!(cfg.iso.is_none());
+        let m = &cfg.extra_disk_meta[0];
+        assert_eq!((m.storage.as_str(), m.bus.as_str(), m.cache.as_str()), ("", "scsi", ""));
     }
 
     #[test]

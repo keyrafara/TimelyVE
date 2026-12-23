@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::kvm::{
     ensure_dirs, get_vm_config, list_vms, qga_fsfreeze, vm_config_path, vm_disk_path_for, DATA_ROOT,
 };
+use crate::workdir::{MountedVolume, RemoveOnDrop, WorkDir};
 use crate::storage::sanitize_filename;
 
 const SCHEDULES_FILE: &str = "/etc/cero-ve/backup-schedules.json";
@@ -635,6 +636,225 @@ async fn qmp_run_drive_backup(id: u32, dev_id: &str, dst_path: &Path) -> Result<
     }
 }
 
+/// How long a guest may take to shut down for a `stop` mode backup.
+const GUEST_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Delay before a shutdown request is repeated over ACPI.
+const SHUTDOWN_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a backup did to a running guest, and therefore has to undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuestHold {
+    /// vCPUs paused.
+    Paused(u32),
+    /// Guest shut down.
+    Stopped(u32),
+    /// Guest file systems frozen while these drives are copied.
+    FsFrozen(u32, Vec<String>),
+    /// Container processes frozen.
+    CtFrozen(String),
+}
+
+impl GuestHold {
+    async fn undo(self) -> Result<(), String> {
+        match self {
+            Self::Paused(id) => crate::kvm::qmp_simple_action(id, "resume").await.map(|_| ()),
+            Self::Stopped(id) => {
+                // The guest may act on the request late, or not at all: then
+                // it simply keeps running.
+                if !crate::kvm::wait_vm_exit(id, GUEST_SHUTDOWN_TIMEOUT).await {
+                    return Ok(());
+                }
+                tokio::task::spawn_blocking(move || {
+                    if crate::kvm::read_running_pid(id).is_none() {
+                        // Leftovers (tap, TPM) of the finished QEMU.
+                        crate::kvm::cleanup_vm_runtime(id);
+                    }
+                    crate::kvm::start_vm(id)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            Self::FsFrozen(id, drives) => {
+                for drive in &drives {
+                    qmp_cancel_block_job(id, drive).await;
+                }
+                qga_fsfreeze(id, false).await;
+                Ok(())
+            }
+            Self::CtFrozen(name) => {
+                let out = tokio::process::Command::new("lxc-unfreeze")
+                    .args(["-n", &name])
+                    .output()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if out.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                }
+            }
+        }
+    }
+}
+
+/// Undoes a [`GuestHold`] on every way out, including a cancelled task.
+struct HoldGuard(Option<GuestHold>);
+
+impl HoldGuard {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+
+    async fn finish(mut self) -> Result<(), String> {
+        match self.0.take() {
+            // Own task, so that cancelling the backup now cannot stop it.
+            Some(hold) => tokio::spawn(hold.undo()).await.map_err(|e| e.to_string())?,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        if let (Some(hold), Ok(rt)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move {
+                if let Err(e) = hold.clone().undo().await {
+                    eprintln!("Backup cleanup: {hold:?} could not be undone: {e}");
+                }
+            });
+        }
+    }
+}
+
+async fn qmp_cancel_block_job(id: u32, drive: &str) {
+    #[cfg(unix)]
+    if let Ok(mut reader) = crate::kvm::qmp_connect_handshake(id).await {
+        use tokio::io::AsyncWriteExt;
+        let cancel = serde_json::json!({ "execute": "block-job-cancel", "arguments": { "device": drive } });
+        let _ = reader.get_mut().write_all(format!("{cancel}\n").as_bytes()).await;
+        let _ = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await;
+    }
+    #[cfg(not(unix))]
+    let _ = (id, drive);
+}
+
+/// Shut a guest down cleanly and wait for it. A guest that does not comply is
+/// never killed: the backup fails and the guest keeps running. The returned
+/// guard starts it again.
+async fn shutdown_guest_for_backup(id: u32, timeout: std::time::Duration) -> Result<HoldGuard, String> {
+    // From the first request on the guest may go down at any time.
+    let guard = HoldGuard(Some(GuestHold::Stopped(id)));
+    let requested = crate::kvm::request_guest_shutdown(id).await;
+    let mut down = false;
+    if requested.is_ok() {
+        let first = timeout.min(SHUTDOWN_RETRY_AFTER);
+        down = crate::kvm::wait_vm_exit(id, first).await;
+        if !down && timeout > first {
+            let _ = crate::kvm::acpi_powerdown(id).await;
+            down = crate::kvm::wait_vm_exit(id, timeout - first).await;
+        }
+    }
+    if down {
+        return Ok(guard);
+    }
+    if requested.is_err() {
+        guard.disarm();
+    }
+    // Otherwise dropping the guard watches for a late shutdown and starts the
+    // guest again.
+    Err(match requested {
+        Err(e) => format!("Stop mode backup not possible, VM {id} cannot be asked to shut down: {e}"),
+        Ok(()) => format!(
+            "VM {id} did not shut down within {} s; it was left running and no backup was made (check the guest agent/ACPI support, or use snapshot mode)",
+            timeout.as_secs()
+        ),
+    })
+}
+
+/// One disk to copy: source, its format, and the target inside the work dir.
+struct DiskCopy {
+    label: String,
+    drive_id: String,
+    source: String,
+    format: &'static str,
+    target: PathBuf,
+}
+
+async fn convert_disk(disk: &DiskCopy, share_lock: bool) -> Result<(), String> {
+    let mut cmd = tokio::process::Command::new("qemu-img");
+    cmd.arg("convert");
+    if share_lock {
+        // The paused QEMU still holds the image lock.
+        cmd.arg("-U");
+    }
+    let out = cmd
+        .args(["-f", disk.format, "-O", "qcow2", &disk.source])
+        .arg(&disk.target)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("qemu-img convert {} failed: {e}", disk.label))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("Copying {} failed: {}", disk.label, String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// Copy all disks, holding the guest as `mode` asks for, and undo the hold
+/// whatever happens in between.
+async fn copy_vm_disks(id: u32, mode: &str, disks: &[DiskCopy]) -> Result<(), String> {
+    let live = crate::kvm::read_running_pid(id).is_some();
+    let paused_by_user = live && crate::kvm::is_vm_paused(id);
+    if live && mode == "snapshot" {
+        // Point-in-time copy by QEMU itself, one quiesce for all disks.
+        let drives: Vec<String> = disks.iter().map(|d| d.drive_id.clone()).collect();
+        let frozen = !paused_by_user && qga_fsfreeze(id, true).await;
+        let guard = HoldGuard(Some(GuestHold::FsFrozen(id, drives)));
+        for disk in disks {
+            qmp_run_drive_backup(id, &disk.drive_id, &disk.target)
+                .await
+                .map_err(|e| format!("Live copy of {} failed: {e}", disk.label))?;
+        }
+        if frozen {
+            guard.finish().await?;
+        } else {
+            guard.disarm();
+        }
+        return Ok(());
+    }
+
+    let hold = if !live || paused_by_user {
+        HoldGuard(None)
+    } else if mode == "stop" {
+        shutdown_guest_for_backup(id, GUEST_SHUTDOWN_TIMEOUT).await?
+    } else {
+        let guard = HoldGuard(Some(GuestHold::Paused(id)));
+        crate::kvm::qmp_simple_action(id, "pause").await.map_err(|e| format!("Could not pause VM {id}: {e}"))?;
+        guard
+    };
+    let must_stay_paused = crate::kvm::read_running_pid(id).is_some();
+    let mut copied = Ok(());
+    for disk in disks {
+        if must_stay_paused && !matches!(crate::kvm::qmp_vcpus_running(id).await, Ok(false)) {
+            copied = Err(format!("VM {id} is not paused; its disks cannot be copied consistently"));
+            break;
+        }
+        copied = convert_disk(disk, must_stay_paused).await;
+        if copied.is_err() {
+            break;
+        }
+    }
+    if copied.is_ok() && must_stay_paused && !matches!(crate::kvm::qmp_vcpus_running(id).await, Ok(false)) {
+        copied = Err(format!("VM {id} was resumed while its disks were copied; the copy is not consistent"));
+    }
+    match (copied, hold.finish().await) {
+        (copied, Ok(())) => copied,
+        (Ok(()), Err(e)) => Err(format!("VM {id} could not be brought back after the copy: {e}")),
+        (Err(c), Err(e)) => Err(format!("{c}; VM {id} could not be brought back either: {e}")),
+    }
+}
+
 pub async fn create_vm_backup_opts(
     id: u32,
     target_storage: Option<&str>,
@@ -646,170 +866,89 @@ pub async fn create_vm_backup_opts(
     fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
     let cfg_path = vm_config_path(id);
     let vm_cfg = get_vm_config(id)?;
-    let disk = if !vm_cfg.volume_uri.is_empty() {
-        PathBuf::from(&vm_cfg.volume_uri)
-    } else {
-        vm_disk_path_for(id, &vm_cfg.storage)
-    };
-    if !cfg_path.exists() {
-        return Err(format!("VM {id} config not found"));
-    }
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts = now_secs();
     let (flag, ext) = if compression == "gzip" { ("-z", "tar.gz") } else { ("--zstd", "tar.zst") };
     let archive_name = format!("cero-backup-vm-{id}-{ts}.{ext}");
     let archive_path = bdir.join(&archive_name);
 
-    let was_running = crate::kvm::list_vms()
-        .ok()
-        .and_then(|l| l.into_iter().find(|v| v.config.id == id))
-        .map(|v| v.status == "running")
-        .unwrap_or(false);
-
-    if was_running && mode == "stop" {
-        let _ = crate::kvm::qmp_shutdown(id).await;
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        let _ = crate::kvm::stop_vm(id, false);
-    } else if was_running && mode == "suspend" {
-        let _ = crate::kvm::qmp_simple_action(id, "pause").await;
+    let stage = WorkDir::new(&format!("cero-bak-vm-{id}"))?;
+    for sub in ["vms", "images"] {
+        fs::create_dir(stage.path().join(sub)).map_err(|e| e.to_string())?;
     }
+    let mut tar_members = vec![format!("vms/{id}.json"), format!("images/vm-{id}.qcow2")];
+    fs::copy(&cfg_path, stage.path().join(&tar_members[0])).map_err(|e| format!("copy VM config failed: {e}"))?;
 
-    let stage = PathBuf::from(format!("/var/tmp/cero-bak-vm-{id}-{ts}"));
-    let _ = fs::create_dir_all(stage.join("vms"));
-    let _ = fs::create_dir_all(stage.join("images"));
-    let _ = fs::copy(&cfg_path, stage.join(format!("vms/{id}.json")));
-    let staged_qcow2 = stage.join(format!("images/vm-{id}.qcow2"));
-
-    let mut extra_targets: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
-    for (z_idx, _) in vm_cfg.extra_disks.iter().enumerate() {
-        let d_idx = z_idx + 1;
-        if vm_cfg.extra_disk_meta.get(z_idx).map(|m| !m.backup).unwrap_or(false) {
-            continue;
-        }
-        let meta = vm_cfg.extra_disk_meta.get(z_idx);
-        let src_extra = if let Some(uri) = meta.map(|m| m.volume_uri.trim()).filter(|s| !s.is_empty()) {
-            PathBuf::from(uri)
-        } else {
-            let (st, _) = crate::kvm::extra_disk_storage_and_bus(&vm_cfg, z_idx);
-            crate::kvm::vm_extra_disk_path_for(id, d_idx, &st)
-        };
-        if src_extra.exists() {
-            extra_targets.push((d_idx, src_extra, stage.join(format!("images/vm-{id}-disk-{d_idx}.qcow2"))));
-        }
-    }
-
-    // Live point-in-time QMP drive-backup when VM is running in snapshot mode (single quiesce across primary + extra disks)
-    let mut used_qmp_backup = false;
-    if was_running && mode == "snapshot" {
-        let frozen = qga_fsfreeze(id, true).await;
-        let dev_id = match vm_cfg.disk_bus.as_str() {
+    let (source, format) = if !vm_cfg.volume_uri.is_empty() {
+        (vm_cfg.volume_uri.clone(), "raw")
+    } else {
+        (vm_disk_path_for(id, &vm_cfg.storage).to_string_lossy().to_string(), "qcow2")
+    };
+    let mut disks = vec![DiskCopy {
+        label: "primary disk".into(),
+        drive_id: match vm_cfg.disk_bus.as_str() {
             "scsi" => "drive-scsi0",
             "sata" => "drive-sata0",
             _ => "drive-virtio0",
+        }
+        .into(),
+        source,
+        format,
+        target: stage.path().join(&tar_members[1]),
+    }];
+    for z_idx in 0..vm_cfg.extra_disks.len() {
+        if vm_cfg.extra_disk_meta.get(z_idx).map(|m| !m.backup).unwrap_or(false) {
+            continue;
+        }
+        let d_idx = z_idx + 1;
+        // Without an image the VM runs without this disk as well.
+        let Some((source, format)) = crate::kvm::extra_disk_source(id, &vm_cfg, z_idx) else {
+            eprintln!("Backup of VM {id}: extra disk {d_idx} has no image, skipped");
+            continue;
         };
-        let qmp_res = qmp_run_drive_backup(id, dev_id, &staged_qcow2).await;
-        let mut extra_res: Result<(), String> = Ok(());
-        if qmp_res.is_ok() {
-            for (d_idx, _, staged_extra) in &extra_targets {
-                let extra_dev = format!("drive-extra{d_idx}");
-                if let Err(e) = qmp_run_drive_backup(id, &extra_dev, staged_extra).await {
-                    extra_res = Err(format!("Live QMP backup failed on extra disk {d_idx}: {e}"));
-                    break;
-                }
-            }
-        }
-        if frozen {
-            let _ = qga_fsfreeze(id, false).await;
-        }
-        qmp_res?;
-        extra_res?;
-        used_qmp_backup = true;
+        let member = format!("images/vm-{id}-disk-{d_idx}.qcow2");
+        disks.push(DiskCopy {
+            label: format!("extra disk {d_idx}"),
+            drive_id: format!("drive-extra{d_idx}"),
+            source,
+            format,
+            target: stage.path().join(&member),
+        });
+        tar_members.push(member);
     }
 
-    if !used_qmp_backup {
-        if disk.exists() {
-            let conv = tokio::process::Command::new("qemu-img")
-                .args([
-                    "convert",
-                    "-O",
-                    "qcow2",
-                    &disk.to_string_lossy(),
-                    &staged_qcow2.to_string_lossy(),
-                ])
-                .output()
-                .await
-                .map_err(|e| format!("qemu-img convert primary failed: {e}"))?;
-            if !conv.status.success() {
-                let _ = fs::remove_dir_all(&stage);
-                return Err(String::from_utf8_lossy(&conv.stderr).trim().to_string());
-            }
-        }
-        for (d_idx, src_extra, staged_extra) in &extra_targets {
-            let conv = tokio::process::Command::new("qemu-img")
-                .args([
-                    "convert", "-O", "qcow2",
-                    &src_extra.to_string_lossy(),
-                    &staged_extra.to_string_lossy(),
-                ])
-                .output()
-                .await
-                .map_err(|e| format!("qemu-img convert extra disk {d_idx} failed: {e}"))?;
-            if !conv.status.success() {
-                let _ = fs::remove_dir_all(&stage);
-                return Err(format!("Backup conversion failed on extra disk {d_idx}: {}", String::from_utf8_lossy(&conv.stderr).trim()));
-            }
-        }
-    }
-
-    let mut tar_members = vec![
-        format!("vms/{id}.json"),
-        format!("images/vm-{id}.qcow2"),
-    ];
     let efivars_q = crate::kvm::vm_efivars_path(id);
     let efivars_raw = crate::kvm::vm_efivars_legacy_path(id);
     if efivars_q.is_file() {
         let member = format!("vms/vm-{id}-efivars.qcow2");
-        if fs::copy(&efivars_q, stage.join(&member)).is_ok() {
+        if fs::copy(&efivars_q, stage.path().join(&member)).is_ok() {
             tar_members.push(member);
         }
     } else if efivars_raw.is_file() {
         let member = format!("vms/vm-{id}-efivars.fd");
-        if fs::copy(&efivars_raw, stage.join(&member)).is_ok() {
+        if fs::copy(&efivars_raw, stage.path().join(&member)).is_ok() {
             tar_members.push(member);
         }
     }
-    for (d_idx, _, staged_extra) in &extra_targets {
-        if staged_extra.exists() {
-            tar_members.push(format!("images/vm-{id}-disk-{d_idx}.qcow2"));
-        }
-    }
 
-    if was_running && mode == "suspend" {
-        let _ = crate::kvm::qmp_simple_action(id, "resume").await;
-    } else if was_running && mode == "stop" {
-        let _ = crate::kvm::start_vm(id);
-    }
+    copy_vm_disks(id, mode, &disks).await?;
 
-    let archive_s = archive_path.to_string_lossy().to_string();
-    let stage_s = stage.to_string_lossy().to_string();
-    let mut tar_args: Vec<&str> = vec![flag, "-cf", archive_s.as_str(), "-C", stage_s.as_str()];
-    for m in &tar_members {
-        tar_args.push(m.as_str());
-    }
+    let unfinished = RemoveOnDrop::new(&archive_path);
     let out = tokio::process::Command::new("tar")
-        .args(&tar_args)
+        .args([flag, "-cf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(stage.path())
+        .args(&tar_members)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| format!("tar backup failed: {e}"))?;
-    let _ = fs::remove_dir_all(&stage);
-
+    drop(stage);
     if !out.status.success() {
-        let _ = fs::remove_file(&archive_path);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    unfinished.keep();
     // Record the integrity baseline immediately; a backup without a
     // checksum cannot be verified later. Failure fails the job (the
     // archive stays on disk for inspection, retention is not pruned).
@@ -821,6 +960,33 @@ pub async fn create_vm_backup_opts(
             .map_err(|e| format!("checksum task failed: {e}"))??;
     }
     Ok(archive_name)
+}
+
+/// Mount a container image privately at `<temp dir>/<rel>`. An image that is
+/// in use is reached through its loop device: that shares the live file system
+/// instead of reading a stale second copy, and never follows paths inside the
+/// container.
+async fn mount_image_for_backup(image: &str, rel: &str) -> Result<MountedVolume, String> {
+    if !Path::new(image).is_file() {
+        return Err("image file not found".into());
+    }
+    let (image, rel) = (image.to_string(), rel.to_string());
+    tokio::task::spawn_blocking(move || match crate::lxc::find_loop_for_file(&image) {
+        Some(dev) => MountedVolume::mount_shared(&dev, &rel),
+        None => MountedVolume::mount(&image, &rel, "loop,ro"),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Kernel and runtime directories left out of a live container backup, unless
+/// a volume is mounted below one of them (tar applies excludes to it too).
+fn live_ct_excludes(volume_paths: &[&str]) -> Vec<String> {
+    ["proc", "sys", "dev", "run"]
+        .iter()
+        .filter(|top| !volume_paths.iter().any(|p| p.split('/').next() == Some(**top)))
+        .map(|top| format!("--exclude=./{top}/*"))
+        .collect()
 }
 
 pub async fn create_ct_backup(name: &str) -> Result<String, String> {
@@ -1010,7 +1176,9 @@ pub async fn create_ct_backup_opts(
         }
     }
     for (i, (mp_src, mp_rel)) in raw_mps.iter().enumerate() {
-        let mgb = fs::metadata(mp_src).map(|m| (m.len() / (1024 * 1024 * 1024)).max(1)).unwrap_or(8);
+        let mgb = fs::metadata(mp_src)
+            .map(|m| m.len().div_ceil(1024 * 1024 * 1024).max(1))
+            .map_err(|e| format!("Volume mp{i} ({mp_src}) cannot be included in the backup: {e}"))?;
         pct_conf.push_str(&format!("mp{i}: local:ct-{clean}-mp{i}.raw,mp=/{mp_rel},size={mgb}G\n"));
     }
 
@@ -1020,11 +1188,11 @@ pub async fn create_ct_backup_opts(
     let archive_name = format!("vzdump-lxc-{clean}-{ts}.{ext}");
     let archive_path = bdir.join(&archive_name);
 
-    let meta_stage = PathBuf::from(format!("/var/tmp/cero-ctbak-meta-{clean}-{ts}"));
-    let _ = fs::create_dir_all(meta_stage.join("etc/vzdump"));
-    let _ = fs::write(meta_stage.join("etc/vzdump/pct.conf"), pct_conf);
+    let meta_stage = WorkDir::new(&format!("cero-ctbak-{clean}"))?;
+    let vz_dir = meta_stage.path().join("etc/vzdump");
+    fs::create_dir_all(&vz_dir).map_err(|e| e.to_string())?;
+    fs::write(vz_dir.join("pct.conf"), pct_conf).map_err(|e| e.to_string())?;
 
-    let mut tmp_mnt: Option<PathBuf> = None;
     let pid_opt = tokio::process::Command::new("lxc-info")
         .args(["-n", &clean, "-pH"])
         .output()
@@ -1033,87 +1201,61 @@ pub async fn create_ct_backup_opts(
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
         .filter(|p| *p > 1 && Path::new(&format!("/proc/{p}/root")).exists());
     let running_ct = pid_opt.is_some();
-    let mut mounted_mps: Vec<PathBuf> = Vec::new();
+    let mut root_mount: Option<MountedVolume> = None;
     let src_root = if let Some(pid) = pid_opt {
         PathBuf::from(format!("/proc/{pid}/root"))
     } else if rootfs_path.ends_with(".raw") {
-        let mnt = PathBuf::from(format!("/var/tmp/cero-ctbak-mnt-{clean}-{ts}"));
-        let _ = fs::create_dir_all(&mnt);
-        let mnt_str = mnt.to_string_lossy().to_string();
-        let st = tokio::process::Command::new("mount")
-            .args(["-o", "loop,ro", rootfs_path.as_str(), mnt_str.as_str()])
-            .status()
+        let mounted = mount_image_for_backup(&rootfs_path, "")
             .await
-            .map_err(|e| format!("mount raw for backup failed: {e}"))?;
-        if !st.success() {
-            let _ = fs::remove_dir_all(&meta_stage);
-            let _ = fs::remove_dir(&mnt);
-            return Err(format!("Failed mounting {rootfs_path} read-only for CT backup"));
-        }
-        for (mp_src, mp_rel) in &raw_mps {
-            let mp_mnt = mnt.join(mp_rel);
-            if mp_mnt.is_dir() && Path::new(mp_src).is_file() {
-                if tokio::process::Command::new("mount")
-                    .args(["-o", "loop,ro", mp_src.as_str(), &mp_mnt.to_string_lossy()])
-                    .status()
-                    .await
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-                {
-                    mounted_mps.push(mp_mnt);
-                }
-            }
-        }
-        tmp_mnt = Some(mnt.clone());
-        mnt
+            .map_err(|e| format!("Failed mounting {rootfs_path} read-only for CT backup: {e}"))?;
+        root_mount.insert(mounted).base().to_path_buf()
     } else {
         PathBuf::from(&rootfs_path)
     };
+    // The rootfs pass stays on one file system, so every extra volume is
+    // mounted privately and added by name.
+    let mut volumes: Vec<(MountedVolume, String)> = Vec::new();
+    for (i, (mp_src, mp_rel)) in raw_mps.iter().enumerate() {
+        let mounted = mount_image_for_backup(mp_src, mp_rel)
+            .await
+            .map_err(|e| format!("Volume mp{i} ({mp_src}) cannot be included in the backup: {e}"))?;
+        volumes.push((mounted, format!("./{mp_rel}")));
+    }
 
-    let archive_str = archive_path.to_string_lossy().to_string();
-    let meta_str = meta_stage.to_string_lossy().to_string();
-    let root_str = src_root.to_string_lossy().to_string();
-    let mut t_args: Vec<&str> = vec!["--numeric-owner"];
-    if mounted_mps.is_empty() {
-        t_args.push("--one-file-system");
-    }
+    let mp_paths: Vec<&str> = raw_mps.iter().map(|(_, rel)| rel.as_str()).collect();
+    let mut tar = tokio::process::Command::new("tar");
+    tar.args(["--numeric-owner", "--one-file-system"]);
     if running_ct {
-        t_args.extend(["--exclude=./proc/*", "--exclude=./sys/*", "--exclude=./dev/*", "--exclude=./run/*"]);
+        tar.args(live_ct_excludes(&mp_paths));
     }
-    t_args.extend([
-        flag, "-cf", archive_str.as_str(),
-        "-C", meta_str.as_str(), "./etc/vzdump/pct.conf",
-        "-C", root_str.as_str(), ".",
-    ]);
-    let suspended = running_ct && mode == "suspend";
-    if suspended {
+    tar.args([flag, "-cf"]).arg(&archive_path);
+    tar.arg("-C").arg(meta_stage.path()).arg("./etc/vzdump/pct.conf");
+    tar.arg("-C").arg(&src_root).arg(".");
+    for (mounted, member) in &volumes {
+        tar.arg("-C").arg(mounted.base()).arg(member);
+    }
+
+    let mut freeze = HoldGuard(None);
+    if running_ct && mode == "suspend" {
+        freeze.0 = Some(GuestHold::CtFrozen(clean.clone()));
         let _ = tokio::process::Command::new("lxc-freeze").args(["-n", &clean]).status().await;
     }
-    let out = tokio::process::Command::new("tar")
-        .args(&t_args)
-        .output()
-        .await;
-    if suspended {
-        let _ = tokio::process::Command::new("lxc-unfreeze").args(["-n", &clean]).status().await;
-    }
+    let unfinished = RemoveOnDrop::new(&archive_path);
+    let out = tar.kill_on_drop(true).output().await;
+    let thawed = freeze.finish().await;
+    drop(volumes);
+    drop(root_mount);
+    drop(meta_stage);
     let out = out.map_err(|e| format!("tar ct backup failed: {e}"))?;
 
-    for mp in mounted_mps.into_iter().rev() {
-        let _ = tokio::process::Command::new("umount").arg(&mp).status().await;
-    }
-    if let Some(mnt) = tmp_mnt {
-        let _ = tokio::process::Command::new("umount").arg(&mnt).status().await;
-        let _ = fs::remove_dir(&mnt);
-    }
-    let _ = fs::remove_dir_all(&meta_stage);
-
     if !out.status.success() && out.status.code() != Some(1) {
-        let _ = fs::remove_file(&archive_path);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     if out.status.code() == Some(1) {
         eprintln!("Warning: tar exited with code 1 (files changed during live CT backup '{}')", clean);
     }
+    thawed.map_err(|e| format!("Container {clean} could not be unfrozen after the backup: {e}"))?;
+    unfinished.keep();
     // Record the integrity baseline immediately; a backup without a
     // checksum cannot be verified later. Failure fails the job (the
     // archive stays on disk for inspection, retention is not pruned).
@@ -1137,6 +1279,10 @@ pub struct RestoreOptions {
     pub disk_gb: Option<u64>,
     #[serde(default)]
     pub force: Option<bool>,
+    /// Restore on behalf of an Administrator. Never read from a request; the
+    /// caller sets it after checking the role.
+    #[serde(skip)]
+    pub trusted: bool,
 }
 
 pub async fn restore_backup(name: &str) -> Result<String, String> {
@@ -1208,6 +1354,295 @@ pub async fn restore_backup_opts_ext(
     restore_backup_from_path(&archive_path, &clean, opts).await
 }
 
+/// Archives come from outside. Only plain files and directories are expected
+/// in one; a link could point at any file of the host.
+fn reject_special_files(dir: &Path) -> Result<(), String> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+            let meta = entry.path().symlink_metadata().map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if !meta.is_file() {
+                return Err(format!(
+                    "Refusing backup archive: '{}' is not a regular file",
+                    entry.file_name().to_string_lossy()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A disk image in a backup is always self-contained. One that refers to
+/// another file (backing file, external data file) would expose that file of
+/// this host to the guest.
+async fn check_restored_image(image: &Path) -> Result<(), String> {
+    let out = tokio::process::Command::new("qemu-img")
+        .args(["info", "-f", "qcow2", "--output=json"])
+        .arg(image)
+        .output()
+        .await
+        .map_err(|e| format!("qemu-img info failed: {e}"))?;
+    let name = image.file_name().unwrap_or_default().to_string_lossy();
+    if !out.status.success() {
+        return Err(format!("Invalid disk image {name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let info: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("qemu-img info: {e}"))?;
+    let external = info.get("backing-filename").is_some()
+        || info.get("full-backing-filename").is_some()
+        || info.pointer("/format-specific/data/data-file").is_some();
+    if external {
+        return Err(format!("Refusing disk image {name}: it refers to another file"));
+    }
+    Ok(())
+}
+
+async fn restore_vm_archive(
+    archive_path: &Path,
+    clean: &str,
+    zflag: &str,
+    opts: RestoreOptions,
+) -> Result<(String, Option<u32>), String> {
+    let work = WorkDir::new("cero-vmrest")?;
+    let stage = work.path();
+    let out = tokio::process::Command::new("tar")
+        .args([zflag, "--no-same-owner", "--no-same-permissions", "-xf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(stage)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("tar restore failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    reject_special_files(stage)?;
+    let mut cfg = fs::read_dir(stage.join("vms"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+                .find_map(|p| serde_json::from_str::<crate::kvm::VmConfig>(&fs::read_to_string(p).ok()?).ok())
+        })
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("No VM config found in {clean}"))?;
+    let orig_id = cfg.id;
+    let new_id = opts.target_id.unwrap_or(orig_id);
+    if crate::kvm::read_running_pid(new_id).is_some() {
+        return Err(format!("Stop running VM {new_id} before restoring over it"));
+    }
+    if !opts.force.unwrap_or(false) {
+        if let Some(owner) = crate::kvm::guest_id_in_use(new_id) {
+            return Err(format!("Target VM ID {new_id} is already used by {owner} (enable force overwrite or choose another ID)"));
+        }
+    }
+    crate::kvm::sanitize_restored_config(&mut cfg, opts.trusted);
+    if let Some(n) = opts.target_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cfg.name = n.to_string();
+    }
+    if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
+        cfg.bridge = br;
+    }
+    if let Some(st) = opts.target_storage.as_deref().and_then(|s| crate::kvm::sanitize_tag(s).ok()) {
+        cfg.storage = st;
+    }
+    cfg.id = new_id;
+    cfg.vnc_port = 5900 + ((new_id % 900) as u16);
+
+    // Volumes named in the archive are only trusted when an Administrator
+    // restores over the VM they belong to.
+    let keep_volumes = opts.trusted && new_id == orig_id;
+    let mut provisioned = Vec::new();
+    if let Err(e) = restore_vm_images(stage, orig_id, &mut cfg, keep_volumes, &mut provisioned).await {
+        for uri in &provisioned {
+            crate::storage_pools::destroy_block_volume(uri);
+        }
+        return Err(e);
+    }
+    let src_efi_q = stage.join(format!("vms/vm-{orig_id}-efivars.qcow2"));
+    let src_efi_raw = stage.join(format!("vms/vm-{orig_id}-efivars.fd"));
+    if src_efi_q.is_file() {
+        check_restored_image(&src_efi_q).await?;
+        let _ = fs::copy(&src_efi_q, crate::kvm::vm_efivars_path(new_id));
+    } else if src_efi_raw.is_file() {
+        let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
+    }
+    fs::write(vm_config_path(new_id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    Ok((format!("Restored VM {new_id} ('{}') from {clean}", cfg.name), Some(new_id)))
+}
+
+/// Move the unpacked images onto `cfg.storage` and point the config at them.
+/// New block volumes are listed in `provisioned`.
+async fn restore_vm_images(
+    stage: &Path,
+    orig_id: u32,
+    cfg: &mut crate::kvm::VmConfig,
+    keep_volumes: bool,
+    provisioned: &mut Vec<String>,
+) -> Result<(), String> {
+    let new_id = cfg.id;
+    let storage = cfg.storage.clone();
+    let primary = stage.join(format!("images/vm-{orig_id}.qcow2"));
+    if primary.exists() {
+        cfg.volume_uri = place_restored_image(
+            &primary,
+            &storage,
+            &format!("vm-{new_id}-disk-0"),
+            cfg.disk_gb,
+            &vm_disk_path_for(new_id, &storage),
+            provisioned,
+        )
+        .await?;
+    } else if !keep_volumes {
+        cfg.volume_uri.clear();
+    }
+    for (z_idx, size_gb) in cfg.extra_disks.clone().into_iter().enumerate() {
+        let d_idx = z_idx + 1;
+        let image = stage.join(format!("images/vm-{orig_id}-disk-{d_idx}.qcow2"));
+        let restored = if image.exists() {
+            let uri = place_restored_image(
+                &image,
+                &storage,
+                &format!("vm-{new_id}-disk-{d_idx}"),
+                size_gb,
+                &crate::kvm::vm_extra_disk_path_for(new_id, d_idx, &storage),
+                provisioned,
+            )
+            .await?;
+            Some(uri)
+        } else {
+            None
+        };
+        while restored.is_some() && cfg.extra_disk_meta.len() <= z_idx {
+            cfg.extra_disk_meta.push(crate::kvm::ExtraDiskMeta::default());
+        }
+        let Some(m) = cfg.extra_disk_meta.get_mut(z_idx) else { continue };
+        match restored {
+            Some(uri) => {
+                m.volume_uri = uri;
+                m.storage = storage.clone();
+            }
+            // Excluded from the backup: the disk stays where it was.
+            None if keep_volumes => {}
+            None => {
+                m.volume_uri.clear();
+                m.storage = storage.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns the volume URI on block storage, or "" for an image file.
+async fn place_restored_image(
+    image: &Path,
+    storage: &str,
+    volume: &str,
+    size_gb: u64,
+    file_target: &Path,
+    provisioned: &mut Vec<String>,
+) -> Result<String, String> {
+    check_restored_image(image).await?;
+    let Some(uri) = crate::storage_pools::provision_block_volume(storage, volume, size_gb.max(1))? else {
+        if let Some(parent) = file_target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::rename(image, file_target).is_err() {
+            fs::copy(image, file_target).map_err(|e| format!("copy {volume} failed: {e}"))?;
+        }
+        return Ok(String::new());
+    };
+    provisioned.push(uri.clone());
+    let conv = tokio::process::Command::new("qemu-img")
+        .args(["convert", "-f", "qcow2", "-O", "raw"])
+        .arg(image)
+        .arg(&uri)
+        .output()
+        .await
+        .map_err(|e| format!("restore of {volume} failed: {e}"))?;
+    if !conv.status.success() {
+        return Err(format!("restore of {volume} failed: {}", String::from_utf8_lossy(&conv.stderr).trim()));
+    }
+    Ok(uri)
+}
+
+/// The one container directory a legacy archive holds.
+fn legacy_ct_archive_name(listing: &str) -> Result<String, String> {
+    let mut names: Vec<&str> = listing
+        .lines()
+        .map(|l| l.trim_start_matches("./"))
+        .filter_map(|l| l.split('/').next())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    match names.as_slice() {
+        [one] => crate::kvm::sanitize_tag(one).map_err(|_| format!("Unexpected entry '{one}' in container archive")),
+        _ => Err("Container archive must hold exactly one container directory".into()),
+    }
+}
+
+/// Early `cero-backup-ct-*` archives carry the raw LXC config, which can run
+/// anything on the host, so only an Administrator may restore one.
+async fn restore_legacy_ct_archive(
+    archive_path: &Path,
+    clean: &str,
+    zflag: &str,
+    opts: RestoreOptions,
+) -> Result<(String, Option<u32>), String> {
+    if !opts.trusted {
+        return Err(format!("Administrator role required to restore {clean}: this archive format contains the raw container configuration"));
+    }
+    let list = tokio::process::Command::new("tar")
+        .args([zflag, "--quoting-style=literal", "-tf"])
+        .arg(archive_path)
+        .output()
+        .await
+        .map_err(|e| format!("tar ct restore failed: {e}"))?;
+    if !list.status.success() {
+        return Err(String::from_utf8_lossy(&list.stderr).trim().to_string());
+    }
+    let name = legacy_ct_archive_name(&String::from_utf8_lossy(&list.stdout))?;
+    let target = Path::new("/var/lib/lxc").join(&name);
+    if crate::lxc::is_ct_running_live(&name) {
+        return Err(format!("Stop running container '{name}' before restoring over it"));
+    }
+    let exists = target.symlink_metadata().is_ok();
+    if exists && !opts.force.unwrap_or(false) {
+        return Err(format!("Container '{name}' already exists (enable force overwrite or destroy it first)"));
+    }
+    // Unpack next to the target, so a broken archive leaves the old one alone.
+    fs::create_dir_all("/var/lib/lxc").map_err(|e| e.to_string())?;
+    let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".cero-ctrest")?;
+    let out = tokio::process::Command::new("tar")
+        .args(["--numeric-owner", zflag, "-xf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(work.path())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("tar ct restore failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    if exists {
+        fs::rename(&target, work.path().join(".replaced")).map_err(|e| format!("replace '{name}' failed: {e}"))?;
+    }
+    if let Err(e) = fs::rename(work.path().join(&name), &target) {
+        if exists {
+            let _ = fs::rename(work.path().join(".replaced"), &target);
+        }
+        return Err(format!("restore '{name}' failed: {e}"));
+    }
+    Ok((format!("Restored LXC backup {clean}"), opts.target_id))
+}
+
 async fn restore_backup_from_path(
     archive_path_ref: &Path,
     logical_name: &str,
@@ -1217,16 +1652,9 @@ async fn restore_backup_from_path(
     let clean = logical_name.to_string();
 
     if clean.ends_with(".vma") || clean.ends_with(".vma.zst") || clean.ends_with(".vma.gz") || clean.ends_with(".vma.lzo") {
-        let msg = restore_proxmox_vma(&archive_path, &clean, opts.target_id).await?;
-        let mut restored_id = opts.target_id;
+        let (msg, vmid) = restore_proxmox_vma(&archive_path, &clean, opts.target_id).await?;
         // Apply post-restore overrides if requested
-        let target_vm = if let Some(tid) = opts.target_id {
-            get_vm_config(tid).ok()
-        } else {
-            list_vms().ok().and_then(|mut l| l.pop()).map(|v| v.config)
-        };
-        if let Some(mut cfg) = target_vm {
-            restored_id = Some(cfg.id);
+        if let Ok(mut cfg) = get_vm_config(vmid) {
             if let Some(n) = opts.target_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 cfg.name = n.to_string();
             }
@@ -1238,152 +1666,15 @@ async fn restore_backup_from_path(
                 let _ = crate::kvm::move_vm_disk(cfg.id, dst_st);
             }
         }
-        return Ok((msg, restored_id));
+        return Ok((msg, Some(vmid)));
     }
 
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
     if clean.starts_with("cero-backup-vm-") {
-        let ts = now_secs();
-        let stage = PathBuf::from(format!("/var/tmp/cero-vmrest-{ts}"));
-        fs::create_dir_all(&stage).map_err(|e| format!("mkdir stage failed: {e}"))?;
-        let out = tokio::process::Command::new("tar")
-            .args([zflag, "-xf", &archive_path.to_string_lossy(), "-C", &stage.to_string_lossy()])
-            .output()
-            .await
-            .map_err(|e| format!("tar restore failed: {e}"))?;
-        if !out.status.success() {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        let mut cfg_opt: Option<crate::kvm::VmConfig> = None;
-        if let Ok(entries) = fs::read_dir(stage.join("vms")) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("json") {
-                    if let Ok(raw) = fs::read_to_string(&p) {
-                        if let Ok(c) = serde_json::from_str::<crate::kvm::VmConfig>(&raw) {
-                            cfg_opt = Some(c);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let Some(mut cfg) = cfg_opt else {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(format!("No VM config found in {clean}"));
-        };
-        let orig_id = cfg.id;
-        let new_id = opts.target_id.unwrap_or(orig_id);
-        if crate::kvm::read_running_pid(new_id).is_some() {
-            let _ = fs::remove_dir_all(&stage);
-            return Err(format!("Stop running VM {new_id} before restoring over it"));
-        }
-        if !opts.force.unwrap_or(false) {
-            if let Some(owner) = crate::kvm::guest_id_in_use(new_id) {
-                let _ = fs::remove_dir_all(&stage);
-                return Err(format!("Target VM ID {new_id} is already used by {owner} (enable force overwrite or choose another ID)"));
-            }
-        }
-        if let Some(n) = opts.target_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            cfg.name = n.to_string();
-        }
-        if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
-            cfg.bridge = br;
-        }
-        let dst_storage = opts
-            .target_storage
-            .as_deref()
-            .and_then(|s| crate::kvm::sanitize_tag(s).ok())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| if cfg.storage.is_empty() { "local".into() } else { cfg.storage.clone() });
-        cfg.id = new_id;
-        cfg.storage = dst_storage.clone();
-        cfg.vnc_port = 5900 + ((new_id % 900) as u16);
-
-        let src_primary = stage.join(format!("images/vm-{orig_id}.qcow2"));
-        let dst_primary = vm_disk_path_for(new_id, &dst_storage);
-        if let Some(par) = dst_primary.parent() {
-            let _ = fs::create_dir_all(par);
-        }
-        if src_primary.exists() {
-            if let Some(blk_uri) = crate::storage_pools::provision_block_volume(&dst_storage, &format!("vm-{new_id}-disk-0"), cfg.disk_gb.max(1))? {
-                let conv = tokio::process::Command::new("qemu-img")
-                    .args(["convert", "-O", "raw", &src_primary.to_string_lossy(), &blk_uri])
-                    .output()
-                    .await
-                    .map_err(|e| format!("restore primary block volume failed: {e}"))?;
-                if !conv.status.success() {
-                    crate::storage_pools::destroy_block_volume(&blk_uri);
-                    let _ = fs::remove_dir_all(&stage);
-                    return Err(String::from_utf8_lossy(&conv.stderr).trim().to_string());
-                }
-                cfg.volume_uri = blk_uri;
-            } else {
-                cfg.volume_uri.clear();
-                if fs::rename(&src_primary, &dst_primary).is_err() {
-                    fs::copy(&src_primary, &dst_primary).map_err(|e| format!("copy primary disk failed: {e}"))?;
-                }
-            }
-        }
-        for (z_idx, sz_gb) in cfg.extra_disks.clone().into_iter().enumerate() {
-            let d_idx = z_idx + 1;
-            let src_ext = stage.join(format!("images/vm-{orig_id}-disk-{d_idx}.qcow2"));
-            if src_ext.exists() {
-                if let Some(blk_uri) = crate::storage_pools::provision_block_volume(&dst_storage, &format!("vm-{new_id}-disk-{d_idx}"), sz_gb.max(1))? {
-                    let conv = tokio::process::Command::new("qemu-img")
-                        .args(["convert", "-O", "raw", &src_ext.to_string_lossy(), &blk_uri])
-                        .output()
-                        .await
-                        .map_err(|e| format!("restore extra block volume failed: {e}"))?;
-                    if conv.status.success() {
-                        if let Some(m) = cfg.extra_disk_meta.get_mut(z_idx) {
-                            m.volume_uri = blk_uri;
-                        }
-                    } else {
-                        crate::storage_pools::destroy_block_volume(&blk_uri);
-                    }
-                } else {
-                    let dst_ext = crate::kvm::vm_extra_disk_path_for(new_id, d_idx, &dst_storage);
-                    if let Some(par) = dst_ext.parent() {
-                        let _ = fs::create_dir_all(par);
-                    }
-                    if fs::rename(&src_ext, &dst_ext).is_err() {
-                        let _ = fs::copy(&src_ext, &dst_ext);
-                    }
-                    if let Some(m) = cfg.extra_disk_meta.get_mut(z_idx) {
-                        m.volume_uri.clear();
-                    }
-                }
-            }
-            if let Some(m) = cfg.extra_disk_meta.get_mut(z_idx) {
-                m.storage = dst_storage.clone();
-            }
-        }
-        let src_efi_q = stage.join(format!("vms/vm-{orig_id}-efivars.qcow2"));
-        let src_efi_raw = stage.join(format!("vms/vm-{orig_id}-efivars.fd"));
-        if src_efi_q.is_file() {
-            let _ = fs::copy(&src_efi_q, crate::kvm::vm_efivars_path(new_id));
-        } else if src_efi_raw.is_file() {
-            let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
-        }
-        let _ = fs::remove_dir_all(&stage);
-        fs::write(vm_config_path(new_id), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        return Ok((format!("Restored VM {new_id} ('{}') from {clean}", cfg.name), Some(new_id)));
+        return restore_vm_archive(&archive_path, &clean, zflag, opts).await;
     }
-
     if clean.starts_with("cero-backup-ct-") {
-        let _ = fs::create_dir_all("/var/lib/lxc");
-        let out = tokio::process::Command::new("tar")
-            .args(["--numeric-owner", zflag, "-xf", &archive_path.to_string_lossy(), "-C", "/var/lib/lxc"])
-            .output()
-            .await
-            .map_err(|e| format!("tar ct restore failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        return Ok((format!("Restored LXC backup {clean}"), opts.target_id));
+        return restore_legacy_ct_archive(&archive_path, &clean, zflag, opts).await;
     }
 
     // Proxmox vzdump-lxc-*.tar.{zst,gz,xz} or generic LXC rootfs archive
@@ -1413,6 +1704,7 @@ async fn restore_backup_from_path(
 
     // Try extracting directly into a sized sparse ext4 .raw loop image (falls back cleanly to dir rootfs)
     let mut used_raw = false;
+    let mut restore_volumes: Vec<RestoreVolume> = Vec::new();
     let mut final_disk_gb: Option<u64> = None;
     let target_extract_dir = if let Some(sz_gb) = target_gb {
         let alloc_gb = sz_gb.clamp(1, 4096);
@@ -1439,6 +1731,17 @@ async fn restore_backup_from_path(
         if ok_img {
             used_raw = true;
             final_disk_gb = Some(alloc_gb);
+            // Volumes can be larger than the rootfs: unpack straight into them.
+            match mount_restore_volumes(peek_pct.as_deref().unwrap_or(""), &tmp_mnt, &images_dir, &ct_name).await {
+                Ok(list) => restore_volumes = list,
+                Err(e) => {
+                    let _ = tokio::process::Command::new("umount").arg(&tmp_mnt).status().await;
+                    let _ = fs::remove_dir(&tmp_mnt);
+                    let _ = fs::remove_file(&raw_img);
+                    let _ = fs::remove_dir_all(&ct_dir);
+                    return Err(e);
+                }
+            }
             tmp_mnt.clone()
         } else {
             let _ = fs::remove_file(&raw_img);
@@ -1464,6 +1767,11 @@ async fn restore_backup_from_path(
         .map_err(|e| format!("tar vzdump restore failed: {e}"))?;
 
     if !out.status.success() {
+        let raws: Vec<PathBuf> = restore_volumes.iter().map(|v| v.raw.clone()).collect();
+        while restore_volumes.pop().is_some() {}
+        for raw in raws {
+            let _ = fs::remove_file(raw);
+        }
         if used_raw {
             let _ = tokio::process::Command::new("umount").arg(&tmp_mnt).status().await;
             let _ = fs::remove_dir(&tmp_mnt);
@@ -1478,7 +1786,9 @@ async fn restore_backup_from_path(
         .ok()
         .or(peek_pct)
         .unwrap_or_default();
-    let _ = fs::remove_dir_all(target_extract_dir.join("etc/vzdump"));
+    if let Some(vz) = dir_inside(&target_extract_dir, "etc/vzdump") {
+        let _ = fs::remove_dir_all(vz);
+    }
 
     // Shift rootfs UIDs by +100000 only if not already unprivileged-shifted (< 100000)
     let is_unpriv_pct = pct_raw.lines().any(|l| {
@@ -1505,34 +1815,22 @@ async fn restore_backup_from_path(
 
     // Extract pct.conf mp0..mp7 directories into separate allocated .raw loop volumes before packing rootfs
     let mut restored_mp_lines: Vec<String> = Vec::new();
-    for line in pct_raw.lines() {
-        let t = line.trim();
-        for idx in 0..8usize {
-            let key = format!("mp{idx}:");
-            if let Some(rest) = t.strip_prefix(&key) {
-                let mut mp_rel = String::new();
-                let mut mp_gb = 8u64;
-                for kv in rest.split(',') {
-                    let kv = kv.trim();
-                    if let Some(m) = kv.strip_prefix("mp=") {
-                        mp_rel = m.trim().trim_start_matches('/').to_string();
-                    } else if let Some(sz) = kv.strip_prefix("size=") {
-                        if let Some(n) = sz.trim().strip_suffix('G').and_then(|s| s.parse::<u64>().ok()) {
-                            mp_gb = n.clamp(1, 4096);
-                        }
-                    }
+    for vol in parse_pct_volumes(&pct_raw) {
+        let mp_raw = images_dir.join(format!("ct-{ct_name}-mp{}.raw", vol.idx));
+        let filled = restore_volumes.iter().any(|v| v.raw == mp_raw)
+            || dir_inside(&target_extract_dir, &vol.path).is_some_and(|src| {
+                let packed = matches!(pack_dir_into_raw(&src, &mp_raw, vol.size_gb), Ok(true));
+                if packed {
+                    let _ = fs::create_dir_all(&src);
                 }
-                if !mp_rel.is_empty() && !mp_rel.contains("..") {
-                    let mp_src_dir = target_extract_dir.join(&mp_rel);
-                    let mp_raw = images_dir.join(format!("ct-{ct_name}-mp{idx}.raw"));
-                    if mp_src_dir.is_dir() && matches!(pack_dir_into_raw(&mp_src_dir, &mp_raw, mp_gb), Ok(true)) {
-                        let _ = fs::create_dir_all(&mp_src_dir);
-                        restored_mp_lines.push(format!("lxc.mount.entry = {} {mp_rel} ext4 loop,create=dir 0 0", mp_raw.display()));
-                    }
-                }
-            }
+                packed
+            });
+        if filled {
+            restored_mp_lines.push(format!("lxc.mount.entry = {} {} ext4 loop,create=dir 0 0", mp_raw.display(), vol.path));
         }
     }
+    // Innermost mount first.
+    while restore_volumes.pop().is_some() {}
 
     // Always pack directory rootfs into an isolated .raw ext4 loop disk so df -h and quota match CT disk size
     if !used_raw {
@@ -1664,6 +1962,107 @@ async fn restore_backup_from_path(
     Ok((format!("Restored LXC container '{ct_name}'{disk_note} from {clean}"), restored_ctid))
 }
 
+/// One `mpN` line of a pct.conf.
+#[derive(Debug, PartialEq, Eq)]
+struct PctVolume {
+    idx: usize,
+    /// Mount point below the container root, without leading slash.
+    path: String,
+    size_gb: u64,
+}
+
+fn parse_pct_volumes(pct_conf: &str) -> Vec<PctVolume> {
+    let mut out: Vec<PctVolume> = Vec::new();
+    for line in pct_conf.lines() {
+        let Some((key, rest)) = line.trim().split_once(':') else { continue };
+        let Some(idx) = key.strip_prefix("mp").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < 256) else {
+            continue;
+        };
+        let mut path = String::new();
+        let mut size_gb = 8;
+        for kv in rest.split(',').map(str::trim) {
+            if let Some(p) = kv.strip_prefix("mp=") {
+                path = p.trim().trim_matches('/').to_string();
+            } else if let Some(gb) = kv.strip_prefix("size=").and_then(parse_pct_size_gb) {
+                size_gb = gb.clamp(1, 4096);
+            }
+        }
+        let safe = !path.is_empty()
+            && !path.chars().any(|c| c.is_whitespace() || c.is_control())
+            && path.split('/').all(|seg| !matches!(seg, "" | "." | ".."));
+        if safe && !out.iter().any(|v| v.idx == idx || v.path == path) {
+            out.push(PctVolume { idx, path, size_gb });
+        }
+    }
+    out
+}
+
+/// `root/rel` when it is a real directory below `root`. The tree comes from
+/// an archive, so a link in it may lead anywhere on the host.
+fn dir_inside(root: &Path, rel: &str) -> Option<PathBuf> {
+    let root = fs::canonicalize(root).ok()?;
+    let dir = fs::canonicalize(root.join(rel)).ok()?;
+    (dir.is_dir() && dir != root && dir.starts_with(&root)).then_some(dir)
+}
+
+struct RestoreVolume {
+    raw: PathBuf,
+    _mount: crate::workdir::MountPoint,
+}
+
+/// Create the volumes of a container and mount them below its still empty
+/// rootfs. Outer mount points come first.
+async fn mount_restore_volumes(
+    pct_conf: &str,
+    rootfs: &Path,
+    images_dir: &Path,
+    ct_name: &str,
+) -> Result<Vec<RestoreVolume>, String> {
+    let mut volumes = parse_pct_volumes(pct_conf);
+    volumes.sort_by_key(|v| v.path.split('/').count());
+    let (rootfs, images_dir, ct_name) = (rootfs.to_path_buf(), images_dir.to_path_buf(), ct_name.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut out: Vec<RestoreVolume> = Vec::new();
+        for vol in &volumes {
+            let raw = images_dir.join(format!("ct-{ct_name}-mp{}.raw", vol.idx));
+            let res = (|| {
+                run_tool("truncate", &["-s", &format!("{}G", vol.size_gb), &raw.to_string_lossy()])?;
+                run_tool("mkfs.ext4", &["-q", "-F", "-m", "1", &raw.to_string_lossy()])?;
+                let target = rootfs.join(&vol.path);
+                fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+                crate::workdir::MountPoint::mount(&raw.to_string_lossy(), &target, "loop")
+            })();
+            match res {
+                Ok(mount) => out.push(RestoreVolume { raw, _mount: mount }),
+                Err(e) => {
+                    let mut raws: Vec<PathBuf> = out.iter().map(|v| v.raw.clone()).collect();
+                    raws.push(raw);
+                    while out.pop().is_some() {}
+                    for r in raws {
+                        let _ = fs::remove_file(r);
+                    }
+                    return Err(format!("Creating volume mp{} failed: {e}", vol.idx));
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn run_tool(program: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program}: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
 async fn peek_vzdump_pct_conf(archive_path: &Path) -> Option<String> {
     for member in ["./etc/vzdump/pct.conf", "etc/vzdump/pct.conf"] {
         let out = tokio::process::Command::new("tar")
@@ -1723,37 +2122,25 @@ fn pack_dir_into_raw(src_dir: &Path, raw_img: &Path, size_gb: u64) -> Result<boo
     }
 }
 
+/// `8G`, `512M`, `1.5T` in whole GiB, rounded up.
+fn parse_pct_size_gb(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let (num, factor) = match s.chars().last()? {
+        'G' | 'g' => (&s[..s.len() - 1], 1.0),
+        'T' | 't' => (&s[..s.len() - 1], 1024.0),
+        'M' | 'm' => (&s[..s.len() - 1], 1.0 / 1024.0),
+        _ => return None,
+    };
+    let v = num.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
+    Some(((v * factor).ceil() as u64).max(1))
+}
+
 pub fn parse_pct_rootfs_gb(pct_conf: &str) -> Option<u64> {
-    for line in pct_conf.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("rootfs:") {
-            for kv in rest.split(',') {
-                if let Some(sz) = kv.trim().strip_prefix("size=") {
-                    let s = sz.trim();
-                    if let Some(num) = s.strip_suffix('G').or_else(|| s.strip_suffix('g')) {
-                        if let Ok(v) = num.parse::<f64>() {
-                            if v.is_finite() && v > 0.0 {
-                                return Some((v.ceil() as u64).max(1));
-                            }
-                        }
-                    } else if let Some(num) = s.strip_suffix('T').or_else(|| s.strip_suffix('t')) {
-                        if let Ok(v) = num.parse::<f64>() {
-                            if v.is_finite() && v > 0.0 {
-                                return Some(((v * 1024.0).ceil() as u64).max(1));
-                            }
-                        }
-                    } else if let Some(num) = s.strip_suffix('M').or_else(|| s.strip_suffix('m')) {
-                        if let Ok(v) = num.parse::<f64>() {
-                            if v.is_finite() && v > 0.0 {
-                                return Some(((v / 1024.0).ceil() as u64).max(1));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+    pct_conf
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("rootfs:"))
+        .flat_map(|rest| rest.split(','))
+        .find_map(|kv| parse_pct_size_gb(kv.trim().strip_prefix("size=")?))
 }
 
 pub fn derive_vzdump_ct_name(filename: &str) -> String {
@@ -2620,11 +3007,10 @@ pub async fn restore_proxmox_vma(
     archive_path: &Path,
     filename: &str,
     target_id: Option<u32>,
-) -> Result<String, String> {
+) -> Result<(String, u32), String> {
     ensure_dirs()?;
-    let ts = now_secs();
-    let work = PathBuf::from(format!("/tmp/cero-vma-{ts}"));
-    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let work_dir = WorkDir::new("cero-vma")?;
+    let work = work_dir.path().to_path_buf();
     let vma_file = if filename.ends_with(".zst") {
         let p = work.join("image.vma");
         let out = tokio::process::Command::new("zstd")
@@ -2633,7 +3019,6 @@ pub async fn restore_proxmox_vma(
             .await
             .map_err(|e| format!("zstd decompress failed: {e}"))?;
         if !out.status.success() {
-            let _ = fs::remove_dir_all(&work);
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
         p
@@ -2649,7 +3034,6 @@ pub async fn restore_proxmox_vma(
             .await
             .map_err(|e| format!("{bin} decompress failed: {e}"))?;
         if !out.status.success() {
-            let _ = fs::remove_dir_all(&work);
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
         p
@@ -2661,6 +3045,7 @@ pub async fn restore_proxmox_vma(
     let primary_bytes = disks.first().map(|(_, sz)| *sz).unwrap_or(1024 * 1024 * 1024);
     let vmid = target_id.filter(|id| *id >= 100 && get_vm_config(*id).is_err()).unwrap_or_else(next_available_vmid);
     let mut cfg = parse_vma_qemu_conf(vmid, filename, &qemu_conf, primary_bytes);
+    crate::kvm::normalize_config_strings(&mut cfg);
 
     for (idx, (raw_path, sz_bytes)) in disks.iter().enumerate() {
         let dst_qcow2 = if idx == 0 {
@@ -2678,17 +3063,16 @@ pub async fn restore_proxmox_vma(
             .map_err(|e| format!("qemu-img convert failed: {e}"))?;
         if !conv.status.success() {
             let _ = fs::remove_file(&dst_qcow2);
-            let _ = fs::remove_dir_all(&work);
             return Err(String::from_utf8_lossy(&conv.stderr).trim().to_string());
         }
         if idx > 0 {
             cfg.extra_disks.push((*sz_bytes / (1024 * 1024 * 1024)).max(1));
         }
     }
-    let _ = fs::remove_dir_all(&work);
+    drop(work_dir);
     fs::write(vm_config_path(vmid), serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    Ok(format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()))
+    Ok((format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()), vmid))
 }
 
 fn next_available_vmid() -> u32 {
@@ -3514,6 +3898,19 @@ pub async fn extract_backup_file(storage: Option<&str>, name: &str, inner_path: 
 mod tests {
     use super::*;
 
+    /// Needs root, QEMU and a running VM that ignores the power button:
+    /// `CERO_TEST_VMID=<id> cargo test -- --ignored unresponsive_guest`.
+    #[tokio::test]
+    #[ignore]
+    async fn unresponsive_guest_is_not_killed() {
+        let id: u32 = std::env::var("CERO_TEST_VMID").unwrap().parse().unwrap();
+        let pid = crate::kvm::read_running_pid(id);
+        assert!(pid.is_some());
+        let res = shutdown_guest_for_backup(id, std::time::Duration::from_secs(4)).await;
+        assert!(res.err().unwrap().contains("did not shut down"));
+        assert_eq!(crate::kvm::read_running_pid(id), pid);
+    }
+
     #[test]
     fn parses_vzdump_lxc_name_and_pct_conf() {
         assert_eq!(
@@ -3611,6 +4008,56 @@ mod tests {
         let unlocked = set_backup_protection_in_dir(&dir, "test-bak.tar.zst", Some(false), None).unwrap();
         assert!(!unlocked.protected);
         assert!(delete_backup_in_dir(&dir, "test-bak.tar.zst").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_container_volumes_of_a_pct_conf() {
+        let conf = "rootfs: local:ct-a.raw,size=8G\nmp1: local:b.raw,mp=/data/sub/,size=1.5T\nmp0: local:a.raw,mp=/data,size=512M\n\
+                    mp2: x,mp=/../etc,size=1G\nmp3: x,mp=/a b,size=1G\nmp4: x,mp=/data,size=1G\nmpx: x,mp=/z\n";
+        let vols = parse_pct_volumes(conf);
+        assert_eq!(
+            vols,
+            vec![
+                PctVolume { idx: 1, path: "data/sub".into(), size_gb: 1536 },
+                PctVolume { idx: 0, path: "data".into(), size_gb: 1 },
+            ]
+        );
+        assert_eq!(parse_pct_rootfs_gb(conf), Some(8));
+    }
+
+    #[test]
+    fn live_excludes_never_hide_a_volume() {
+        assert_eq!(live_ct_excludes(&["mnt/data"]).len(), 4);
+        let ex = live_ct_excludes(&["run/data", "dev"]);
+        assert_eq!(ex, vec!["--exclude=./proc/*", "--exclude=./sys/*"]);
+    }
+
+    #[test]
+    fn restore_trust_is_never_read_from_a_request() {
+        let o: RestoreOptions = serde_json::from_str(r#"{"force":true,"trusted":true}"#).unwrap();
+        assert!(!o.trusted && o.force == Some(true));
+    }
+
+    #[test]
+    fn legacy_container_archive_holds_one_container() {
+        assert_eq!(legacy_ct_archive_name("web/\nweb/config\n./web/rootfs/etc/\n").as_deref(), Ok("web"));
+        for bad in ["", "web/config\ndb/config\n", "../x/config\n", ".hidden/config\n"] {
+            assert!(legacy_ct_archive_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_in_an_archive_do_not_leave_it() {
+        let dir = std::env::temp_dir().join(format!("cero-links-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(dir.join("data")).unwrap();
+        assert!(reject_special_files(&dir).is_ok());
+        assert!(dir_inside(&dir, "data").is_some());
+        std::os::unix::fs::symlink("/etc", dir.join("link")).unwrap();
+        assert!(reject_special_files(&dir).is_err());
+        assert!(dir_inside(&dir, "link").is_none());
+        assert!(dir_inside(&dir, "missing").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

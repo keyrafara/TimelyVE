@@ -553,7 +553,8 @@ async fn handle_backup(args: &[String]) -> Result<(), String> {
             let archive = args
                 .get(1)
                 .ok_or("Usage: cero backup restore <filename> [--name <new-name>] [--id <vmid>]")?;
-            let mut opts = RestoreOptions::default();
+            // The CLI runs as root on the node itself.
+            let mut opts = RestoreOptions { trusted: true, ..Default::default() };
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {

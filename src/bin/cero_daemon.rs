@@ -3060,7 +3060,9 @@ async fn api_get_create_job(State(state): State<AppState>, headers: HeaderMap, P
 
 async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
     let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let _ = info;
+    if !info.is_admin() && req.hookscript.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for hookscripts" }))).into_response();
+    }
     let name = req.name.clone();
     if q.job.as_deref() == Some("1") {
         let job_id = create_job_new();
@@ -3342,9 +3344,10 @@ async fn api_restore_backup(
     Path(name): Path<String>,
     opts: Option<Json<RestoreOptions>>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let tid = state.tasks.start("restore", &name).await;
-    let ropts = opts.map(|Json(o)| o).unwrap_or_default();
+    let mut ropts = opts.map(|Json(o)| o).unwrap_or_default();
+    ropts.trusted = info.is_admin();
     match restore_backup_opts_ext(q.storage.as_deref(), &name, ropts).await {
         Ok((msg, vmid)) => {
             state.tasks.finish(&tid, true, msg.clone()).await;
@@ -5256,7 +5259,8 @@ async fn api_import_vm_disk(
     Path(id): Path<u32>,
     Json(req): Json<ImportDiskRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    // Reads any path on the host.
+    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let res = import_vm_disk(id, &req.source_path);
     state
         .tasks
