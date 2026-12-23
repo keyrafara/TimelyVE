@@ -552,7 +552,12 @@ async fn main() {
         peers_cache,
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
+    timely_core::set_aside::recover();
     timely_core::lxc::repair_ct_configs();
+    std::thread::spawn(|| loop {
+        timely_core::workdir::remove_leftovers();
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    });
     for file in timely_core::state::damaged_files() {
         eprintln!("{file} is damaged or cannot be read; the panel shows its content as empty and does not overwrite it");
     }

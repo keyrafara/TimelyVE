@@ -1350,6 +1350,8 @@ pub async fn restore_backup_opts_ext(
             let _ = fs::remove_file(&tmp_dec);
             return Err("Backup decryption failed (wrong encryption key?)".into());
         }
+        let in_use = fs::File::open(&tmp_dec).ok();
+        let _ = in_use.as_ref().map(fs::File::try_lock);
         let res = restore_backup_from_path(&tmp_dec, stem_base, opts).await;
         let _ = fs::remove_file(&tmp_dec);
         return res;
@@ -1522,6 +1524,9 @@ async fn restore_vm_archive(
     crate::storage_pools::require_mounted(Some(&cfg.storage))?;
     cfg.id = new_id;
     cfg.vnc_port = 5900 + ((new_id % 900) as u16);
+    if new_id != orig_id {
+        crate::kvm::own_addresses(&mut cfg, crate::kvm::guest_id_in_use(orig_id).is_some());
+    }
 
     // Volumes named in the archive are only trusted when an Administrator
     // restores over the VM they belong to.
