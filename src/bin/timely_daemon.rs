@@ -3277,10 +3277,29 @@ async fn api_update_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
     }
 }
 
+/// Before the action, so that HA does not act against it in between.
+async fn follow_in_ha(guest: &GuestRef, action: &str) -> Option<String> {
+    match action {
+        "start" => timely_core::cluster::follow_power_action(guest, true).await,
+        "stop" | "shutdown" | "kill" => timely_core::cluster::follow_power_action(guest, false).await,
+        _ => None,
+    }
+}
+
+/// Say what changed in HA, or take it back if the action failed.
+async fn ha_note(guest: &GuestRef, action: &str, note: Option<String>, res: Result<(), String>) -> Result<String, String> {
+    if res.is_err() && note.is_some() {
+        timely_core::cluster::follow_power_action(guest, action != "start").await;
+    }
+    res.map(|()| note.unwrap_or_default())
+}
+
 async fn api_vm_action(State(state): State<AppState>, headers: HeaderMap, Path((id, action)): Path<(u32, String)>) -> impl IntoResponse {
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.PowerMgmt").await {
         return e.into_response();
     }
+    let guest = GuestRef::Vm(id);
+    let ha = follow_in_ha(&guest, &action).await;
     let res = match action.as_str() {
         "start" => start_vm(id),
         "shutdown" => qmp_shutdown(id).await,
@@ -3288,9 +3307,10 @@ async fn api_vm_action(State(state): State<AppState>, headers: HeaderMap, Path((
         "pause" | "resume" | "reset" | "hibernate" => qmp_simple_action(id, &action).await.map(|_| ()),
         _ => Err("Unsupported VM action".into()),
     };
-    state.tasks.record_instant(&format!("vm-{action}"), &format!("vm-{id}"), &res).await;
+    let res = ha_note(&guest, &action, ha, res).await;
+    state.tasks.record_result(&format!("vm-{action}"), &format!("vm-{id}"), &res).await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(message) => Json(json!({ "ok": true, "message": message })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -3701,15 +3721,19 @@ async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((
     if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), need_priv).await {
         return e.into_response();
     }
-    let ctid = if action == "destroy" { timely_core::lxc::ct_id(&name) } else { None };
-    let res = container_action(&name, &action);
+    let ctid = timely_core::lxc::ct_id(&name);
+    let guest = GuestRef::Ct(name.clone(), ctid);
+    let ha = follow_in_ha(&guest, &action).await;
+    let allowed = if action == "destroy" { q.refuses(&format!("CT {name}"), timely_core::lxc::is_ct_running_live(&name)) } else { Ok(()) };
+    let res = allowed.and_then(|()| container_action(&name, &action));
     if action == "destroy" && res.is_ok() {
         let name = name.clone();
         let _ = tokio::task::spawn_blocking(move || timely_core::forget::guest(&GuestRef::Ct(name, ctid))).await;
     }
-    state.tasks.record_instant(&format!("ct-{action}"), &name, &res).await;
+    let res = ha_note(&guest, &action, ha, res).await;
+    state.tasks.record_result(&format!("ct-{action}"), &name, &res).await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(message) => Json(json!({ "ok": true, "message": message })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -5842,6 +5866,15 @@ async fn api_cluster_bulk(
             errs.push(format!("VM {vid}: ACL denied"));
             continue;
         }
+        let guest = GuestRef::Ct(cname.clone(), timely_core::lxc::ct_id(&cname));
+        let _lock = match bulk_lock(&guest, &act).await {
+            Ok(lock) => lock,
+            Err(e) => {
+                errs.push(e);
+                continue;
+            }
+        };
+        let ha = follow_in_ha(&guest, &act).await;
         let r = match act.as_str() {
             "start" => start_vm(vid),
             "stop" => stop_vm(vid, false),
@@ -5852,8 +5885,8 @@ async fn api_cluster_bulk(
             "migrate" => migrate_vm_to_peer(vid, req.target_node.as_deref().unwrap_or(""), false).await.map(|_| ()),
             _ => Ok(()),
         };
-        match r {
-            Ok(()) => ok_count += 1,
+        match ha_note(&guest, &act, ha, r).await {
+            Ok(_) => ok_count += 1,
             Err(e) => errs.push(format!("VM {vid}: {e}")),
         }
     }
@@ -5862,6 +5895,15 @@ async fn api_cluster_bulk(
             errs.push(format!("CT {cname}: ACL denied"));
             continue;
         }
+        let guest = GuestRef::Vm(vid);
+        let _lock = match bulk_lock(&guest, &act).await {
+            Ok(lock) => lock,
+            Err(e) => {
+                errs.push(e);
+                continue;
+            }
+        };
+        let ha = follow_in_ha(&guest, &act).await;
         let r = match act.as_str() {
             "start" | "stop" | "shutdown" | "reboot" | "pause" | "resume" => {
                 let c_act = if act == "shutdown" { "stop" } else { act.as_str() };
@@ -5870,8 +5912,8 @@ async fn api_cluster_bulk(
             "migrate" => migrate_ct_to_peer(&cname, req.target_node.as_deref().unwrap_or(""), true).await.map(|_| ()),
             _ => Ok(()),
         };
-        match r {
-            Ok(()) => ok_count += 1,
+        match ha_note(&guest, &act, ha, r).await {
+            Ok(_) => ok_count += 1,
             Err(e) => errs.push(format!("CT {cname}: {e}")),
         }
     }

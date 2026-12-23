@@ -242,7 +242,7 @@ export async function handleGuestClick(e, ctx) {
     }
     const vmAct = e.target.closest("[data-vm-act]");
     if (vmAct) {
-      try { await api(`/vms/${vmAct.dataset.vmId}/${vmAct.dataset.vmAct}`, "POST"); flash(`VM ${vmAct.dataset.vmId}: ${vmAct.dataset.vmAct}`); await refreshAll(); }
+      try { const r = await api(`/vms/${vmAct.dataset.vmId}/${vmAct.dataset.vmAct}`, "POST"); flash([`VM ${vmAct.dataset.vmId}: ${vmAct.dataset.vmAct}`, r.message].filter(Boolean).join(". ")); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
