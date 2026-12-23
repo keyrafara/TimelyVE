@@ -1,22 +1,35 @@
 #!/bin/sh
-# The settings file of cero-ve-native is not a conffile, so removing that
-# package deletes it. Keep a copy, or read it back from the running services
-# when apt removed the package before this script runs.
+# Up to 1.0.5 the panel had another package name and other paths. This version
+# cannot move such a server: it would start empty beside the existing guests.
+# Release 1.0.6 can, so ask for that one before anything is changed.
 set -e
 [ "$1" = install ] || [ "$1" = upgrade ] || exit 0
-KEEP=/var/lib/timely-cloud/old-default
-if [ ! -e /etc/default/timely ] && [ ! -s "$KEEP" ]; then
-  if [ -s /etc/default/cero-ve ]; then
-    mkdir -p /var/lib/timely-cloud && chmod 0700 /var/lib/timely-cloud
-    cp /etc/default/cero-ve "$KEEP"
-  else
-    vars="$(for p in $(pgrep -x cero-proxy) $(pgrep -x cero-daemon); do
-      tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep '^CERO_[A-Z_]*='
-    done | sort -u)"
-    if [ -n "$vars" ]; then
-      mkdir -p /var/lib/timely-cloud && chmod 0700 /var/lib/timely-cloud
-      printf '%s\n' "$vars" > "$KEEP"
-    fi
-  fi
+
+stop() {
+  echo "timely-cloud: $1" >&2
+  echo "This version cannot take over such a server. Nothing was changed." >&2
+  echo "Install 1.0.6+timely first, it moves the server to the current names." >&2
+  echo "Then install this version. https://github.com/keyrafara/TimelyVE/releases" >&2
+  exit 1
+}
+
+# A file the earlier package has as well.
+owner="$(dpkg -S /usr/sbin/timely-dhcp 2>/dev/null | cut -d: -f1 | head -n1)" || true
+if [ -n "$owner" ] && [ "$owner" != timely-cloud ]; then
+  stop "the package '$owner', an earlier version of this panel, is installed."
 fi
+
+state="$(sed -n 's/^migration=//p' /var/lib/timely-cloud/migration 2>/dev/null | tail -n1)" || true
+if [ -n "$state" ] && [ "$state" != complete ]; then
+  stop "moving this server to the current names has not finished (systemctl start timely-migrate)."
+fi
+
+for dir in /var/lib/*/vms; do
+  if [ -d "$dir" ] && [ -d "${dir%/vms}/images" ] &&
+    [ "$(readlink -f "$dir")" != "$(readlink -f /var/lib/timely/vms)" ]; then
+    stop "${dir%/vms} contains the guests of an earlier version of this panel."
+  fi
+done
+found="$(grep -lE '^# [a-z]+-ctid: [0-9]+' /var/lib/lxc/*/config 2>/dev/null | xargs -r -d '\n' grep -LE '^# timely-ctid: ' | head -n1)" || true
+[ -z "$found" ] || stop "$found was written by an earlier version of this panel."
 exit 0

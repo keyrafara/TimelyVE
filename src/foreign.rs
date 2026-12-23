@@ -2,19 +2,14 @@
 //!
 //! Container settings that LXC has no key for live in comments such as
 //! `# timely-ctid: 105`. The same comments with another word in front come
-//! from an older version: ignoring them would silently lose the ID, the
-//! protection flag or the network mode. They are converted by the migration
-//! script, or the operation is refused.
+//! from 1.0.5 or older: ignoring them would silently lose the ID, the
+//! protection flag or the network mode, so the operation is refused. Only release
+//! 1.0.6 converts them.
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use crate::kvm::VmConfig;
-
-/// Knows the names older versions used. Installed by the package.
-const CONVERTER: &str = "/usr/lib/timely-cloud/migrate";
 
 const OURS: &str = "timely";
 
@@ -41,51 +36,22 @@ pub fn foreign_prefix(cfg: &str) -> Option<&str> {
 }
 
 fn refusal(what: &str) -> String {
-    format!("{what} was written by an older version of the panel and could not be converted; nothing was changed. Use a release that includes the migration first")
+    format!("{what} was written by version 1.0.5 or older and cannot be used here; nothing was changed. Only version 1.0.6 can restore or convert it")
 }
 
-/// Container settings (LXC config or `pct.conf`) in the current form.
+/// Container settings (LXC config or `pct.conf`), when they are in the current form.
 pub fn current_ct_config(what: &str, cfg: String) -> Result<String, String> {
-    if foreign_prefix(&cfg).is_none() {
-        return Ok(cfg);
-    }
-    let converted = convert_text(&cfg).unwrap_or_default();
-    if converted.is_empty() || foreign_prefix(&converted).is_some() {
-        return Err(refusal(what));
-    }
-    Ok(converted)
+    if foreign_prefix(&cfg).is_none() { Ok(cfg) } else { Err(refusal(what)) }
 }
 
-fn convert_text(cfg: &str) -> Option<String> {
-    let mut child = Command::new(CONVERTER)
-        .arg("ct-config")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let input = cfg.to_string();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output().ok()?;
-    let _ = writer.join();
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Make sure the config of an existing container is in the current form.
+/// Refuse to work with a container whose config is in another form.
 pub fn ensure_ct(name: &str) -> Result<(), String> {
     ensure_ct_file(&format!("Container '{name}'"), Path::new(&format!("/var/lib/lxc/{name}/config")))
 }
 
 pub fn ensure_ct_file(what: &str, path: &Path) -> Result<(), String> {
     let Ok(cfg) = fs::read_to_string(path) else { return Ok(()) };
-    if foreign_prefix(&cfg).is_none() {
-        return Ok(());
-    }
-    let converted = current_ct_config(what, cfg)?;
-    let tmp = path.with_extension("timely-new");
-    fs::write(&tmp, converted).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    current_ct_config(what, cfg).map(drop)
 }
 
 /// Names a guest already depends on must be recorded in its config: the tag
@@ -96,46 +62,11 @@ pub fn vm_needs_conversion(cfg: &VmConfig) -> bool {
         || (cfg.hibernated && cfg.hibernate_snapshot.is_none())
 }
 
-/// Convert a VM config file in place when it needs it.
+/// Refuse a VM config file that does not say which names its guest uses.
 pub fn ensure_vm_file(what: &str, path: &Path) -> Result<(), String> {
-    let load = || {
-        fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|raw| serde_json::from_str::<VmConfig>(&raw).map_err(|e| e.to_string()))
-    };
-    if !vm_needs_conversion(&load()?) {
-        return Ok(());
-    }
-    let _ = Command::new(CONVERTER).arg("vm-config").arg(path).status();
-    if vm_needs_conversion(&load()?) {
-        return Err(refusal(what));
-    }
-    Ok(())
-}
-
-/// Convert guests and backups that arrived after the upgrade, e.g. from a
-/// cluster node that still runs the older version.
-pub fn adopt_arrivals(thorough: bool) {
-    let foreign_ct = || {
-        fs::read_dir("/var/lib/lxc").is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                fs::read_to_string(e.path().join("config")).is_ok_and(|c| foreign_prefix(&c).is_some())
-            })
-        })
-    };
-    let foreign_vm = || {
-        fs::read_dir(Path::new(crate::kvm::DATA_ROOT).join("vms")).is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                fs::read_to_string(e.path())
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<VmConfig>(&raw).ok())
-                    .is_some_and(|c| vm_needs_conversion(&c))
-            })
-        })
-    };
-    if Path::new(CONVERTER).exists() && (thorough || foreign_ct() || foreign_vm()) {
-        let _ = Command::new(CONVERTER).arg("adopt").status();
-    }
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let cfg: VmConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if vm_needs_conversion(&cfg) { Err(refusal(what)) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -153,12 +84,9 @@ mod tests {
     }
 
     #[test]
-    fn unconvertible_settings_are_refused_not_dropped() {
-        if Path::new(CONVERTER).exists() {
-            return;
-        }
+    fn foreign_settings_are_refused_not_dropped() {
         let err = current_ct_config("Backup x", "# other-ctid: 105\n".into()).unwrap_err();
-        assert!(err.contains("Backup x") && err.contains("older version"));
+        assert!(err.contains("Backup x") && err.contains("1.0.6"));
         assert_eq!(current_ct_config("x", "# timely-ctid: 1\n".into()).unwrap(), "# timely-ctid: 1\n");
     }
 }

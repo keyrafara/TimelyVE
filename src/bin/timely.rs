@@ -45,12 +45,10 @@ async fn main() -> ExitCode {
             );
             Ok(())
         }
-        "vm" if args.get(1).map(String::as_str) == Some("record-names") => record_names(&args[2..]),
         "vm" => handle_vm(&args[1..]).await,
         "ct" => handle_ct(&args[1..]).await,
         "storage" => handle_storage(&args[1..]),
         "backup" => handle_backup(&args[1..]).await,
-        "network" if args.get(1).map(String::as_str) == Some("reapply") => reapply_network(),
         "cluster" => {
             if args.get(1).map(String::as_str) == Some("apply-synced") {
                 let mounts = ensure_remote_pools_mounted();
@@ -117,29 +115,6 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// Put the current network and firewall state in force again. Used by the
-/// package; existing connections and guests are not touched.
-fn reapply_network() -> Result<(), String> {
-    use timely_core::{firewall, network, sdn};
-    firewall::apply_nftables()?;
-    if !sdn::list_vnets().is_empty() {
-        sdn::apply_sdn()?;
-    }
-    if std::path::Path::new("/sys/class/net").join(network::nat_bridge()).exists() {
-        network::ensure_nat_bridge()?;
-    }
-    network::ensure_guest_nat()?;
-    println!("Network and firewall state applied");
-    Ok(())
-}
-
-fn record_names(args: &[String]) -> Result<(), String> {
-    let [path, share_tag, saved_state] = args else {
-        return Err("Usage: timely vm record-names <config.json> <share tag> <saved state name>".into());
-    };
-    timely_core::kvm::record_guest_names(std::path::Path::new(path), share_tag, saved_state)
 }
 
 async fn handle_vm(args: &[String]) -> Result<(), String> {

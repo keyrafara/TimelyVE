@@ -3,7 +3,6 @@
 postinst text eol=lf
 preinst text eol=lf
 postrm text eol=lf
-migrate text eol=lf
 setup text eol=lf
 control text eol=lf
 *.sources text eol=lf

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.0.6%2Btimely-informational.svg" alt="Version 1.0.6+timely">
+  <img src="https://img.shields.io/badge/version-1.0.7%2Btimely-informational.svg" alt="Version 1.0.7+timely">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -219,6 +219,11 @@ the project TimelyVE is based on. The upgrade to 1.0.6 moves a server to the
 name `timely`; running guests keep running and nothing has to be set up
 again.
 
+> **Only 1.0.6 does this.** 1.0.7 and later refuse to install over 1.0.5 or
+> older, without changing anything: install 1.0.6 first, then the newer
+> version. Before you leave 1.0.6, make new container backups. The ones made
+> before the upgrade to 1.0.6 can only be restored with 1.0.6.
+
 | | Before | Now |
 |---|---|---|
 | Command | `cero` | `timely` |
@@ -228,6 +233,7 @@ again.
 | Metrics | `cero_…` | `timely_…` |
 | Token header | `CeroAPIToken=` | `TimelyAPIToken=` (the old one still works) |
 
+- The old command still works in 1.0.6 and is gone since 1.0.7.
 - Links under the old paths stay, so scripts that use them keep working.
   Monitoring that reads the metrics by name has to be changed.
 - Do not start the upgrade during a backup. If one runs, the upgrade waits.

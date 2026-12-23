@@ -20,12 +20,8 @@ async fn main() {
     );
     tokio::spawn(async {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
-        let mut minutes = 0u64;
         loop {
             interval.tick().await;
-            let thorough = minutes % 60 == 0;
-            minutes += 1;
-            let _ = tokio::task::spawn_blocking(move || timely_core::foreign::adopt_arrivals(thorough)).await;
             run_due_schedules().await;
             run_alert_watchdog().await;
             run_due_pbs_jobs().await;

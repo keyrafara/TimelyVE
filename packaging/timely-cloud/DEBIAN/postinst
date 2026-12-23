@@ -1,29 +1,4 @@
 #!/bin/bash
 set -euo pipefail
 [ "${1:-configure}" = configure ] || exit 0
-
-MIGRATE=/usr/lib/timely-cloud/migrate
-if ! "$MIGRATE" needed; then
-  exec /usr/lib/timely-cloud/setup
-fi
-
-# Coming from the package cero-ve-native.
-if [ ! -d /run/systemd/system ]; then
-  exec "$MIGRATE" run
-fi
-systemctl daemon-reload
-if grep -q 'cero-daemon\.service' /proc/self/cgroup; then
-  # The upgrade was started from the panel's own shell, which ends when the
-  # panel restarts. The migration runs on its own as soon as dpkg is done.
-  touch /run/timely-migrate.wait
-  systemctl start --no-block timely-migrate.service
-  echo "The panel restarts now and finishes the upgrade by itself. This shell will close."
-  echo "Log: journalctl -u timely-migrate"
-  exit 0
-fi
-echo "Moving this server to the new names; guests keep running ..."
-if ! systemctl start timely-migrate.service; then
-  journalctl -u timely-migrate -n 15 --no-pager -o cat >&2 || true
-  echo "The upgrade is not finished. Fix the problem above, then run: dpkg --configure -a" >&2
-  exit 1
-fi
+exec /usr/lib/timely-cloud/setup
