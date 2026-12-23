@@ -53,8 +53,8 @@ use cero_core::cluster::{
     migrate_vm_to_peer, proxy_peer_api, proxy_peer_download_bytes, proxy_peer_upload,
     remove_cluster_node, save_watchdog_cfg, seed_cluster_peers_from_config, set_ha_maintenance,
     sync_cluster_configs, upsert_ha_affinity, upsert_ha_group, upsert_ha_resource,
-    ClusterPeerOverview, CreateClusterRequest, HaWatchdogConfig, JoinNodeRequest,
-    UpsertHaAffinityRequest, UpsertHaGroupRequest, UpsertHaRequest,
+    ClusterPeerOverview, ClusterState, CreateClusterRequest, HaWatchdogConfig, JoinNodeRequest, PeerCreds,
+    UpsertHaAffinityRequest, UpsertHaGroupRequest, UpsertHaRequest, CLUSTER_ROLE_HEADER,
 };
 use cero_core::esxi::{
     delete_esxi_source, import_esxi_vm, list_esxi_sources, list_esxi_vms, upsert_esxi_source,
@@ -975,6 +975,17 @@ async fn api_nat_delete(State(state): State<AppState>, headers: HeaderMap, Path(
     }
 }
 
+/// Role of a request that carries the cluster token. A node marks requests it
+/// proxies for a user; everyone but an Administrator is capped at PVEAdmin so
+/// the checks for host-level settings also hold on the target node.
+fn cluster_request_role(headers: &HeaderMap) -> &'static str {
+    match headers.get(CLUSTER_ROLE_HEADER) {
+        None => "Administrator",
+        Some(v) if v.as_bytes() == b"Administrator" => "Administrator",
+        Some(_) => "PVEAdmin",
+    }
+}
+
 async fn require_auth(
     state: &AppState,
     headers: &HeaderMap,
@@ -984,7 +995,7 @@ async fn require_auth(
             if !cl.join_token.is_empty() && constant_time_eq(ctok.trim(), &cl.join_token) {
                 return Ok(SessionInfo {
                     username: "@cluster".into(),
-                    role: "Administrator".into(),
+                    role: cluster_request_role(headers).into(),
                     expires_at: 0,
                     external: false,
                     token_id: None,
@@ -1705,10 +1716,21 @@ async fn api_list_nodes(State(state): State<AppState>, headers: HeaderMap) -> im
     Json(json!({ "data": nodes })).into_response()
 }
 
+/// Cluster state as this user may see it. The join token grants full
+/// cluster access, so only a real Administrator gets it.
+fn cluster_view_for(info: &SessionInfo, cluster: Option<ClusterState>) -> Option<ClusterState> {
+    cluster.map(|mut c| {
+        if !info.is_admin() || info.username == "@cluster" {
+            c.join_token = "********".into();
+        }
+        c
+    })
+}
+
 async fn api_cluster_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let host = local_hostname();
-    let cluster = load_cluster();
+    let cluster = cluster_view_for(&info, load_cluster());
     let mode = if cluster.is_some() { "cluster" } else { "standalone" };
     let quorum = tokio::task::spawn_blocking(quorum_status).await.ok();
     Json(json!({
@@ -2052,7 +2074,6 @@ async fn ws_vnc_proxy(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let _ = info;
     let wants_binary = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
@@ -2067,7 +2088,7 @@ async fn ws_vnc_proxy(
         let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
         let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         let mut port = 5900 + ((id % 900) as u16);
-        if let Ok(v) = proxy_peer_api(peer_node, "GET", "/api/v1/vms", None, cookie, auth).await {
+        if let Ok(v) = proxy_peer_api(peer_node, "GET", "/api/v1/vms", None, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await {
             if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
                 if let Some(found) = arr.iter().find(|vm| {
                     vm.get("id").and_then(|x| x.as_u64())
@@ -3661,13 +3682,7 @@ async fn api_delete_snippet(State(state): State<AppState>, headers: HeaderMap, Q
 
 async fn api_get_cluster(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let mut cl = load_cluster();
-    if !info.is_admin() || info.username == "@cluster" {
-        if let Some(ref mut c) = cl {
-            c.join_token = "********".into();
-        }
-    }
-    Json(json!({ "data": cl })).into_response()
+    Json(json!({ "data": cluster_view_for(&info, load_cluster()) })).into_response()
 }
 
 async fn api_create_cluster(State(state): State<AppState>, headers: HeaderMap, Json(mut req): Json<CreateClusterRequest>) -> impl IntoResponse {
@@ -3694,7 +3709,11 @@ async fn api_create_cluster(State(state): State<AppState>, headers: HeaderMap, J
 async fn api_join_cluster(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<JoinNodeRequest>) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let n = req.name.clone();
-    match add_cluster_node(req) {
+    // Reads the node's public key over SSH, which can take a few seconds.
+    let res = tokio::task::spawn_blocking(move || add_cluster_node(req))
+        .await
+        .unwrap_or_else(|e| Err(format!("cluster-join task failed: {e}")));
+    match res {
         Ok(c) => {
             refresh_peers_cache_now(Arc::clone(&state.peers_cache)).await;
             state.tasks.record_instant("cluster-join", &n, &Ok(())).await;
@@ -5668,7 +5687,7 @@ async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Js
     }
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let res = proxy_peer_api(&req.node, &req.method, &req.path, req.body, cookie, auth).await;
+    let res = proxy_peer_api(&req.node, &req.method, &req.path, req.body, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await;
     record_audit(&info.username, "peer-proxy", &format!("{}:{}", req.node, req.path), res.is_ok(), &req.method);
     match res {
         Ok(val) => Json(val).into_response(),
@@ -6681,7 +6700,7 @@ async fn api_cluster_proxy_upload(
         let Ok(bytes) = field.bytes().await else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Failed reading uploaded file bytes" }))).into_response();
         };
-        let res = proxy_peer_upload(&q.node, &q.path, &bytes, &fname, cookie, auth).await;
+        let res = proxy_peer_upload(&q.node, &q.path, &bytes, &fname, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await;
         record_audit(&info.username, "peer-proxy-upload", &format!("{}:{}", q.node, q.path), res.is_ok(), &fname);
         return match res {
             Ok(v) => Json(v).into_response(),
@@ -6705,7 +6724,7 @@ async fn api_cluster_proxy_download(
     }
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    match proxy_peer_download_bytes(&q.node, &q.path, cookie, auth).await {
+    match proxy_peer_download_bytes(&q.node, &q.path, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await {
         Ok((bytes, ctype)) => {
             let ct = ctype.unwrap_or_else(|| "application/octet-stream".into());
             let mut hdr = HeaderMap::new();
@@ -6729,7 +6748,7 @@ async fn api_cluster_proxy_download(
 }
 
 async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let local_host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "timelyve".into());
     let mut merged: Vec<serde_json::Value> = Vec::new();
     for t in state.tasks.list().await {
@@ -6744,7 +6763,7 @@ async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) ->
         let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
         let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         for peer in cl.nodes.into_iter().filter(|n| n.name != local_host) {
-            if let Ok(resp) = proxy_peer_api(&peer.name, "GET", "/api/v1/tasks", None, cookie, auth).await {
+            if let Ok(resp) = proxy_peer_api(&peer.name, "GET", "/api/v1/tasks", None, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await {
                 if let Some(arr) = resp.get("data").and_then(|d| d.as_array()) {
                     for item in arr {
                         let mut v = item.clone();
@@ -7019,6 +7038,44 @@ mod tests {
             target: target.into(),
             ok: true,
             detail: String::new(),
+        }
+    }
+
+    fn session(username: &str, role: &str) -> SessionInfo {
+        SessionInfo {
+            username: username.into(),
+            role: role.into(),
+            expires_at: 0,
+            external: false,
+            token_id: None,
+            realm: String::new(),
+        }
+    }
+
+    #[test]
+    fn join_token_is_visible_to_a_real_administrator_only() {
+        let cl = ClusterState { cluster_name: "c".into(), join_token: "secret".into(), nodes: Vec::new() };
+        let token = |info: SessionInfo| cluster_view_for(&info, Some(cl.clone())).unwrap().join_token;
+        assert_eq!(token(session("root", "Administrator")), "secret");
+        for (u, r) in [("a", "PVEAdmin"), ("b", "PVEAuditor"), ("c", "PVEVMUser"), ("@cluster", "Administrator")] {
+            assert_eq!(token(session(u, r)), "********");
+        }
+        assert!(cluster_view_for(&session("root", "Administrator"), None).is_none());
+    }
+
+    #[test]
+    fn proxied_requests_are_capped_at_pveadmin() {
+        let role = |v: Option<&str>| {
+            let mut h = HeaderMap::new();
+            if let Some(v) = v {
+                h.insert("x-cero-cluster-role", HeaderValue::from_str(v).unwrap());
+            }
+            cluster_request_role(&h)
+        };
+        assert_eq!(role(None), "Administrator");
+        assert_eq!(role(Some("Administrator")), "Administrator");
+        for r in ["PVEAdmin", "PVEVMUser", "PVEAuditor", "", "administrator"] {
+            assert_eq!(role(Some(r)), "PVEAdmin");
         }
     }
 
