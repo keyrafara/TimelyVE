@@ -18,10 +18,57 @@ pub fn normalize_net_mode(mode: Option<&str>) -> Result<String, String> {
 }
 
 fn host_dns_servers_csv() -> String {
-    let Ok(raw) = fs::read_to_string("/etc/resolv.conf") else {
-        return "1.1.1.1,8.8.8.8".into();
-    };
-    let ips: Vec<&str> = raw
+    dns_servers_csv(&fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
+}
+
+/// Networks NAT guests never reach: link-local (cloud metadata) and
+/// carrier-grade NAT / overlay networks.
+const BLOCKED_FOR_NAT: &str = "100.64.0.0/10, 169.254.0.0/16";
+/// The isolated guest network is kept off the private LAN ranges as well.
+const BLOCKED_FOR_ISOLATED: &str = "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16";
+
+/// nftables lines that keep guests of `bridge` out of the `blocked` networks.
+/// DNS to the servers DHCP hands out stays open, because those are often on
+/// such a network, and so do replies to connections made to the guest.
+fn guest_isolation_rules(bridge: &str, own_net: &str, blocked: &str, dns_csv: &str) -> String {
+    let dns = dns_csv.replace(',', ", ");
+    [
+        "ct state related,established accept".to_string(),
+        format!("ip daddr {{ {dns} }} udp dport 53 accept"),
+        format!("ip daddr {{ {dns} }} tcp dport 53 accept"),
+        format!("ip daddr {{ {blocked} }} ip daddr != {own_net} drop"),
+    ]
+    .iter()
+    .map(|rule| format!("    iifname \"{bridge}\" {rule}\n"))
+    .collect()
+}
+
+/// Command line of the DHCP server behind `pid_file`, when it still runs.
+fn dhcp_server_cmdline(pid_file: &str) -> Option<String> {
+    let pid = fs::read_to_string(pid_file).ok()?.trim().parse::<u32>().ok()?;
+    let raw = String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/cmdline")).ok()?).into_owned();
+    raw.contains(pid_file.trim_start_matches("/run/").trim_end_matches(".pid")).then_some(raw)
+}
+
+/// DNS servers guests may use: what a running DHCP server hands out (the host
+/// may have changed since it started) plus the current ones.
+fn allowed_dns_csv(dhcp_cmdline: Option<&str>, current: &str) -> String {
+    let handed_out = dhcp_cmdline
+        .into_iter()
+        .flat_map(|c| c.split('\0'))
+        .find_map(|a| a.strip_prefix("--dhcp-option=option:dns-server,"))
+        .unwrap_or("");
+    let mut ips: Vec<&str> = Vec::new();
+    for ip in handed_out.split(',').chain(current.split(',')) {
+        if ip.parse::<std::net::Ipv4Addr>().is_ok() && !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    ips.join(",")
+}
+
+fn dns_servers_csv(resolv_conf: &str) -> String {
+    let ips: Vec<&str> = resolv_conf
         .lines()
         .filter_map(|l| l.trim().strip_prefix("nameserver"))
         .map(str::trim)
@@ -75,8 +122,12 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
     }
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
+    let pid_file = "/run/cero-nat-dnsmasq.pid";
+    let running_dhcp = dhcp_server_cmdline(pid_file);
+    let dns = allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv());
     let nft_rules = format!(
-        "table ip cero_nat\ndelete table ip cero_nat\ntable ip cero_nat {{\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n    iifname \"{NAT_BRIDGE}\" accept\n    oifname \"{NAT_BRIDGE}\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.200.0/24 oifname != \"{NAT_BRIDGE}\" masquerade\n  }}\n}}\n"
+        "table ip cero_nat\ndelete table ip cero_nat\ntable ip cero_nat {{\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{}    iifname \"{NAT_BRIDGE}\" accept\n    oifname \"{NAT_BRIDGE}\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.200.0/24 oifname != \"{NAT_BRIDGE}\" masquerade\n  }}\n}}\n",
+        guest_isolation_rules(NAT_BRIDGE, "10.10.200.0/24", BLOCKED_FOR_NAT, &dns)
     );
     let mut child = Command::new("nft")
         .arg("-f")
@@ -96,16 +147,7 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
         ));
     }
 
-    let pid_file = "/run/cero-nat-dnsmasq.pid";
-    let alive = fs::read_to_string(pid_file)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .is_some_and(|b| String::from_utf8_lossy(&b).contains("cero-nat-dnsmasq"))
-        });
-    if !alive {
+    if running_dhcp.is_none() {
         let dns_opt = format!("--dhcp-option=option:dns-server,{}", host_dns_servers_csv());
         let out = Command::new("dnsmasq")
             .args([
@@ -133,6 +175,13 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
     Ok(())
 }
 
+
+fn guest_nat_ruleset(dns_csv: &str) -> String {
+    let isolation = guest_isolation_rules("vmbr1", "10.10.10.0/24", BLOCKED_FOR_ISOLATED, dns_csv);
+    format!(
+        "table ip cero_guest_nat\ndelete table ip cero_guest_nat\ntable ip cero_guest_nat {{\n  chain input {{\n    type filter hook input priority filter - 5; policy accept;\n    iifname \"vmbr1\" udp dport {{ 53, 67 }} accept\n    iifname \"vmbr1\" tcp dport 53 accept\n    iifname \"vmbr1\" icmp type echo-request accept\n    iifname \"vmbr1\" ct state related,established accept\n    iifname \"vmbr1\" drop\n  }}\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{isolation}    iifname \"vmbr1\" accept\n    oifname \"vmbr1\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.10.0/24 oifname != \"vmbr1\" masquerade\n  }}\n}}\n"
+    )
+}
 
 /// Isolated guest NAT on vmbr1 (10.10.10.1/24), only when the installer
 /// or .deb postinst marked it in /etc/network/interfaces. Guests default
@@ -163,7 +212,9 @@ pub fn ensure_guest_nat() -> Result<(), String> {
     let _ = Command::new("ip").args(["link", "set", "vmbr1", "up"]).output();
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
-    let nft_rules = "table ip cero_guest_nat\ndelete table ip cero_guest_nat\ntable ip cero_guest_nat {\n  chain input {\n    type filter hook input priority filter - 5; policy accept;\n    iifname \"vmbr1\" udp dport { 53, 67 } accept\n    iifname \"vmbr1\" tcp dport 53 accept\n    iifname \"vmbr1\" icmp type echo-request accept\n    iifname \"vmbr1\" ct state related,established accept\n    iifname \"vmbr1\" drop\n  }\n  chain forward {\n    type filter hook forward priority filter - 5; policy accept;\n    iifname \"vmbr1\" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } ip daddr != 10.10.10.0/24 drop\n    iifname \"vmbr1\" accept\n    oifname \"vmbr1\" ct state related,established accept\n  }\n  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.10.0/24 oifname != \"vmbr1\" masquerade\n  }\n}\n";
+    let pid_file = "/run/cero-guest-dnsmasq.pid";
+    let running_dhcp = dhcp_server_cmdline(pid_file);
+    let nft_rules = guest_nat_ruleset(&allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv()));
     let mut child = Command::new("nft")
         .arg("-f").arg("-")
         .stdin(Stdio::piped()).stderr(Stdio::piped())
@@ -180,16 +231,7 @@ pub fn ensure_guest_nat() -> Result<(), String> {
         ));
     }
 
-    let pid_file = "/run/cero-guest-dnsmasq.pid";
-    let alive = fs::read_to_string(pid_file)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .is_some_and(|b| String::from_utf8_lossy(&b).contains("cero-guest-dnsmasq"))
-        });
-    if !alive {
+    if running_dhcp.is_none() {
         let dns_opt = format!("--dhcp-option=option:dns-server,{}", host_dns_servers_csv());
         let out = Command::new("dnsmasq")
             .args([
@@ -816,6 +858,27 @@ pub fn apply_network() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_rules_keep_handed_out_dns_and_block_the_rest() {
+        let rules = guest_nat_ruleset("192.168.1.1,169.254.169.253");
+        let forward = &rules[rules.find("chain forward").unwrap()..];
+        let dns = forward.find("ip daddr { 192.168.1.1, 169.254.169.253 } udp dport 53 accept").unwrap();
+        let drop = forward.find("169.254.0.0/16, 172.16.0.0/12").unwrap();
+        assert!(dns < drop && drop < forward.find("iifname \"vmbr1\" accept").unwrap());
+        assert!(forward.contains("100.64.0.0/10") && forward.contains("tcp dport 53 accept"));
+        let nat = guest_isolation_rules(NAT_BRIDGE, "10.10.200.0/24", BLOCKED_FOR_NAT, "1.1.1.1");
+        assert!(nat.contains("ip daddr { 100.64.0.0/10, 169.254.0.0/16 } ip daddr != 10.10.200.0/24 drop"));
+    }
+
+    #[test]
+    fn dns_servers_come_from_the_host_and_the_running_dhcp_server() {
+        assert_eq!(dns_servers_csv("nameserver 192.168.1.1\nnameserver 127.0.0.53\nnameserver fe80::1\n"), "192.168.1.1");
+        assert_eq!(dns_servers_csv("nameserver 127.0.0.53\n"), "1.1.1.1,8.8.8.8");
+        let cmd = "dnsmasq\0--port=0\0--dhcp-option=option:dns-server,192.168.1.1,10.0.0.2\0--x";
+        assert_eq!(allowed_dns_csv(Some(cmd), "10.0.0.2,9.9.9.9"), "192.168.1.1,10.0.0.2,9.9.9.9");
+        assert_eq!(allowed_dns_csv(None, "9.9.9.9"), "9.9.9.9");
+    }
 
     #[test]
     fn parses_ipv4_and_ipv6_gateways_and_dhcp_without_clobber() {
