@@ -548,7 +548,7 @@ async fn main() {
     let state = AppState {
         auth: AuthStore::new(),
         tasks: TaskStore::new(),
-        login_limiter: Arc::new(Mutex::new(LoginLimiter::default())),
+        login_limiter: Arc::new(Mutex::new(LoginLimiter::load(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)))),
         peers_cache,
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };

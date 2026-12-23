@@ -15,7 +15,7 @@ const MAX_CLIENTS: usize = 4096;
 /// Longest accepted user name (an e-mail style login fits).
 pub const MAX_USERNAME_LEN: usize = 254;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ClientKey {
     /// Loopback or unknown: possibly a tunnel (cloudflared, SSH) that all
     /// users share, so there is no limit over all of its user names.
@@ -46,7 +46,7 @@ fn net64(ip: Ipv6Addr) -> [u16; 4] {
     [s[0], s[1], s[2], s[3]]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Factor {
     Password,
     Second,
@@ -86,9 +86,53 @@ impl Failures {
 #[derive(Default)]
 pub struct LoginLimiter {
     clients: HashMap<ClientKey, Failures>,
+    /// Where changes are written to.
+    file: Option<std::path::PathBuf>,
 }
 
+/// Survives a restart of the daemon, not one of the host.
+const FILE: &str = "/run/timely/login-failures.json";
+
+type Saved = Vec<(ClientKey, String, Factor, Vec<u64>)>;
+
 impl LoginLimiter {
+    pub fn load(now: u64) -> Self {
+        let mut limiter = Self::load_from(std::path::Path::new(FILE), now);
+        limiter.file = Some(FILE.into());
+        limiter
+    }
+
+    fn load_from(path: &std::path::Path, now: u64) -> Self {
+        let saved: Saved = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut limiter = Self::default();
+        for (client, user, factor, times) in saved {
+            limiter.clients.entry(client).or_default().0.insert((user, factor), times);
+        }
+        limiter.clients.retain(|_, f| {
+            f.prune(now);
+            !f.0.is_empty()
+        });
+        limiter
+    }
+
+    /// After every change, so that ending the daemon does not give new attempts.
+    fn save(&self) {
+        if let Some(file) = &self.file {
+            self.save_to(file);
+        }
+    }
+
+    fn save_to(&self, path: &std::path::Path) {
+        let saved: Saved = self
+            .clients
+            .iter()
+            .flat_map(|(client, f)| f.0.iter().map(|((user, factor), times)| (*client, user.clone(), *factor, times.clone())))
+            .collect();
+        if let Err(e) = serde_json::to_string(&saved).map_err(|e| e.to_string()).and_then(|json| crate::state::save_secret_text(path, &json)) {
+            eprintln!("{e}");
+        }
+    }
+
     /// Count an attempt as failed before it is verified, so a parallel burst
     /// cannot slip through. Returns the failures in the window, or `None`
     /// when the attempt must be refused. Undo with [`Self::release`] or
@@ -111,7 +155,9 @@ impl LoginLimiter {
             return None;
         }
         entry.push(now);
-        Some(entry.len())
+        let count = entry.len();
+        self.save();
+        Some(count)
     }
 
     /// The reserved attempt was correct but the login is not complete yet:
@@ -124,6 +170,7 @@ impl LoginLimiter {
                 if entry.is_empty() {
                     failures.0.remove(&key);
                 }
+                self.save();
             }
         }
     }
@@ -135,6 +182,7 @@ impl LoginLimiter {
             if failures.0.is_empty() {
                 self.clients.remove(&client);
             }
+            self.save();
         }
     }
 
@@ -160,6 +208,23 @@ impl LoginLimiter {
 mod tests {
     use super::*;
     use Factor::{Password, Second};
+
+    #[test]
+    fn failures_outlive_the_daemon() {
+        let file = std::env::temp_dir().join(format!("timely-login-{}", crate::auth::random_hex(4)));
+        let client = ClientKey::parse("10.0.0.1");
+        let mut before = LoginLimiter::default();
+        for _ in 0..MAX_PER_USER {
+            assert!(before.reserve(client, "ann", Password, 1000).is_some());
+        }
+        before.save_to(&file);
+        let mut after = LoginLimiter::load_from(&file, 1010);
+        assert!(after.reserve(client, "ann", Password, 1010).is_none());
+        assert!(after.reserve(client, "bob", Password, 1010).is_some());
+        // The window is over.
+        assert!(LoginLimiter::load_from(&file, 1000 + WINDOW_SECS).reserve(client, "ann", Password, 1000 + WINDOW_SECS).is_some());
+        let _ = std::fs::remove_file(&file);
+    }
 
     #[test]
     fn client_keys_group_ipv6_by_64_and_share_loopback() {
