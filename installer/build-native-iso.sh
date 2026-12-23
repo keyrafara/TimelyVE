@@ -5,7 +5,7 @@ set -euo pipefail
 
 # TimelyVE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
 VERSION="${1:-0.2.0}"
-DEB_PATH="${2:-build/timely-cloud.deb}"
+DEB_PATH="${2:-build/timelyve.deb}"
 INSTALLER_BIN="${3:-build/timely-installer}"
 OUT_DIR="${4:-build}"
 
@@ -106,12 +106,12 @@ mkdir -p /etc/ssh/sshd_config.d
 echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-timely-root.conf
 CHROOT_BASE
 
-cp "$DEB_PATH" "${BASE_ROOT}/tmp/timely-cloud.deb"
+cp "$DEB_PATH" "${BASE_ROOT}/tmp/timelyve.deb"
 chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_TIMELY'
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-apt-get install -y /tmp/timely-cloud.deb
-rm -f /tmp/timely-cloud.deb
+apt-get install -y /tmp/timelyve.deb
+rm -f /tmp/timelyve.deb
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 CHROOT_TIMELY
@@ -215,7 +215,7 @@ menuentry "Install TimelyVE Native (Graphical GUI Installer)" {
 }
 EOF
 
-OUT_ISO="${OUT_DIR}/timely-cloud-${VERSION}-amd64.iso"
+OUT_ISO="${OUT_DIR}/timelyve-${VERSION}-amd64.iso"
 VOL_ID=$(echo "TIMELY_NATIVE_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
 
 grub-mkrescue -o "$OUT_ISO" "$ISO_ROOT" -- -volid "$VOL_ID"

@@ -1,4 +1,4 @@
-// Timely Cloud component library — keyrafara design language, ported.
+// TimelyVE component library — keyrafara design language, ported.
 // Every interactive atom renders with its own UI: select becomes a
 // custom listbox popup, title attributes become themed tooltips,
 // toast is a themed auto-dismissing card, details/summary keeps

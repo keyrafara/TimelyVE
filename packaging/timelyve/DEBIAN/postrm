@@ -2,7 +2,7 @@
 # Guest data, settings and backups are kept, also on purge.
 set -e
 # Links to scripts that left with the package.
-find /usr/bin -maxdepth 1 -xtype l -lname '/usr/lib/timely-cloud/*' -delete || true
+find /usr/bin -maxdepth 1 -xtype l -lname '/usr/lib/timelyve/*' -delete || true
 if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
   systemctl daemon-reload || true
 fi

@@ -1274,7 +1274,7 @@ fn read_ct_dns(name: &str, rootfs_path: &str) -> String {
 /// retries on next boot if the install failed (e.g. no network yet).
 pub fn install_first_boot_ssh(rootfs: &Path) {
     let script = r#"#!/bin/sh
-# Timely Cloud first-boot SSH setup (runs once, retries until success)
+# TimelyVE first-boot SSH setup (runs once, retries until success)
 set -u
 if [ ! -x /usr/sbin/sshd ]; then
   if command -v apt-get >/dev/null 2>&1; then
@@ -1291,7 +1291,7 @@ if [ ! -x /usr/sbin/sshd ]; then
   fi
 fi
 mkdir -p /etc/ssh/sshd_config.d /run/sshd
-printf 'PermitRootLogin yes\nPasswordAuthentication yes\nUsePAM no\n' > /etc/ssh/sshd_config.d/99-timely-cloud.conf
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\nUsePAM no\n' > /etc/ssh/sshd_config.d/99-timelyve.conf
 if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
   sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
   grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
@@ -1302,7 +1302,7 @@ systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || /usr/
 touch /etc/timely-ssh-ready
 systemctl disable timely-ssh-setup.service 2>/dev/null || true
 "#;
-    let unit = "[Unit]\nDescription=Timely Cloud first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
+    let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
     let sbin = rootfs.join("usr/local/sbin");
     let units = rootfs.join("etc/systemd/system");
     let wants = units.join("multi-user.target.wants");
@@ -1328,7 +1328,7 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
 /// "creating" while the template rootfs is downloaded/extracted,
 /// "provisioning" while network/password/SSH/identity/config are applied.
 pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)) -> Result<(), String> {
-    ensure_timely_cloud_dmi();
+    ensure_guest_dmi();
     stage("creating");
     let name = sanitize_tag(&req.name)?;
     let ct_dir = format!("/var/lib/lxc/{name}");
@@ -1798,17 +1798,17 @@ pub fn shift_dir_uids(root: &Path, offset: u32) {
     let _ = (root, offset);
 }
 
-/// Guest Host identity: every CT shows "Host: Timely Cloud" (fastfetch/DMI)
+/// Guest Host identity: every CT shows "Host: TimelyVE" (fastfetch/DMI)
 /// on any host, fresh install or not. Bind-mounts DMI identity files over
 /// /sys/devices/virtual/dmi/id/* via LXC common.conf; idempotent and
 /// self-healing if an lxc package update overwrites common.conf.
-pub fn ensure_timely_cloud_dmi() {
+pub fn ensure_guest_dmi() {
     let dmi_dir = Path::new("/var/lib/timely/dmi");
     if fs::create_dir_all(dmi_dir).is_err() {
         return;
     }
     for (file, value) in [
-        ("product_name", "Timely Cloud\n"),
+        ("product_name", "TimelyVE\n"),
         ("sys_vendor", "Timely\n"),
         ("product_version", "\n"),
     ] {
@@ -1825,7 +1825,7 @@ pub fn ensure_timely_cloud_dmi() {
                 next.push('\n');
             }
             next.push_str(
-                "\n# Timely Cloud guest Host identity (managed by Timely Cloud)\n\
+                "\n# TimelyVE guest Host identity (managed by TimelyVE)\n\
                  lxc.mount.entry = /var/lib/timely/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0\n\
                  lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0\n\
                  lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0\n",
@@ -3551,7 +3551,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         }
     }
     if action == "start" || action == "reboot" {
-        ensure_timely_cloud_dmi();
+        ensure_guest_dmi();
     }
     if action == "start" {
         ensure_root_subids();

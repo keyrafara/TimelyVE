@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Timely Cloud installer ISO builder.
+# TimelyVE installer ISO builder.
 # Debian 13 base image (squashfs, offline) + live TUI installer,
 # hybrid BIOS+UEFI GRUB. TimelyVE installer image builder.
 # slimmed: no ZFS DKMS compile, no X/Chromium kiosk (TUI installer on tty1).
@@ -9,7 +9,7 @@ set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
 
 VERSION="${1:-1.0.9+timely}"
-DEB_PATH="${2:-build/timely-cloud_${VERSION}_amd64.deb}"
+DEB_PATH="${2:-build/timelyve_${VERSION}_amd64.deb}"
 INSTALLER_BIN="${3:-target/release/timely-installer}"
 OUT_DIR="${4:-build}"
 
@@ -106,7 +106,7 @@ if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
   ln -sf /usr/share/debootstrap/scripts/sid /usr/share/debootstrap/scripts/trixie
 fi
 
-echo "=== [1/4] Bootstrapping Timely Cloud base OS (Debian 13 + KVM/QEMU + LXC) ==="
+echo "=== [1/4] Bootstrapping TimelyVE base OS (Debian 13 + KVM/QEMU + LXC) ==="
 # mmdebstrap runs apt on the build host (proxy-safe), unlike chroot apt.
 mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/archives" --variant=minbase \
   --components=main,contrib,non-free,non-free-firmware \
@@ -116,10 +116,10 @@ mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/a
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware"
 seed_apt "$BASE_ROOT"
-echo "timelycloud" > "${BASE_ROOT}/etc/hostname"
+echo "timelyve" > "${BASE_ROOT}/etc/hostname"
 cat > "${BASE_ROOT}/etc/hosts" <<'EOF'
 127.0.0.1 localhost
-127.0.1.1 timelycloud.local timelycloud
+127.0.1.1 timelyve.local timelyve
 EOF
 mount_chroot "$BASE_ROOT"
 chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_BASE'
@@ -131,12 +131,12 @@ mkdir -p /etc/ssh/sshd_config.d
 echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-timely-root.conf
 CHROOT_BASE
 
-cp "$DEB_PATH" "${BASE_ROOT}/tmp/timely-cloud.deb"
+cp "$DEB_PATH" "${BASE_ROOT}/tmp/timelyve.deb"
 chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_TIMELY'
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-apt-get install -y /tmp/timely-cloud.deb
-rm -f /tmp/timely-cloud.deb
+apt-get install -y /tmp/timelyve.deb
+rm -f /tmp/timelyve.deb
 # First-boot: generate a per-machine TLS cert (never baked into the image)
 # and refresh the console banner with the real IP, before the panel starts.
 cat > /usr/local/sbin/timely-firstboot <<'FB'
@@ -144,13 +144,13 @@ cat > /usr/local/sbin/timely-firstboot <<'FB'
 set -eu
 mkdir -p /etc/timely/tls
 if [ ! -f /etc/timely/tls/cert.pem ]; then
-  HN=$(hostname -s 2>/dev/null || echo timelycloud)
+  HN=$(hostname -s 2>/dev/null || echo timelyve)
   IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
-  SAN="DNS:${HN},DNS:timelycloud,DNS:localhost,IP:127.0.0.1"
+  SAN="DNS:${HN},DNS:timelyve,DNS:localhost,IP:127.0.0.1"
   [ -n "$IP" ] && SAN="${SAN},IP:${IP}"
   openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout /etc/timely/tls/key.pem -out /etc/timely/tls/cert.pem \
-    -days 3650 -subj "/CN=${HN}/O=Timely Cloud/OU=Timely Cloud" \
+    -days 3650 -subj "/CN=${HN}/O=TimelyVE" \
     -addext "subjectAltName=${SAN}" >/dev/null 2>&1
   chown -R timely-proxy:timely-proxy /etc/timely/tls || true
   chmod 0600 /etc/timely/tls/key.pem; chmod 0644 /etc/timely/tls/cert.pem
@@ -160,7 +160,7 @@ FB
 chmod 0755 /usr/local/sbin/timely-firstboot
 cat > /etc/systemd/system/timely-firstboot.service <<'UNIT'
 [Unit]
-Description=Timely Cloud first-boot TLS + console banner
+Description=TimelyVE first-boot TLS + console banner
 After=network-online.target timely-dhcp.service
 Wants=network-online.target
 Before=timely-proxy.service timely-banner.service
@@ -217,7 +217,7 @@ cat > "${LIVE_ROOT}/usr/local/bin/timely-installer-launch" <<'EOF'
 #!/bin/sh
 export TERM=xterm-256color
 if grep -q 'timely.rescue' /proc/cmdline; then
-  echo "Timely Cloud rescue shell. Installer image: /run/live/medium/live/timely-base.squashfs"
+  echo "TimelyVE rescue shell. Installer image: /run/live/medium/live/timely-base.squashfs"
   exec /bin/bash -l
 fi
 exec /usr/bin/timely-installer
@@ -254,18 +254,18 @@ set timeout=5
 set color_normal=light-gray/black
 set color_highlight=black/light-cyan
 
-menuentry "Install Timely Cloud ${VERSION} (Debian 13, erases target disk)" {
+menuentry "Install TimelyVE ${VERSION} (Debian 13, erases target disk)" {
     linux /live/vmlinuz boot=live quiet loglevel=3
     initrd /live/initrd.img
 }
-menuentry "Timely Cloud rescue shell (no install)" {
+menuentry "TimelyVE rescue shell (no install)" {
     linux /live/vmlinuz boot=live timely.rescue
     initrd /live/initrd.img
 }
 EOF
 
-OUT_ISO="${OUT_DIR}/timely-cloud-${VERSION}-amd64.iso"
-VOL_ID=$(echo "TIMELY_CLOUD_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
+OUT_ISO="${OUT_DIR}/timelyve-${VERSION}-amd64.iso"
+VOL_ID=$(echo "TIMELYVE_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
 grub-mkrescue -o "$OUT_ISO" "$ISO_ROOT" -- -volid "$VOL_ID"
 (cd "$OUT_DIR" && sha256sum "$(basename "$OUT_ISO")" >> SHA256SUMS.tmp && sort -u SHA256SUMS.tmp > SHA256SUMS && rm SHA256SUMS.tmp)
 ls -lh "$OUT_ISO"

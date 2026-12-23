@@ -1,25 +1,25 @@
-name: Release Timely Cloud (.deb + .iso)
+name: Release TimelyVE (.deb + .iso)
 
-# Publishes a GitHub Release when a timely-cloud-v<version> tag is pushed.
+# Publishes a GitHub Release when a timelyve-v<version> tag is pushed.
 # Uses the built-in GITHUB_TOKEN (contents: write) — no personal token or
 # local `gh` login required. Pushing the tag is the only manual step;
 # nothing is published on branch pushes or pull requests.
 #
-# Example: git tag timely-cloud-v1.0.4+timely && git push fork timely-cloud-v1.0.4+timely
+# Example: git tag timelyve-v1.0.4+timely && git push fork timelyve-v1.0.4+timely
 #
-# Can also be run manually (Actions → Release Timely Cloud → Run workflow)
+# Can also be run manually (Actions → Release TimelyVE → Run workflow)
 # with a version input: it builds fresh .deb/.iso from the selected branch
-# HEAD and publishes the release, creating the timely-cloud-v<version> tag
+# HEAD and publishes the release, creating the timelyve-v<version> tag
 # at that commit. Use this for a first release or when an existing tag
 # predates this workflow — never force-move a published tag.
 
 on:
   push:
-    tags: ['timely-cloud-v*']
+    tags: ['timelyve-v*']
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version, e.g. 1.0.4+timely (tag timely-cloud-v<version> is created at HEAD)'
+        description: 'Release version, e.g. 1.0.4+timely (tag timelyve-v<version> is created at HEAD)'
         required: true
         type: string
 
@@ -46,16 +46,16 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION="${INPUT_VERSION}"
-            TAG="timely-cloud-v${VERSION}"
+            TAG="timelyve-v${VERSION}"
           else
-            VERSION="${GITHUB_REF_NAME#timely-cloud-v}"
+            VERSION="${GITHUB_REF_NAME#timelyve-v}"
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Releasing Timely Cloud ${VERSION} (tag ${TAG})"
+          echo "Releasing TimelyVE ${VERSION} (tag ${TAG})"
           # Keep package metadata in sync with the tag being released.
-          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/timely-cloud/DEBIAN/control
+          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/timelyve/DEBIAN/control
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -87,7 +87,7 @@ jobs:
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
           sudo bash installer/build-timely-iso.sh "$VERSION" \
-            "build/timely-cloud_${VERSION}_amd64.deb" \
+            "build/timelyve_${VERSION}_amd64.deb" \
             target/release/timely-installer build
           sudo chown -R "$(id -u):$(id -g)" build
           ls -lh build/*.iso
@@ -97,15 +97,16 @@ jobs:
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
           cd build
-          sha256sum "timely-cloud_${VERSION}_amd64.deb" \
-                    "timely-cloud-${VERSION}-amd64.iso" > SHA256SUMS
+          sha256sum "timelyve_${VERSION}_amd64.deb" \
+                    "timelyve-${VERSION}-amd64.iso" > SHA256SUMS
           cat SHA256SUMS
           cd ..
-          PREV_TAG=$(git tag --sort=-v:refname \
-            | grep '^timely-cloud-v' | grep -v "^${{ steps.ver.outputs.tag }}$" \
+          # Releases up to 1.0.10 have the tag timely-cloud-v<version>.
+          PREV_TAG=$(git tag --sort=-creatordate \
+            | grep -E '^(timelyve|timely-cloud)-v' | grep -v "^${{ steps.ver.outputs.tag }}$" \
             | head -n1 || true)
           {
-            echo "## Timely Cloud ${VERSION}"
+            echo "## TimelyVE ${VERSION}"
             echo ""
             echo "TimelyVE hypervisor panel — KVM/QEMU VMs and LXC containers"
             echo "with a built-in NAS, NAT Gateway port packs, verified"
@@ -120,8 +121,8 @@ jobs:
               echo ""
             fi
             echo "### Artifacts"
-            echo "- \`timely-cloud_${VERSION}_amd64.deb\` — install on an existing Debian 13 / Ubuntu host"
-            echo "- \`timely-cloud-${VERSION}-amd64.iso\` — offline installer for a fresh machine (erases target disk)"
+            echo "- \`timelyve_${VERSION}_amd64.deb\` — install on an existing Debian 13 / Ubuntu host"
+            echo "- \`timelyve-${VERSION}-amd64.iso\` — offline installer for a fresh machine (erases target disk)"
             echo "- \`SHA256SUMS\` — verify downloads with \`sha256sum -c SHA256SUMS\`"
           } > build/RELEASE_NOTES.md
 
@@ -136,22 +137,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: Timely Cloud ${{ steps.ver.outputs.version }}
+          name: TimelyVE ${{ steps.ver.outputs.version }}
           body_path: build/RELEASE_NOTES.md
           generate_release_notes: false
           files: |
-            build/timely-cloud_${{ steps.ver.outputs.version }}_amd64.deb
-            build/timely-cloud-${{ steps.ver.outputs.version }}-amd64.iso
+            build/timelyve_${{ steps.ver.outputs.version }}_amd64.deb
+            build/timelyve-${{ steps.ver.outputs.version }}-amd64.iso
             build/SHA256SUMS
-
-      # One-time renumber cleanup: earlier releases carried numbered
-      # suffixes (timely5, then timely1). The final name is plain
-      # 1.0.4+timely; when it publishes, remove the timely1 release+tag
-      # so only +timely remains. No-op for any other version.
-      - name: Remove superseded timely1 release (renumber cleanup)
-        if: steps.ver.outputs.tag == 'timely-cloud-v1.0.4+timely'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete timely-cloud-v1.0.4+timely1 \
-            --repo "${{ github.repository }}" --cleanup-tag --yes || true

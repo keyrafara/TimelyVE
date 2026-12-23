@@ -1,4 +1,4 @@
 #!/bin/bash
 set -euo pipefail
 [ "${1:-configure}" = configure ] || exit 0
-exec /usr/lib/timely-cloud/setup
+exec /usr/lib/timelyve/setup

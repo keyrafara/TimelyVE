@@ -873,7 +873,7 @@ pub fn configured_notification_targets(cfg: &NotificationConfig) -> Vec<&'static
 fn host_label() -> String {
     fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "timely-cloud".into())
+        .unwrap_or_else(|_| "timelyve".into())
 }
 
 /// Repeated failed panel logins (called from the daemon login path).
