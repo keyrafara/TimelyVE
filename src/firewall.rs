@@ -841,6 +841,12 @@ pub fn apply_nftables() -> Result<(), String> {
     let nft_file = "/etc/timely/firewall.nft";
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_text(nft_file, &nft_text).map_err(|e| e.to_string())?;
+    // Not left to nft: it would hold the lock of nftables while the bridge module
+    // waits for the lock of the interfaces. If somebody removes an interface at
+    // that moment, both wait forever, and the host has no network.
+    if !Path::new("/sys/module/nf_conntrack_bridge").exists() || !Path::new("/sys/module/nft_meta_bridge").exists() {
+        let _ = std::process::Command::new("modprobe").args(["-a", "-q", "bridge", "nf_conntrack_bridge", "nft_meta_bridge"]).status();
+    }
     let out = std::process::Command::new("nft")
         .args(["-f", nft_file])
         .output()
