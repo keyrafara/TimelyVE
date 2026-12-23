@@ -47,7 +47,7 @@ use timely_core::backup::{
     RestoreOptions,
 };
 use timely_core::cluster::{
-    add_cluster_node, create_cluster, delete_ha_affinity, delete_ha_group, delete_ha_resource,
+    add_cluster_node, create_cluster, join_existing_cluster, delete_ha_affinity, delete_ha_group, delete_ha_resource,
     evacuate_node_ha_guests, fetch_cluster_peers, get_ha_maintenance, get_watchdog_cfg,
     list_ha_affinity, list_ha_groups, list_ha_resources, load_cluster, migrate_ct_to_peer,
     migrate_vm_to_peer, proxy_peer_api, proxy_peer_download_bytes, proxy_peer_upload,
@@ -3843,9 +3843,13 @@ async fn api_join_cluster(State(state): State<AppState>, headers: HeaderMap, Jso
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let n = req.name.clone();
     // Reads the node's public key over SSH, which can take a few seconds.
-    let res = tokio::task::spawn_blocking(move || add_cluster_node(req))
-        .await
-        .unwrap_or_else(|e| Err(format!("cluster-join task failed: {e}")));
+    let res = if load_cluster().is_none() {
+        join_existing_cluster(req).await
+    } else {
+        tokio::task::spawn_blocking(move || add_cluster_node(req))
+            .await
+            .unwrap_or_else(|e| Err(format!("cluster-join task failed: {e}")))
+    };
     match res {
         Ok(c) => {
             refresh_peers_cache_now(Arc::clone(&state.peers_cache)).await;

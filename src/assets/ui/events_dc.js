@@ -585,6 +585,17 @@ export async function handleDcSubmit(e, formId, ctx) {
       return true;
       return true;
     }
+    if (formId === "join-cluster-self-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const name = String(fd.get("name")).trim();
+      if (!(await uiConfirm("Join Cluster", `Join the cluster of '${name}'? Users, permissions, firewall rules, SDN and backup schedules of this node are replaced by those of the cluster. Guests stay.`, { danger: true, actionLabel: "Join" }))) return true;
+      try {
+        await api("/cluster/join", "POST", { name, endpoint: String(fd.get("endpoint")).trim(), token: String(fd.get("token")).trim() });
+        flash("This node has joined the cluster."); await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
     if (formId === "ha-watchdog-form") {
       e.preventDefault();
       const fd = new FormData(e.target);
