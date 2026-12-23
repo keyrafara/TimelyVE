@@ -1697,7 +1697,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
                 .map(str::trim)
                 .filter(|m| crate::kvm::valid_mac(m))
                 .map(|m| m.to_uppercase())
-                .unwrap_or_else(|| crate::kvm::default_mac_for_id(assigned_id, 0));
+                .unwrap_or_else(|| crate::new_guest::free_mac(assigned_id, 0, None));
             cfg.push_str(&format!("lxc.net.0.hwaddr = {mac}\n"));
             if let Some(v) = req.vlan.filter(|v| (1..=4094).contains(v)) {
                 cfg.push_str(&format!("# timely-vlan: {v}\n"));
@@ -3257,18 +3257,9 @@ pub fn clone_container_opts(
                 }
             }
         }
-        for idx in 1..=7usize {
-            if lines.iter().any(|l| l.trim().starts_with(&format!("lxc.net.{idx}.type"))) {
-                lines.push(format!("lxc.net.{idx}.veth.pair = veth{new_id}i{idx}"));
-            }
-        }
         lines.push(format!("lxc.uts.name = {d}"));
         lines.push(format!("lxc.rootfs.path = loop:{dst_raw_str}"));
-        lines.push(format!("# timely-ctid: {new_id}"));
-        lines.push(format!("lxc.net.0.veth.pair = veth{new_id}i0"));
-        if lines.iter().any(|l| l.trim().starts_with("lxc.net.0.type")) {
-            lines.push(format!("lxc.net.0.hwaddr = {}", crate::kvm::default_mac_for_id(new_id, 0)));
-        }
+        own_identity(&mut lines, &d, new_id, true);
         crate::state::save_text(format!("{dst_dir}/config"), &format!("{}\n", lines.join("\n")))?;
         sync_ct_network_to_rootfs(&d);
         return Ok(format!("Cloned .raw CT '{s}' to '{d}' (ID {new_id})"));
@@ -3286,29 +3277,10 @@ pub fn clone_container_opts(
     if let Ok(cfg) = fs::read_to_string(&cfg_path) {
         let mut cleaned: Vec<String> = cfg
             .lines()
-            .filter(|l| {
-                let t = l.trim();
-                let is_net_reset = (0..=7usize).any(|idx| {
-                    t.starts_with(&format!("lxc.net.{idx}.veth.pair"))
-                        || t.starts_with(&format!("lxc.net.{idx}.hwaddr"))
-                });
-                t != "# timely-template"
-                    && t != "# timely-protection: 1"
-                    && !t.starts_with("# timely-ctid:")
-                    && !is_net_reset
-            })
+            .filter(|l| !matches!(l.trim(), "# timely-template" | "# timely-protection: 1"))
             .map(String::from)
             .collect();
-        cleaned.push(format!("# timely-ctid: {new_id}"));
-        cleaned.push(format!("lxc.net.0.veth.pair = veth{new_id}i0"));
-        if cleaned.iter().any(|l| l.trim().starts_with("lxc.net.0.type")) {
-            cleaned.push(format!("lxc.net.0.hwaddr = {}", crate::kvm::default_mac_for_id(new_id, 0)));
-        }
-        for idx in 1..=7usize {
-            if cleaned.iter().any(|l| l.trim().starts_with(&format!("lxc.net.{idx}.type"))) {
-                cleaned.push(format!("lxc.net.{idx}.veth.pair = veth{new_id}i{idx}"));
-            }
-        }
+        own_identity(&mut cleaned, &d, new_id, true);
         crate::state::save_text(&cfg_path, &format!("{}\n", cleaned.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
     }
     Ok(format!("Cloned CT '{s}' to '{d}' (ID {new_id})"))
@@ -4961,6 +4933,28 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
         assert!(use_known_environment_key(&mut lines));
         assert_eq!(lines, ["lxc.environment = A=b c", "lxc.environment = B=1", "# lxc.environment.runtime = x"]);
         assert!(!use_known_environment_key(&mut lines));
+    }
+
+    #[test]
+    fn a_copy_gets_addresses_of_its_own() {
+        let original: Vec<String> = "lxc.uts.name = a\nlxc.net.0.type = veth\nlxc.net.0.hwaddr = 52:54:00:AA:00:01\nlxc.net.0.ipv4.address = 10.0.0.5/24\nlxc.net.0.ipv4.gateway = 10.0.0.1\nlxc.net.0.veth.pair = veth101i0\nlxc.net.1.type = veth\nlxc.net.2.type = empty\n# timely-ctid: 101"
+            .lines().map(String::from).collect();
+        let name = "zz-copy-test";
+        let mut copy = original.clone();
+        assert_eq!(own_identity(&mut copy, name, 4_000_102, true), ["10.0.0.5/24"]);
+        let text = copy.join("\n");
+        assert!(text.contains("# timely-ctid: 4000102") && !text.contains("101") && !text.contains("ipv4"));
+        assert!(text.contains("lxc.net.0.veth.pair = veth4000102i0") && text.contains("lxc.net.1.hwaddr = ") && !text.contains("lxc.net.2.hwaddr"));
+        assert!(!text.contains("52:54:00:AA:00:01"));
+        assert!(crate::new_guest::take_notes(&crate::forget::GuestRef::Ct(name.into(), None)).contains("10.0.0.5/24"));
+        // Without the original it takes over the address.
+        let mut copy = original.clone();
+        assert!(own_identity(&mut copy, name, 4_000_102, false).is_empty());
+        assert!(copy.join("\n").contains("ipv4.address = 10.0.0.5/24"));
+        // Only the ID: the MAC stays.
+        let mut same = original;
+        set_ct_id(&mut same, 103);
+        assert!(same.contains(&"lxc.net.0.hwaddr = 52:54:00:AA:00:01".to_string()) && same.contains(&"lxc.net.1.veth.pair = veth103i1".to_string()));
     }
 
     #[test]

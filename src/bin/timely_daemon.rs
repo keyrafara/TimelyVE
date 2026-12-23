@@ -3216,6 +3216,10 @@ async fn api_get_create_job(State(state): State<AppState>, headers: HeaderMap, P
     }
 }
 
+fn created_text(kind: &str, name: &str, guest: &GuestRef) -> String {
+    format!("Created {kind} {name}{}", timely_core::new_guest::take_notes(guest))
+}
+
 async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
     let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if !info.is_admin() && req.hookscript.as_deref().is_some_and(|h| !h.trim().is_empty()) {
@@ -3233,7 +3237,7 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
             }).await.unwrap_or_else(|e| Err(format!("vm-create task panicked: {e}")));
             match &res {
                 Ok(vm) => {
-                    tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await;
+                    tasks.record_result("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id)))).await;
                     create_job_finish(&jid, None, Some(vm.config.id));
                 }
                 Err(e) => {
@@ -3245,7 +3249,7 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
         return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
     }
     match create_vm(req) {
-        Ok(vm) => { state.tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await; (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response() }
+        Ok(vm) => { state.tasks.record_result("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id)))).await; (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response() }
         Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
     }
 }
@@ -3576,7 +3580,7 @@ async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(
             }).await.unwrap_or_else(|e| Err(format!("ct-create task panicked: {e}")));
             match res {
                 Ok(()) => {
-                    tasks.finish(&tid, true, format!("Created LXC container '{name}'")).await;
+                    tasks.finish(&tid, true, created_text("container", &name, &GuestRef::Ct(name.clone(), None))).await;
                     create_job_finish(&jid, None, None);
                 }
                 Err(e) => {
@@ -3593,7 +3597,7 @@ async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(
         .unwrap_or_else(|e| Err(format!("ct-create task panicked: {e}")));
     match res {
         Ok(()) => {
-            state.tasks.finish(&tid, true, format!("Created LXC container '{name}'")).await;
+            state.tasks.finish(&tid, true, created_text("container", &name, &GuestRef::Ct(name.clone(), None))).await;
             (StatusCode::CREATED, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => {
@@ -3673,8 +3677,9 @@ async fn api_clone_ct(State(state): State<AppState>, headers: HeaderMap, Path(na
     let tst = req.target_storage.clone();
     let res = tokio::task::spawn_blocking(move || clone_container_opts(&src_c, &dst_c, tid, tst.as_deref()))
         .await
-        .unwrap_or_else(|e| Err(format!("ct-clone task panicked: {e}")));
-    state.tasks.record_instant("ct-clone", &format!("{name}->{}", req.name), &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
+        .unwrap_or_else(|e| Err(format!("ct-clone task panicked: {e}")))
+        .map(|msg| format!("{msg}{}", timely_core::new_guest::take_notes(&GuestRef::Ct(req.name.clone(), None))));
+    state.tasks.record_result("ct-clone", &format!("{name}->{}", req.name), &res).await;
     match res {
         Ok(msg) => (StatusCode::CREATED, Json(json!({ "ok": true, "message": msg }))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -4403,7 +4408,7 @@ async fn api_clone_vm(
     let res = clone_vm_full_opts(id, &req.name, req.target_id, req.linked.unwrap_or(false), req.target_storage.as_deref());
     state
         .tasks
-        .record_instant("vm-clone", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
+        .record_result("vm-clone", &format!("vm/{id}"), &res.as_ref().map(|vm| created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id))).map_err(|e| e.clone()))
         .await;
     match res {
         Ok(vm) => (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response(),
