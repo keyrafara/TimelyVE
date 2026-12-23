@@ -916,6 +916,9 @@ fn reload_network() -> Result<(), String> {
     } else {
         false
     };
+    // ifupdown2 keeps a file in there and fails without the directory, which
+    // Debian 13 does not have.
+    let _ = fs::create_dir_all("/etc/iproute2/rt_tables.d");
     let out = Command::new("ifreload")
         .arg("-a")
         .output()

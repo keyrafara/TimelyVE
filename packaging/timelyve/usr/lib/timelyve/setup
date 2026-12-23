@@ -122,6 +122,9 @@ if [ "$IS_UBUNTU" -eq 0 ]; then
   /usr/sbin/timely-banner >/dev/null 2>&1 || true
 fi
 
+# ifupdown2 fails without this directory, which Debian 13 does not have.
+[ "$IS_UBUNTU" -eq 1 ] || mkdir -p /etc/iproute2/rt_tables.d
+
 # Isolated guest NAT bridge vmbr1 (10.10.10.1/24): guests default to it
 # and get DHCP+NAT from the host, so NAT Gateway forwards always have a
 # private guest IP even when the upstream switch (Hyper-V) drops guest
