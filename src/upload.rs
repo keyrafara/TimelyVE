@@ -17,6 +17,8 @@ pub enum UploadError {
     Exists(String),
     Interrupted(String),
     Io(String),
+    /// The content is not what belongs there.
+    Refused(String),
 }
 
 impl std::fmt::Display for UploadError {
@@ -25,6 +27,7 @@ impl std::fmt::Display for UploadError {
             Self::Exists(name) => write!(f, "'{name}' already exists; delete it first or upload under another name"),
             Self::Interrupted(e) => write!(f, "Upload interrupted, nothing was saved: {e}"),
             Self::Io(e) => write!(f, "Upload could not be stored: {e}"),
+            Self::Refused(e) => write!(f, "Nothing was saved: {e}"),
         }
     }
 }
@@ -55,7 +58,22 @@ fn remove_stale_partials(dir: &Path) {
 }
 
 /// `name` must already be a sanitized file name.
-pub async fn store_upload<S, B, E>(dir: &Path, name: &str, mut chunks: S) -> Result<(), UploadError>
+pub async fn store_upload<S, B, E>(dir: &Path, name: &str, chunks: S) -> Result<(), UploadError>
+where
+    S: Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    store_checked_upload(dir, name, chunks, |_| Ok(())).await
+}
+
+/// `check` sees the complete file before it gets its name.
+pub async fn store_checked_upload<S, B, E>(
+    dir: &Path,
+    name: &str,
+    mut chunks: S,
+    check: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), UploadError>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
@@ -84,6 +102,7 @@ where
     file.flush().await.map_err(io)?;
     file.sync_all().await.map_err(io)?;
     drop(file);
+    check(&partial.0).map_err(UploadError::Refused)?;
     if dest.symlink_metadata().is_ok() {
         return Err(UploadError::Exists(name.into()));
     }

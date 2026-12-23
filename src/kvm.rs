@@ -1429,7 +1429,7 @@ pub fn vm_extra_disk_path_for(id: u32, idx: usize, storage_id: &str) -> PathBuf 
 }
 
 pub fn resolve_iso_path(iso_name: &str) -> Option<PathBuf> {
-    let clean = crate::storage::sanitize_filename(iso_name).ok()?;
+    let clean = crate::storage::iso_filename(iso_name).ok()?;
     let local = isos_dir().join(&clean);
     if local.exists() {
         return Some(local);
@@ -2356,7 +2356,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(crate::storage::sanitize_filename)
+        .map(crate::storage::iso_filename)
         .transpose()?;
     let vnc_port = allocate_vnc_port(id);
     let mac = req
@@ -2467,7 +2467,7 @@ pub fn normalize_config_strings(cfg: &mut VmConfig) {
     cfg.cpu_type = sanitize_cpu_token(cfg.cpu_type.trim());
     cfg.cpu_limit = cfg.cpu_limit.clamp(0.0, 128.0);
     cfg.cpu_units = cfg.cpu_units.clamp(1, 10000);
-    cfg.iso = cfg.iso.as_deref().and_then(|i| crate::storage::sanitize_filename(i).ok());
+    cfg.iso = cfg.iso.as_deref().and_then(|i| crate::storage::iso_filename(i).ok());
     cfg.bridge = sanitize_tag(&cfg.bridge).unwrap_or_else(|_| "vmbr0".into());
     cfg.net_mode = crate::network::normalize_net_mode(Some(&cfg.net_mode)).unwrap_or_else(|_| default_net_mode());
     cfg.vlan = cfg.vlan.filter(|v| (1..=4094).contains(v));
@@ -2597,10 +2597,14 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     }
     if let Some(iso) = req.iso {
         let t = iso.trim();
-        cfg.iso = if t.is_empty() { None } else { Some(crate::storage::sanitize_filename(t)?) };
+        cfg.iso = if t.is_empty() { None } else { Some(crate::storage::iso_filename(t)?) };
     }
     if let Some(br) = req.bridge {
-        cfg.bridge = sanitize_tag(&br)?;
+        let br = sanitize_tag(&br)?;
+        if br != cfg.bridge && req.net_mode.as_deref().unwrap_or(&cfg.net_mode) == "bridge" {
+            crate::known::bridge(&br)?;
+        }
+        cfg.bridge = br;
     }
     if let Some(mode) = req.net_mode {
         cfg.net_mode = crate::network::normalize_net_mode(Some(&mode))?;
@@ -4374,7 +4378,7 @@ pub async fn change_vm_cdrom(id: u32, iso: Option<String>) -> Result<String, Str
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(crate::storage::sanitize_filename)
+        .map(crate::storage::iso_filename)
         .transpose()?;
     let resolved_path = if let Some(ref name) = clean_iso {
         Some(

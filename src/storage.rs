@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,8 +63,54 @@ pub fn delete_iso(name: &str) -> Result<(), String> {
     delete_iso_in(None, name)
 }
 
+/// ISO files often have spaces and brackets in their names.
+pub fn iso_filename(raw: &str) -> Result<String, String> {
+    let base = raw.trim();
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')' | '[' | ']' | '+' | '~');
+    if base.is_empty() || base.len() > 200 || base.starts_with(['.', '-']) || base.contains("..") || !base.chars().all(allowed) {
+        return Err("Invalid ISO file name: use letters, digits, spaces and . - _ ( ) [ ] + ~".into());
+    }
+    Ok(base.to_string())
+}
+
+/// For a new file, which has to be called `.iso` as well.
+pub fn new_iso_filename(raw: &str) -> Result<String, String> {
+    let name = iso_filename(raw)?;
+    if !name.to_ascii_lowercase().ends_with(".iso") {
+        return Err(format!("'{name}' is not an ISO image: the name has to end with .iso"));
+    }
+    Ok(name)
+}
+
+/// The volume descriptor of ISO 9660, or of UDF without it.
+pub fn require_iso_content(path: &Path) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut id = [0u8; 5];
+    let read = fs::File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(32769))?;
+        f.read_exact(&mut id)
+    });
+    if read.is_ok() && matches!(&id, b"CD001" | b"BEA01") {
+        return Ok(());
+    }
+    Err("The file is not an ISO image".into())
+}
+
+fn vms_with_iso(name: &str) -> Vec<String> {
+    crate::kvm::list_vms()
+        .unwrap_or_default()
+        .iter()
+        .filter(|v| v.config.iso.as_deref() == Some(name))
+        .map(|v| format!("VM {} ({})", v.config.id, v.config.name))
+        .collect()
+}
+
 pub fn delete_iso_in(storage: Option<&str>, name: &str) -> Result<(), String> {
-    let clean = sanitize_filename(name)?;
+    let clean = iso_filename(name)?;
+    let used = vms_with_iso(&clean);
+    if !used.is_empty() {
+        return Err(format!("'{clean}' is in the drive of {}. Eject it there first", used.join(", ")));
+    }
     fs::remove_file(isos_dir_for(storage).join(clean)).map_err(|e| e.to_string())
 }
 
@@ -114,8 +161,11 @@ pub async fn download_iso_in(storage: Option<&str>, req: DownloadIsoRequest) -> 
     let dir = isos_dir_for(storage);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     validate_external_http_url(&req.url)?;
-    let filename = sanitize_filename(&req.filename)?;
+    let filename = new_iso_filename(&req.filename)?;
     let target = dir.join(&filename);
+    if target.exists() {
+        return Err(format!("'{filename}' already exists; delete it first or use another name"));
+    }
 
     let out = tokio::process::Command::new("curl")
         .args([
@@ -134,6 +184,10 @@ pub async fn download_iso_in(storage: Option<&str>, req: DownloadIsoRequest) -> 
     if !out.status.success() {
         let _ = fs::remove_file(&target);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    if let Err(e) = require_iso_content(&target) {
+        let _ = fs::remove_file(&target);
+        return Err(e);
     }
     Ok(filename)
 }
@@ -365,6 +419,18 @@ mod tests {
         assert_eq!(sanitize_filename("ubuntu-24.04.iso").unwrap(), "ubuntu-24.04.iso");
         assert!(sanitize_filename("../etc/passwd").is_err());
         assert!(sanitize_filename("bad name.iso").is_err());
+        assert_eq!(new_iso_filename("Win11 (24H2) x64.ISO").unwrap(), "Win11 (24H2) x64.ISO");
+        for bad in ["a.txt", "../a.iso", ".a.iso", "-a.iso", "a,b.iso", "a\"b.iso", "a\nb.iso", ""] {
+            assert!(new_iso_filename(bad).is_err(), "{bad}");
+        }
+        let file = std::env::temp_dir().join(format!("timely-iso-{}", crate::auth::random_hex(4)));
+        let mut data = vec![0u8; 40000];
+        fs::write(&file, &data).unwrap();
+        assert!(require_iso_content(&file).is_err());
+        data[32769..32774].copy_from_slice(b"CD001");
+        fs::write(&file, &data).unwrap();
+        assert!(require_iso_content(&file).is_ok());
+        let _ = fs::remove_file(&file);
     }
 
     #[test]

@@ -143,7 +143,7 @@ use timely_core::tasks::TaskStore;
 use timely_core::telemetry::{
     collect_telemetry, load_history_range, read_guest_rrd, NodeTelemetry, TELEMETRY_CACHE_PATH,
 };
-use timely_core::upload::{store_upload, UploadError};
+use timely_core::upload::{store_checked_upload, store_upload, UploadError};
 
 #[derive(Clone)]
 struct AppState {
@@ -3454,7 +3454,7 @@ async fn api_backup_vm(
 async fn upload_failed(state: &AppState, action: &str, name: &str, err: UploadError) -> axum::response::Response {
     let code = match err {
         UploadError::Exists(_) => StatusCode::CONFLICT,
-        UploadError::Interrupted(_) => StatusCode::BAD_REQUEST,
+        UploadError::Interrupted(_) | UploadError::Refused(_) => StatusCode::BAD_REQUEST,
         UploadError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let msg = err.to_string();
@@ -3743,11 +3743,11 @@ async fn api_upload_iso(State(state): State<AppState>, headers: HeaderMap, Query
     let _ = fs::create_dir_all(&dir);
     while let Ok(Some(field)) = multipart.next_field().await {
         if let Some(raw_name) = field.file_name().map(|s| s.to_string()) {
-            let clean = match sanitize_filename(&raw_name) {
+            let clean = match timely_core::storage::new_iso_filename(&raw_name) {
                 Ok(n) => n,
                 Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
             };
-            if let Err(e) = store_upload(&dir, &clean, field).await {
+            if let Err(e) = store_checked_upload(&dir, &clean, field, timely_core::storage::require_iso_content).await {
                 return upload_failed(&state, "iso-upload", &clean, e).await;
             }
             state.tasks.record_instant("iso-upload", &clean, &Ok(())).await;
