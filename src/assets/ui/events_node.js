@@ -1,6 +1,6 @@
-import { $, api, esc, flash, groupNatRules, natCopyAllText, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261222t";
-import { connectShell } from "./console.js?v=20261222t";
-import { renderContextNav } from "./tree.js?v=20261222t";
+import { $, api, esc, flash, groupNatRules, natCopyAllText, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261223a";
+import { connectShell } from "./console.js?v=20261223a";
+import { renderContextNav } from "./tree.js?v=20261223a";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
