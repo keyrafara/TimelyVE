@@ -97,16 +97,7 @@ fn load_rules() -> Vec<NatRule> {
 }
 
 fn save_rules(rules: &[NatRule]) -> Result<(), String> {
-    let _ = fs::create_dir_all("/etc/timely");
-    let tmp = format!("{CONFIG_FILE}.tmp");
-    let body = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
-    fs::write(&tmp, body).map_err(|e| format!("write nat config: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp, CONFIG_FILE).map_err(|e| format!("save nat config: {e}"))
+    crate::state::save_secret_json(CONFIG_FILE, &rules.to_vec())
 }
 
 fn run(cmd: &str, args: &[&str]) -> (bool, String) {

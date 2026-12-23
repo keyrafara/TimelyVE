@@ -248,7 +248,7 @@ pub fn bootstrap_ceph_mon(public_network: &str) -> Result<String, String> {
     let conf = format!(
         "[global]\nfsid = {fsid}\nmon initial members = {host}\nmon host = {ip}\npublic network = {net}\nauth cluster required = cephx\nauth service required = cephx\nauth client required = cephx\nosd pool default size = 2\nosd pool default min size = 1\n"
     );
-    fs::write("/etc/ceph/ceph.conf", conf).map_err(|e| e.to_string())?;
+    crate::state::save_text("/etc/ceph/ceph.conf", &conf).map_err(|e| e.to_string())?;
     let script = format!(
         "set -e; \
          ceph-authtool --create-keyring /tmp/ceph.mon.keyring --gen-key -n mon. --cap mon 'allow *'; \
@@ -604,7 +604,7 @@ pub fn init_corosync() -> Result<String, String> {
     if !std::path::Path::new("/etc/corosync/authkey").exists() {
         let _ = Command::new("corosync-keygen").arg("-l").status();
     }
-    fs::write("/etc/corosync/corosync.conf", &conf)
+    crate::state::save_text("/etc/corosync/corosync.conf", &conf)
         .map_err(|e| format!("Failed writing /etc/corosync/corosync.conf: {e}"))?;
     let _ = Command::new("systemctl").args(["enable", "corosync"]).status();
     let _ = Command::new("systemctl").args(["restart", "corosync"]).status();
@@ -665,8 +665,7 @@ pub fn list_realms() -> Vec<AuthRealm> {
 }
 
 fn save_realms(list: &[AuthRealm]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(std::path::Path::new(REALMS_FILE), &json)
+    crate::state::save_secret_json(REALMS_FILE, &list.to_vec())
 }
 
 pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
@@ -728,8 +727,7 @@ pub fn save_acme_config(mut cfg: AcmeConfig) -> Result<AcmeConfig, String> {
     } else {
         "http-01".into()
     };
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(std::path::Path::new(ACME_FILE), &json)?;
+    crate::state::save_secret_json(ACME_FILE, &cfg)?;
     Ok(cfg)
 }
 

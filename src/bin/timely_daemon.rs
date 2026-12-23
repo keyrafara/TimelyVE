@@ -553,6 +553,9 @@ async fn main() {
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
     timely_core::lxc::repair_ct_configs();
+    for file in timely_core::state::damaged_files() {
+        eprintln!("{file} is damaged or cannot be read; the panel shows its content as empty and does not overwrite it");
+    }
     if !list_vnets().is_empty() {
         let _ = apply_sdn();
     }

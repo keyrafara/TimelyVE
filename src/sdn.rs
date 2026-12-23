@@ -88,8 +88,7 @@ pub fn list_vnets() -> Vec<SdnVnet> {
 
 fn save_vnets(list: &[SdnVnet]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(SDN_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(SDN_FILE, &list.to_vec())
 }
 
 fn validate_dhcp_range(raw: &str) -> Result<String, String> {
@@ -369,22 +368,22 @@ pub fn apply_sdn() -> Result<(), String> {
             "table ip timely_sdn_nat\ndelete table ip timely_sdn_nat\ntable ip timely_sdn_nat {{\n  chain postrouting {{\n    type nat hook postrouting priority 100;\n{}  }}\n}}\n",
             nat_rules.join("")
         );
-        let _ = fs::write("/etc/timely/sdn-nat.nft", nft);
+        let _ = crate::state::save_text("/etc/timely/sdn-nat.nft", &nft);
         run_sdn_cmd("nft", &["-f", "/etc/timely/sdn-nat.nft"], &mut errs, false);
     } else {
-        let _ = fs::write("/etc/timely/sdn-nat.nft", "table ip timely_sdn_nat\ndelete table ip timely_sdn_nat\n");
+        let _ = crate::state::save_text("/etc/timely/sdn-nat.nft", &"table ip timely_sdn_nat\ndelete table ip timely_sdn_nat\n");
         let _ = Command::new("nft").args(["-f", "/etc/timely/sdn-nat.nft"]).status();
     }
     let frr_cfg = render_frr_config(&vnets);
     if !frr_cfg.is_empty() {
         let _ = fs::create_dir_all("/etc/timely");
-        if let Err(e) = fs::write("/etc/timely/frr.conf", &frr_cfg) {
+        if let Err(e) = crate::state::save_text("/etc/timely/frr.conf", &frr_cfg) {
             errs.push(format!("write /etc/timely/frr.conf: {e}"));
         }
         if std::path::Path::new("/etc/frr").is_dir()
             && Command::new("which").arg("vtysh").output().map(|o| o.status.success()).unwrap_or(false)
         {
-            if let Err(e) = fs::write("/etc/frr/frr.conf", &frr_cfg) {
+            if let Err(e) = crate::state::save_text("/etc/frr/frr.conf", &frr_cfg) {
                 errs.push(format!("write /etc/frr/frr.conf: {e}"));
             } else {
                 let _ = Command::new("systemctl").args(["reload-or-restart", "frr"]).status();
@@ -462,7 +461,7 @@ pub fn apply_frr_live() -> Result<String, String> {
         let _ = fs::remove_file("/etc/timely/frr.conf");
         return Err("No VNets with BGP ASN > 0 configured; add BGP ASN under VNets & Subnets first".into());
     }
-    fs::write("/etc/timely/frr.conf", &frr_cfg)
+    crate::state::save_text("/etc/timely/frr.conf", &frr_cfg)
         .map_err(|e| format!("write /etc/timely/frr.conf: {e}"))?;
     let installed = Command::new("which")
         .arg("vtysh")
@@ -489,11 +488,11 @@ pub fn apply_frr_live() -> Result<String, String> {
         let cur = fs::read_to_string(daemons_path).unwrap_or_default();
         let next = enable_frr_bgpd_line(&cur, true);
         if next != cur {
-            fs::write(daemons_path, next).map_err(|e| format!("write /etc/frr/daemons: {e}"))?;
+            crate::state::save_text(daemons_path, &next).map_err(|e| format!("write /etc/frr/daemons: {e}"))?;
         }
     }
     let _ = fs::create_dir_all("/etc/frr");
-    fs::write("/etc/frr/frr.conf", &frr_cfg)
+    crate::state::save_text("/etc/frr/frr.conf", &frr_cfg)
         .map_err(|e| format!("write /etc/frr/frr.conf: {e}"))?;
     let _ = Command::new("systemctl").args(["enable", "--now", "frr"]).status();
     let rel = Command::new("systemctl")
@@ -704,8 +703,7 @@ pub fn list_replication_jobs() -> Vec<ReplicationJob> {
 
 fn save_replication_jobs(list: &[ReplicationJob]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(REPLICATION_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(REPLICATION_FILE, &list.to_vec())
 }
 
 fn valid_dataset(s: &str) -> bool {

@@ -1402,7 +1402,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         let base_cfg = format!(
             "lxc.include = /usr/share/lxc/config/common.conf\nlxc.arch = {lxc_arch}\nlxc.uts.name = {name}\nlxc.rootfs.path = dir:{orig_rootfs}\n"
         );
-        fs::write(format!("{ct_dir}/config"), base_cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
+        crate::state::save_text(format!("{ct_dir}/config"), &base_cfg)?;
     } else {
         let dist = sanitize_tag(&req.dist)?;
         let release = req.release.trim().to_string();
@@ -1737,7 +1737,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
                 cfg.push_str(&format!("# timely-tags: {}\n", clean_tags.join(",")));
             }
         }
-        let _ = fs::write(&cfg_path, cfg);
+        crate::state::save_text(&cfg_path, &cfg)?;
     }
     Ok(())
 }
@@ -1829,21 +1829,25 @@ pub fn ensure_timely_cloud_dmi() {
                  lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0\n\
                  lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0\n",
             );
-            let _ = fs::write(common, next);
+            if let Err(e) = crate::state::save_text(common, &next) { eprintln!("{e}"); }
         }
     }
 }
 
 fn ensure_root_subids() {
     for path in ["/etc/subuid", "/etc/subgid"] {
-        let cur = fs::read_to_string(path).unwrap_or_default();
+        let cur = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => continue,
+        };
         if !cur.lines().any(|l| l.starts_with("root:")) {
             let mut next = cur;
             if !next.is_empty() && !next.ends_with('\n') {
                 next.push('\n');
             }
             next.push_str("root:100000:65536\n");
-            let _ = fs::write(path, next);
+            if let Err(e) = crate::state::save_text(path, &next) { eprintln!("{e}"); }
         }
     }
 }
@@ -2362,7 +2366,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         }
     }
     put_net_types_first(&mut lines);
-    fs::write(&cfg_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+    crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n")))?;
 
     // Live cgroup2 hot-apply when container is running (1:1 Proxmox online memory/cpu resize)
     if find_ct_pid(&clean).is_some() {
@@ -2825,7 +2829,7 @@ pub fn resize_ct_volume_opts(
             if !lines.iter().any(|l| l.trim().starts_with("lxc.rootfs.path")) {
                 lines.push(format!("lxc.rootfs.path = loop:{raw_str}"));
             }
-            fs::write(&cfg_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+            crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n")))?;
         }
         let _ = fs::remove_dir_all(&rootfs_path);
         return Ok(format!(
@@ -3169,7 +3173,7 @@ pub fn clone_container_opts(
         if lines.iter().any(|l| l.trim().starts_with("lxc.net.0.type")) {
             lines.push(format!("lxc.net.0.hwaddr = {}", crate::kvm::default_mac_for_id(new_id, 0)));
         }
-        fs::write(format!("{dst_dir}/config"), format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+        crate::state::save_text(format!("{dst_dir}/config"), &format!("{}\n", lines.join("\n")))?;
         sync_ct_network_to_rootfs(&d);
         return Ok(format!("Cloned .raw CT '{s}' to '{d}' (ID {new_id})"));
     }
@@ -3209,7 +3213,7 @@ pub fn clone_container_opts(
                 cleaned.push(format!("lxc.net.{idx}.veth.pair = veth{new_id}i{idx}"));
             }
         }
-        let _ = fs::write(&cfg_path, format!("{}\n", cleaned.join("\n")));
+        crate::state::save_text(&cfg_path, &format!("{}\n", cleaned.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
     }
     Ok(format!("Cloned CT '{s}' to '{d}' (ID {new_id})"))
 }
@@ -3252,7 +3256,7 @@ pub fn move_ct_volume_opts(
         let cfg_path = format!("/var/lib/lxc/{clean}/config");
         let cfg = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
         let updated = cfg.replace(&src_raw, &dst_str);
-        fs::write(&cfg_path, updated).map_err(|e| e.to_string())?;
+        crate::state::save_text(&cfg_path, &updated)?;
         if delete_source {
             let _ = fs::remove_file(&src_raw);
         }
@@ -3329,7 +3333,7 @@ pub fn move_ct_volume_opts(
     if !lines.iter().any(|l| l.trim().starts_with("lxc.rootfs.path")) {
         lines.push(format!("lxc.rootfs.path = loop:{dst_str}"));
     }
-    fs::write(&cfg_path, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+    crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n")))?;
 
     if delete_source {
         if src_rootfs.ends_with(".raw") {
@@ -3351,7 +3355,7 @@ pub fn convert_ct_to_template(name: &str) -> Result<String, String> {
     let mut cfg = fs::read_to_string(&cfg_path).map_err(|_| format!("Container '{clean}' not found"))?;
     if !cfg.lines().any(|l| l.trim() == "# timely-template") {
         cfg.push_str("\n# timely-template\n");
-        fs::write(&cfg_path, cfg).map_err(|e| e.to_string())?;
+        crate::state::save_text(&cfg_path, &cfg)?;
     }
     Ok(format!("Converted CT '{clean}' to template"))
 }
@@ -3409,10 +3413,7 @@ fn repair_ct_config(name: &str) {
     if !put_net_types_first(&mut lines) {
         return;
     }
-    // Written beside it first: a config cut off in the middle is worse.
-    let tmp = format!("{path}.timely-new");
-    let done = fs::write(&tmp, lines.join("\n") + "\n").and_then(|_| fs::rename(&tmp, &path));
-    match done {
+    match crate::state::save_text(&path, &(lines.join("\n") + "\n")) {
         Ok(()) => eprintln!("CT '{name}': order of the network settings repaired"),
         Err(e) => eprintln!("CT '{name}': network settings could not be repaired: {e}"),
     }
@@ -3524,7 +3525,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 changed = true;
             }
             if changed {
-                let _ = fs::write(&cfg_path, format!("{}\n", out_lines.join("\n")));
+                crate::state::save_text(&cfg_path, &format!("{}\n", out_lines.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
             }
         }
     }
@@ -3593,7 +3594,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 .lines()
                 .filter(|l| !l.trim().starts_with("lxc.cgroup2.cpuset.cpus"))
                 .collect();
-            let _ = fs::write(&cfg_path, format!("{}\n", cleaned.join("\n")));
+            crate::state::save_text(&cfg_path, &format!("{}\n", cleaned.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
             crate::ct_volumes::prepare_start(&clean)?;
         }
         out = Command::new(bin)

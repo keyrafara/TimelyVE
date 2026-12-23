@@ -151,10 +151,7 @@ fn load_spindown_map() -> HashMap<String, u32> {
 }
 
 fn save_spindown_map(map: &HashMap<String, u32>) {
-    let _ = fs::create_dir_all("/etc/timely");
-    if let Ok(json) = serde_json::to_string_pretty(map) {
-        let _ = fs::write(SPINDOWN_FILE, json);
-    }
+    crate::state::save_json_or_log(SPINDOWN_FILE, map);
 }
 
 /// Convert idle timeout in minutes to hdparm -S encoding (1..240 = 5s units, 241..251 = 30m units).
@@ -322,7 +319,8 @@ pub fn mount_physical_disk(
 ) -> Result<Option<StoragePool>, String> {
     let dev = validate_dev_path(device)?;
     let id = sanitize_tag(label)?;
-    let fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+    let fstab = fs::read_to_string("/etc/fstab")
+        .map_err(|e| format!("/etc/fstab cannot be read ({e}). Nothing was changed."))?;
     let uuid = Command::new("blkid")
         .args(["-s", "UUID", "-o", "value", &dev])
         .output()
@@ -346,10 +344,11 @@ pub fn mount_physical_disk(
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     if !fstab.contains(&mp) {
-        let _ = fs::write(
-            "/etc/fstab",
-            format!("{fstab}\n{fstab_src} {mp} auto defaults,nofail 0 2\n"),
-        );
+        let line = format!("{fstab_src} {mp} auto defaults,nofail 0 2");
+        crate::state::edit_fstab(|t| crate::state::edit_lines(t, |_| false, Some(&line))).map_err(|e| {
+            let _ = Command::new("umount").arg(&mp).status();
+            format!("{e} The disk was not mounted.")
+        })?;
     }
 
     if register_pool {
@@ -460,7 +459,7 @@ fn persist_mdadm_conf() {
     }
     body.push_str(&scan);
     body.push('\n');
-    let _ = fs::write("/etc/mdadm/mdadm.conf", body);
+    if let Err(e) = crate::state::save_text("/etc/mdadm/mdadm.conf", &body) { eprintln!("{e}"); }
 }
 
 pub fn scan_and_import_raid() -> Result<String, String> {

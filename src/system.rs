@@ -316,8 +316,7 @@ pub fn save_note(key: &str, text: String) -> Result<(), String> {
     } else {
         map.insert(key.to_string(), text);
     }
-    let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-    fs::write(NOTES_FILE, json).map_err(|e| e.to_string())
+    crate::state::save_json(NOTES_FILE, &map)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -342,14 +341,14 @@ pub fn update_host_dns(dns_text: &str) -> Result<(), String> {
     if dns_text.len() > 4096 {
         return Err("DNS config too large".into());
     }
-    fs::write("/etc/resolv.conf", dns_text).map_err(|e| format!("write /etc/resolv.conf failed: {e}"))
+    crate::state::save_text("/etc/resolv.conf", &dns_text).map_err(|e| format!("write /etc/resolv.conf failed: {e}"))
 }
 
 pub fn update_host_hosts(hosts_text: &str) -> Result<(), String> {
     if hosts_text.len() > 16384 || !hosts_text.contains("127.0.0.1") {
         return Err("Hosts file must keep 127.0.0.1 localhost entry".into());
     }
-    fs::write("/etc/hosts", hosts_text).map_err(|e| format!("write /etc/hosts failed: {e}"))
+    crate::state::save_text("/etc/hosts", &hosts_text).map_err(|e| format!("write /etc/hosts failed: {e}"))
 }
 
 pub fn set_host_timezone(tz: &str) -> Result<String, String> {
@@ -483,8 +482,7 @@ pub fn save_notification_config(cfg: NotificationConfig) -> Result<NotificationC
     {
         return Err("Gotify URL must start with http:// or https://".into());
     }
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(Path::new(NOTIFY_FILE), &json)?;
+    crate::state::save_secret_json(NOTIFY_FILE, &cfg)?;
     Ok(cfg)
 }
 
@@ -1127,8 +1125,7 @@ pub fn save_metric_server_config(mut cfg: MetricServerConfig) -> Result<MetricSe
     if cfg.kind != "disabled" && (cfg.url.is_empty() || cfg.url.chars().any(char::is_whitespace)) {
         return Err("Metric server URL/host:port required".into());
     }
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(Path::new(METRIC_SERVER_FILE), &json)?;
+    crate::state::save_secret_json(METRIC_SERVER_FILE, &cfg)?;
     Ok(cfg)
 }
 
@@ -1487,7 +1484,7 @@ pub fn toggle_apt_repo(file: &str, index: usize, enabled: bool) -> Result<Vec<Ap
         } else {
             lines.insert(end, en_line);
         }
-        fs::write(file, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+        crate::state::save_text(file, &format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
         return Ok(list_apt_repos());
     }
     let cur = lines[index].trim().to_string();
@@ -1498,7 +1495,7 @@ pub fn toggle_apt_repo(file: &str, index: usize, enabled: bool) -> Result<Vec<Ap
     } else {
         format!("# {cur}")
     };
-    fs::write(file, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
+    crate::state::save_text(file, &format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
     Ok(list_apt_repos())
 }
 
@@ -1523,7 +1520,7 @@ pub fn add_apt_repo(line: &str, filename: Option<&str>) -> Result<Vec<AptRepoEnt
     existing.push_str(clean);
     existing.push('\n');
     let _ = fs::create_dir_all("/etc/apt/sources.list.d");
-    fs::write(path, existing).map_err(|e| e.to_string())?;
+    crate::state::save_text(path, &existing).map_err(|e| e.to_string())?;
     Ok(list_apt_repos())
 }
 
@@ -1648,11 +1645,7 @@ pub fn get_datacenter_options() -> DatacenterOptions {
 pub fn save_datacenter_options(opts: DatacenterOptions) -> Result<DatacenterOptions, String> {
     let valid = validate_datacenter_options(opts)?;
     let _ = fs::create_dir_all("/var/lib/timely");
-    fs::write(
-        DC_OPTIONS_FILE,
-        serde_json::to_string_pretty(&valid).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    crate::state::save_json(DC_OPTIONS_FILE, &valid)?;
     Ok(valid)
 }
 
@@ -1673,7 +1666,7 @@ pub fn add_apt_repo_preset(preset: &str) -> Result<Vec<AptRepoEntry>, String> {
         _ => return Err("Unknown APT preset (expected debian-security, debian-updates, or debian-backports)".into()),
     };
     let _ = fs::create_dir_all("/etc/apt/sources.list.d");
-    fs::write(format!("/etc/apt/sources.list.d/{fname}"), body).map_err(|e| e.to_string())?;
+    crate::state::save_text(format!("/etc/apt/sources.list.d/{fname}"), &body).map_err(|e| e.to_string())?;
     Ok(list_apt_repos())
 }
 

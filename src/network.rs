@@ -596,7 +596,7 @@ pub fn add_bridge(req: CreateBridgeRequest) -> Result<(), String> {
 
     let mut updated = existing;
     updated.push_str(&stanza);
-    fs::write(NET_STAGED, updated).map_err(|e| format!("Failed writing {NET_STAGED}: {e}"))?;
+    crate::state::save_text(NET_STAGED, &updated).map_err(|e| format!("Failed writing {NET_STAGED}: {e}"))?;
     Ok(())
 }
 
@@ -651,7 +651,7 @@ pub fn add_bond(req: CreateBondRequest) -> Result<(), String> {
         }
         stanza.push_str(&format!("    bond-lacp-rate {rate}\n"));
     }
-    fs::write(NET_STAGED, format!("{existing}{stanza}")).map_err(|e| e.to_string())
+    crate::state::save_text(NET_STAGED, &format!("{existing}{stanza}")).map_err(|e| e.to_string())
 }
 
 pub fn add_vlan(req: CreateVlanRequest) -> Result<(), String> {
@@ -690,7 +690,7 @@ pub fn add_vlan(req: CreateVlanRequest) -> Result<(), String> {
         }
         stanza.push_str(&format!("    vlan-raw-device {raw}\n"));
     }
-    fs::write(NET_STAGED, format!("{existing}{stanza}")).map_err(|e| e.to_string())
+    crate::state::save_text(NET_STAGED, &format!("{existing}{stanza}")).map_err(|e| e.to_string())
 }
 
 pub fn update_interface(name: &str, req: UpdateInterfaceRequest) -> Result<(), String> {
@@ -849,7 +849,7 @@ pub fn update_interface(name: &str, req: UpdateInterfaceRequest) -> Result<(), S
 
     let mut result = kept_lines.join("\n");
     result.push_str(&new_stanza);
-    fs::write(NET_STAGED, result).map_err(|e| format!("Failed writing {NET_STAGED}: {e}"))
+    crate::state::save_text(NET_STAGED, &result).map_err(|e| format!("Failed writing {NET_STAGED}: {e}"))
 }
 
 pub fn delete_interface(name: &str) -> Result<(), String> {
@@ -883,7 +883,7 @@ pub fn delete_interface(name: &str) -> Result<(), String> {
             out.push(line.to_string());
         }
     }
-    fs::write(NET_STAGED, format!("{}\n", out.join("\n"))).map_err(|e| e.to_string())
+    crate::state::save_text(NET_STAGED, &format!("{}\n", out.join("\n"))).map_err(|e| e.to_string())
 }
 
 pub fn apply_network() -> Result<(), String> {

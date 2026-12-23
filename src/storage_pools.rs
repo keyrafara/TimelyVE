@@ -59,8 +59,7 @@ fn load_custom_pools() -> Vec<StoragePool> {
 }
 
 fn save_custom_pools(list: &[StoragePool]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(std::path::Path::new(POOLS_FILE), &json)
+    crate::state::save_secret_json(POOLS_FILE, &list.to_vec())
 }
 
 pub fn pool_root(storage_id: Option<&str>) -> std::path::PathBuf {
@@ -148,7 +147,7 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 .map(|s| s.success())
                 .unwrap_or(false);
             if st {
-                persist_fstab_pool(&p.id, &format!("{} {} nfs defaults,_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id));
+                if let Err(e) = persist_fstab_pool(&p.id, &format!("{} {} nfs defaults,_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id)) { eprintln!("{e}"); }
             }
             st
         } else if p.kind == "cephfs" {
@@ -169,7 +168,7 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 false
             };
             if st {
-                persist_fstab_pool(&p.id, &format!(":/ {} ceph name=admin,secretfile=/etc/ceph/admin.secret,fs={fs_name},_netdev 0 0 # timely-pool:{}", p.mountpoint, p.id));
+                if let Err(e) = persist_fstab_pool(&p.id, &format!(":/ {} ceph name=admin,secretfile=/etc/ceph/admin.secret,fs={fs_name},_netdev 0 0 # timely-pool:{}", p.mountpoint, p.id)) { eprintln!("{e}"); }
             }
             st
         } else {
@@ -185,7 +184,7 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 .map(|s| s.success())
                 .unwrap_or(false);
             if st {
-                persist_fstab_pool(&p.id, &format!("{} {} cifs {opts},_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id));
+                if let Err(e) = persist_fstab_pool(&p.id, &format!("{} {} cifs {opts},_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id)) { eprintln!("{e}"); }
             }
             st
         };
@@ -273,19 +272,25 @@ pub fn list_pools() -> Vec<StoragePool> {
     out
 }
 
-fn persist_fstab_pool(id: &str, fstab_line: &str) {
-    let raw = fs::read_to_string("/etc/fstab").unwrap_or_default();
+fn persist_fstab_pool(id: &str, fstab_line: &str) -> Result<(), String> {
     let tag = format!("# timely-pool:{id}");
-    let mut lines: Vec<&str> = raw.lines().filter(|l| !l.contains(&tag)).collect();
-    lines.push(fstab_line);
-    let _ = fs::write("/etc/fstab", format!("{}\n", lines.join("\n")));
+    crate::state::edit_fstab(|t| {
+        if t.lines().any(|l| l == fstab_line) {
+            return t.to_string();
+        }
+        crate::state::edit_lines(t, |l| l.contains(&tag), Some(fstab_line))
+    })
 }
 
-fn remove_fstab_pool(id: &str) {
-    let Ok(raw) = fs::read_to_string("/etc/fstab") else { return };
+fn remove_fstab_pool(id: &str) -> Result<(), String> {
     let tag = format!("# timely-pool:{id}");
-    let lines: Vec<&str> = raw.lines().filter(|l| !l.contains(&tag)).collect();
-    let _ = fs::write("/etc/fstab", format!("{}\n", lines.join("\n")));
+    crate::state::edit_fstab(|t| crate::state::edit_lines(t, |l| l.contains(&tag), None))
+}
+
+/// Without its line the share would be gone after the next start.
+fn mounted_until_restart(mp: &str, err: String) -> String {
+    let _ = Command::new("umount").arg(mp).status();
+    format!("{err} The storage was not added.")
 }
 
 pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
@@ -321,7 +326,8 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            persist_fstab_pool(&id, &format!("{target} {mp} nfs defaults,_netdev 0 0 # timely-pool:{id}"));
+            persist_fstab_pool(&id, &format!("{target} {mp} nfs defaults,_netdev 0 0 # timely-pool:{id}"))
+                .map_err(|e| mounted_until_restart(&mp, e))?;
             mp
         }
         "cifs" => {
@@ -356,7 +362,8 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
                 }
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            persist_fstab_pool(&id, &format!("{target} {mp} cifs {opts},_netdev 0 0 # timely-pool:{id}"));
+            persist_fstab_pool(&id, &format!("{target} {mp} cifs {opts},_netdev 0 0 # timely-pool:{id}"))
+                .map_err(|e| mounted_until_restart(&mp, e))?;
             mp
         }
         "zfs" => {
@@ -426,8 +433,8 @@ pub fn delete_pool(id: &str) -> Result<(), String> {
     let mut list = load_custom_pools();
     if let Some(pool) = list.iter().find(|p| p.id == id) {
         if (pool.kind == "nfs" || pool.kind == "cifs" || pool.kind == "cephfs") && Path::new(&pool.mountpoint).exists() {
+            remove_fstab_pool(id)?;
             let _ = Command::new("umount").arg(&pool.mountpoint).status();
-            remove_fstab_pool(id);
         }
         let _ = fs::remove_file(format!("/etc/timely/cifs-{id}.cred"));
     }
