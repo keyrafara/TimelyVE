@@ -862,6 +862,10 @@ pub fn resize_block_volume(volume_uri: &str, new_gb: u64) -> Result<(), String> 
             .output(),
     }
     .map_err(|e| format!("block volume resize failed: {e}"))?;
+    // LVM has nothing to do when an earlier try got this far.
+    if String::from_utf8_lossy(&out.stderr).contains("matches existing size") {
+        return Ok(());
+    }
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

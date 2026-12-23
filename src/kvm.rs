@@ -785,6 +785,67 @@ pub fn connect_unix_sync_timeout(
     }
 }
 
+/// Send one command to a running VM and wait for the answer to that command.
+#[cfg(unix)]
+fn qmp_execute(id: u32, command: &str, arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+    use std::time::Duration;
+    let sock = connect_unix_sync_timeout(&vm_qmp_path(id), Duration::from_secs(2))
+        .map_err(|e| format!("VM {id} does not answer: {e}"))?;
+    sock.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+    sock.set_write_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    let writer = sock.try_clone().map_err(|e| e.to_string())?;
+    qmp_converse(std::io::BufReader::new(sock), writer, command, arguments)
+        .map_err(|e| format!("VM {id}: {command}: {e}"))
+}
+
+/// The commands go one by one: an answer says nothing about a later command,
+/// and QEMU drops commands it has not read when the connection closes.
+#[cfg(unix)]
+fn qmp_converse(
+    mut from: impl std::io::BufRead,
+    mut to: impl std::io::Write,
+    command: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut answer = |to: &mut dyn std::io::Write, msg: serde_json::Value| -> Result<serde_json::Value, String> {
+        writeln!(to, "{msg}").and_then(|_| to.flush()).map_err(|e| e.to_string())?;
+        loop {
+            let mut line = String::new();
+            if from.read_line(&mut line).map_err(|e| format!("no answer: {e}"))? == 0 {
+                return Err("connection closed without an answer".into());
+            }
+            let reply: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
+            if let Some(err) = reply.get("error") {
+                return Err(err.get("desc").and_then(|d| d.as_str()).unwrap_or("refused").to_string());
+            }
+            // The greeting and events come in between.
+            if let Some(ret) = reply.get("return") {
+                return Ok(ret.clone());
+            }
+        }
+    };
+    answer(&mut to, serde_json::json!({ "execute": "qmp_capabilities" }))?;
+    answer(&mut to, serde_json::json!({ "execute": command, "arguments": arguments }))
+}
+
+#[cfg(not(unix))]
+fn qmp_execute(_id: u32, _command: &str, _arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("Needs Linux".into())
+}
+
+/// Size of a disk image as its guest sees it.
+fn image_virtual_bytes(disk: &Path) -> Result<u64, String> {
+    let out = Command::new("qemu-img")
+        .args(["info", "-U", "--output=json"])
+        .arg(disk)
+        .output()
+        .map_err(|e| format!("qemu-img info failed: {e}"))?;
+    serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .ok()
+        .and_then(|v| v.get("virtual-size")?.as_u64())
+        .ok_or_else(|| format!("Size of {} unknown: {}", disk.display(), String::from_utf8_lossy(&out.stderr).trim()))
+}
+
 #[cfg(unix)]
 pub async fn connect_unix_async_timeout(
     path: &Path,
@@ -4180,31 +4241,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
                 format!("drive-extra{disk_idx}")
             };
             let new_bytes = new_total_gb.saturating_mul(1024 * 1024 * 1024);
-            #[cfg(unix)]
-            {
-                use std::io::{BufRead, BufReader, Write};
-                use std::time::Duration;
-                let mut s = connect_unix_sync_timeout(&vm_qmp_path(id), Duration::from_secs(2))
-                    .map_err(|e| format!("QMP connect failed for live resize: {e}"))?;
-                let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-                let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-                let cmd = format!(
-                    "{{\"execute\":\"qmp_capabilities\"}}\n{{\"execute\":\"block_resize\",\"arguments\":{{\"device\":\"{dev}\",\"size\":{new_bytes}}}}}\n"
-                );
-                s.write_all(cmd.as_bytes()).map_err(|e| format!("QMP write failed: {e}"))?;
-                let mut reader = BufReader::new(s);
-                let mut line = String::new();
-                for _ in 0..8 {
-                    line.clear();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 { break; }
-                    if line.contains("\"error\"") {
-                        return Err(format!("QMP block_resize failed: {}", line.trim()));
-                    }
-                    if line.contains("\"return\"") && !line.contains("QMP") { break; }
-                }
-            }
-            #[cfg(not(unix))]
-            let _ = (dev, new_bytes);
+            qmp_execute(id, "block_resize", serde_json::json!({ "device": dev, "size": new_bytes }))?;
         }
         if disk_idx == 0 {
             cfg.disk_gb = new_total_gb;
@@ -4215,13 +4252,13 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
         fs::write(vm_config_path(id), json).map_err(|e| e.to_string())?;
         return Ok(cfg);
     }
-    let (disk, drive_id, new_total_gb) = if disk_idx == 0 {
+    let (disk, drive_id) = if disk_idx == 0 {
         let node = match cfg.disk_bus.as_str() {
             "scsi" => "drive-scsi0".to_string(),
             "sata" => "drive-sata0".to_string(),
             _ => "drive-virtio0".to_string(),
         };
-        (vm_disk_path_for(id, &cfg.storage), Some(node), cfg.disk_gb.saturating_add(add))
+        (vm_disk_path_for(id, &cfg.storage), Some(node))
     } else {
         let z = disk_idx - 1;
         if z >= cfg.extra_disks.len() {
@@ -4229,51 +4266,31 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
         }
         let (st, bus) = extra_disk_storage_and_bus(&cfg, z);
         let node = if bus == "scsi" { Some(format!("drive-extra{disk_idx}")) } else { None };
-        (vm_extra_disk_path_for(id, disk_idx, &st), node, cfg.extra_disks[z].saturating_add(add))
+        (vm_extra_disk_path_for(id, disk_idx, &st), node)
     };
     if !disk.exists() {
         return Err(format!("Disk for VM {id} not found"));
     }
+    // From the disk itself: up to 1.0.9 the config could grow without the disk,
+    // and a size below the real one would cut off data.
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let new_bytes = image_virtual_bytes(&disk)?.saturating_add(add * GIB);
+    let new_total_gb = new_bytes.div_ceil(GIB);
     if read_running_pid(id).is_some() {
         let dev = drive_id.ok_or_else(|| format!("Stop VM {id} before resizing non-SCSI extra disk"))?;
-        let new_bytes = new_total_gb.saturating_mul(1024 * 1024 * 1024);
-        #[cfg(unix)]
-        {
-            use std::io::{BufRead, BufReader, Write};
-            use std::time::Duration;
-            let mut s = connect_unix_sync_timeout(&vm_qmp_path(id), Duration::from_secs(2))
-                .map_err(|e| format!("QMP connect failed for live resize: {e}"))?;
-            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-            let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-            let cmd = format!(
-                "{{\"execute\":\"qmp_capabilities\"}}\n{{\"execute\":\"block_resize\",\"arguments\":{{\"device\":\"{dev}\",\"size\":{new_bytes}}}}}\n"
-            );
-            s.write_all(cmd.as_bytes()).map_err(|e| format!("QMP write failed: {e}"))?;
-            let mut reader = BufReader::new(s);
-            let mut line = String::new();
-            for _ in 0..8 {
-                line.clear();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
-                }
-                if line.contains("\"error\"") {
-                    return Err(format!("QMP block_resize failed: {}", line.trim()));
-                }
-                if line.contains("\"return\"") && !line.contains("QMP") {
-                    break;
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = (dev, new_bytes);
+        qmp_execute(id, "block_resize", serde_json::json!({ "device": dev, "size": new_bytes }))?;
     } else {
         let out = Command::new("qemu-img")
-            .args(["resize", &disk.to_string_lossy(), &format!("+{add}G")])
+            .args(["resize", &disk.to_string_lossy(), &new_bytes.to_string()])
             .output()
             .map_err(|e| format!("qemu-img resize failed: {e}"))?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
+    }
+    let now = image_virtual_bytes(&disk)?;
+    if now < new_bytes {
+        return Err(format!("The disk was not resized: it still has {} GiB", now / GIB));
     }
     if disk_idx == 0 {
         cfg.disk_gb = new_total_gb;
@@ -4384,6 +4401,23 @@ pub fn list_usb_devices() -> Vec<UsbDeviceView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn qmp_waits_for_the_answer_to_its_own_command() {
+        let talk = |replies: &str| {
+            let mut sent = Vec::new();
+            let res = qmp_converse(replies.as_bytes(), &mut sent, "block_resize", serde_json::json!({ "size": 1 }));
+            (res, String::from_utf8(sent).unwrap().lines().count())
+        };
+        let hello = "{\"QMP\": {}}\n{\"return\": {}}\n";
+        assert_eq!(talk(&format!("{hello}{{\"event\": \"RESUME\"}}\n{{\"return\": {{}}}}\n")), (Ok(serde_json::json!({})), 2));
+        // Only the first command was answered: 1.0.9 took this for success.
+        assert!(talk(hello).0.is_err());
+        let (res, _) = talk(&format!("{hello}{{\"error\": {{\"desc\": \"no space\"}}}}\n"));
+        assert_eq!(res.unwrap_err(), "no space");
+    }
+
 
     #[test]
     fn parses_qemu_img_snapshot_table() {
