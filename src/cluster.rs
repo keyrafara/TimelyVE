@@ -15,6 +15,11 @@ pub struct ClusterNode {
     pub role: String,
     pub status: String,
     pub added_at: u64,
+    /// `sha256//<base64>` of the node's TLS public key (curl
+    /// `--pinnedpubkey`). Empty until it was read over SSH; cluster
+    /// credentials are not sent to a node without a pin.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tls_pin: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,7 +178,7 @@ pub async fn evacuate_node_ha_guests(node: &str) -> Vec<String> {
         if peer.name == local_host || maint.maintenance_nodes.contains(&peer.name) {
             continue;
         }
-        if peer_http_get(&peer.endpoint, "/api/v1/health", None, None, None).await.is_some() {
+        if peer_is_healthy(peer).await {
             target_peer = Some(peer.name.clone());
             break;
         }
@@ -274,6 +279,96 @@ pub fn is_loopback_host(host: &str) -> bool {
     h.is_empty() || h.eq_ignore_ascii_case("localhost") || h == "::1" || h.starts_with("127.")
 }
 
+/// Same question for deciding where credentials may go: only a literal
+/// loopback address counts, not a name that merely starts with "127.".
+fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let host = extract_host(endpoint);
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+
+/// Remote nodes are always contacted over HTTPS (the panel port answers
+/// both), so an old `http://` endpoint never carries credentials.
+fn https_for_remote(endpoint: &str) -> String {
+    match endpoint.strip_prefix("http://") {
+        Some(rest) if !is_loopback_endpoint(endpoint) => format!("https://{rest}"),
+        _ => endpoint.to_string(),
+    }
+}
+
+fn valid_tls_pin(pin: &str) -> bool {
+    pin.strip_prefix("sha256//").is_some_and(|b64| {
+        b64.len() == 44
+            && b64.ends_with('=')
+            && b64[..43].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/'))
+    })
+}
+
+/// Prints the pin of the certificate cero-proxy serves on that node.
+const TLS_PIN_SCRIPT: &str = "[ -r /etc/default/cero-ve ] && . /etc/default/cero-ve; \
+    printf 'sha256//'; openssl x509 -in \"${CERO_TLS_CERT:-/etc/cero-ve/tls/cert.pem}\" -pubkey -noout \
+    | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A";
+
+fn parse_pin_output(out: &std::process::Output) -> Option<String> {
+    let pin = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // SHA-256 of nothing: openssl could not read a certificate there.
+    const EMPTY: &str = "sha256//47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+    (out.status.success() && valid_tls_pin(&pin) && pin != EMPTY).then_some(pin)
+}
+
+fn local_tls_pin() -> Option<String> {
+    let out = std::process::Command::new("sh").args(["-c", TLS_PIN_SCRIPT]).output().ok()?;
+    parse_pin_output(&out)
+}
+
+fn fetch_tls_pin_over_ssh(endpoint: &str) -> Option<String> {
+    let host = extract_host(endpoint);
+    if host.is_empty() || is_loopback_host(&host) {
+        return None;
+    }
+    let out = std::process::Command::new("ssh")
+        .args([
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=5",
+            "-o", "StrictHostKeyChecking=accept-new",
+            &format!("root@{host}"),
+            TLS_PIN_SCRIPT,
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_pin_output(&out)
+}
+
+/// Read every node's current public key pin (own certificate locally, peers
+/// over SSH) and store the ones that changed, so a renewed certificate heals
+/// itself. A node that cannot be reached keeps its recorded pin.
+fn refresh_tls_pins(local_host: &str, only_missing: bool) {
+    let Some(state) = load_cluster() else { return };
+    let mut found: Vec<(String, String, String)> = Vec::new();
+    for node in &state.nodes {
+        if only_missing && !node.tls_pin.is_empty() {
+            continue;
+        }
+        let pin = if node.name == local_host { local_tls_pin() } else { fetch_tls_pin_over_ssh(&node.endpoint) };
+        if let Some(pin) = pin.filter(|p| *p != node.tls_pin) {
+            found.push((node.name.clone(), node.endpoint.clone(), pin));
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    // Reload: the lookups above take a while and the file may have changed.
+    let Some(mut state) = load_cluster() else { return };
+    for node in &mut state.nodes {
+        if let Some((_, _, pin)) = found.iter().find(|(n, ep, _)| *n == node.name && *ep == node.endpoint) {
+            println!("Cluster: recorded TLS public key pin for node {}", node.name);
+            node.tls_pin = pin.clone();
+        }
+    }
+    let _ = save_cluster(&state);
+}
+
 fn pick_preferred_cluster_ip(local_ips: &[String], peer_hosts: &[String]) -> Option<String> {
     let cands: Vec<&String> = local_ips.iter().filter(|ip| !is_loopback_host(ip)).collect();
     for ph in peer_hosts {
@@ -318,7 +413,7 @@ fn detect_primary_endpoint(requested: Option<&str>, peer_hosts: &[String]) -> St
     if let Some(raw) = requested {
         let clean = raw.trim().trim_end_matches('/');
         if (clean.starts_with("http://") || clean.starts_with("https://")) && !is_loopback_host(&extract_host(clean)) {
-            return clean.to_string();
+            return https_for_remote(clean);
         }
     }
     if let Some(ip) = pick_preferred_cluster_ip(&list_local_global_ipv4s(), peer_hosts) {
@@ -391,6 +486,7 @@ pub fn create_cluster(req: CreateClusterRequest) -> Result<ClusterState, String>
             role: "primary".into(),
             status: "online".into(),
             added_at: now,
+            tls_pin: local_tls_pin().unwrap_or_default(),
         }],
     };
     save_cluster(&state)?;
@@ -409,15 +505,22 @@ pub fn add_cluster_node(req: JoinNodeRequest) -> Result<ClusterState, String> {
     if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
         return Err("Node endpoint must start with http:// or https://".into());
     }
+    if endpoint.contains('@') {
+        return Err("Node endpoint must not contain a user name".into());
+    }
+    let endpoint = https_for_remote(&endpoint);
     if state.nodes.iter().any(|n| n.name == node_name) {
         return Err(format!("Node '{node_name}' is already in the cluster"));
     }
+    // Without SSH access yet the pin stays empty; the next sync records it.
+    let tls_pin = fetch_tls_pin_over_ssh(&endpoint).unwrap_or_default();
     state.nodes.push(ClusterNode {
         name: node_name,
         endpoint,
         role: "member".into(),
         status: "joined".into(),
         added_at: now_secs(),
+        tls_pin,
     });
     save_cluster(&state)?;
     Ok(state)
@@ -680,9 +783,9 @@ pub async fn run_ha_watchdog() {
                     if peer.name == local_host || is_loopback_host(&extract_host(&peer.endpoint)) {
                         continue;
                     }
-                    let alive_tel = peer_http_get(&peer.endpoint, "/api/v1/node/telemetry", None, None, Some(&ctok)).await;
+                    let alive_tel = peer_http_get(peer, "/api/v1/node/telemetry", &ctok, PeerCreds::default()).await;
                     let alive = alive_tel.is_some()
-                        || peer_http_get(&peer.endpoint, "/api/v1/health", None, None, None).await.is_some();
+                        || peer_is_healthy(peer).await;
                     if alive {
                         reachable_peers += 1;
                         dead_streaks.insert(peer.name.clone(), 0);
@@ -927,25 +1030,28 @@ pub async fn run_ha_watchdog() {
             } else if is_failover && ha.resource_type == "vm" {
                 // Split-brain check: verify no alive non-fenced peer already has this VM running
                 let mut already_running_on: Option<String> = None;
+                let mut unanswered = false;
                 for peer in &cluster_nodes {
                     if peer.name == local_host || fenced_peers.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
                         continue;
                     }
-                    if let Some(v) = peer_http_get(&peer.endpoint, "/api/v1/vms", None, None, Some(&cluster_token)).await {
-                        let running_here = v
-                            .get("data")
-                            .and_then(|d| d.as_array())
-                            .map(|arr| {
-                                arr.iter().any(|item| {
-                                    item.get("config").and_then(|c| c.get("id")).and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
-                                        && item.get("status").and_then(|s| s.as_str()) == Some("running")
-                                })
+                    let Some(v) = peer_http_get(peer, "/api/v1/vms", &cluster_token, PeerCreds::default()).await else {
+                        unanswered = true;
+                        continue;
+                    };
+                    let running_here = v
+                        .get("data")
+                        .and_then(|d| d.as_array())
+                        .map(|arr| {
+                            arr.iter().any(|item| {
+                                item.get("config").and_then(|c| c.get("id")).and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
+                                    && item.get("status").and_then(|s| s.as_str()) == Some("running")
                             })
-                            .unwrap_or(false);
-                        if running_here {
-                            already_running_on = Some(peer.name.clone());
-                            break;
-                        }
+                        })
+                        .unwrap_or(false);
+                    if running_here {
+                        already_running_on = Some(peer.name.clone());
+                        break;
                     }
                 }
                 if let Some(live_owner) = already_running_on {
@@ -954,6 +1060,13 @@ pub async fn run_ha_watchdog() {
                         ent.owner_node = live_owner;
                         let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
                     }
+                    continue;
+                }
+                if unanswered {
+                    // A live node did not say what it runs: starting a second
+                    // copy could corrupt the disk. Retry on the next tick;
+                    // a node that is really gone gets fenced and skipped.
+                    eprintln!("HA failover of VM {} postponed: a live node did not answer", ha.vmid);
                     continue;
                 }
                 let shadow_cfg_path = ha_config_cache_dir().join(format!("vm-{}.json", ha.vmid));
@@ -1007,26 +1120,29 @@ pub async fn run_ha_watchdog() {
             } else if is_failover && ha.resource_type == "ct" && !ha.ct_name.is_empty() {
                 // Split-brain check: verify no alive non-fenced peer already has this CT running
                 let mut ct_running_on: Option<String> = None;
+                let mut unanswered = false;
                 for peer in &cluster_nodes {
                     if peer.name == local_host || fenced_peers.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
                         continue;
                     }
-                    if let Some(v) = peer_http_get(&peer.endpoint, "/api/v1/containers", None, None, Some(&cluster_token)).await {
-                        let running_here = v
-                            .get("data")
-                            .and_then(|d| d.as_array())
-                            .map(|arr| {
-                                arr.iter().any(|item| {
-                                    (item.get("ctid").and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
-                                        || item.get("name").and_then(|x| x.as_str()) == Some(ha.ct_name.as_str()))
-                                        && item.get("state").and_then(|s| s.as_str()) == Some("running")
-                                })
+                    let Some(v) = peer_http_get(peer, "/api/v1/containers", &cluster_token, PeerCreds::default()).await else {
+                        unanswered = true;
+                        continue;
+                    };
+                    let running_here = v
+                        .get("data")
+                        .and_then(|d| d.as_array())
+                        .map(|arr| {
+                            arr.iter().any(|item| {
+                                (item.get("ctid").and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
+                                    || item.get("name").and_then(|x| x.as_str()) == Some(ha.ct_name.as_str()))
+                                    && item.get("state").and_then(|s| s.as_str()) == Some("running")
                             })
-                            .unwrap_or(false);
-                        if running_here {
-                            ct_running_on = Some(peer.name.clone());
-                            break;
-                        }
+                        })
+                        .unwrap_or(false);
+                    if running_here {
+                        ct_running_on = Some(peer.name.clone());
+                        break;
                     }
                 }
                 if let Some(live_owner) = ct_running_on {
@@ -1035,6 +1151,10 @@ pub async fn run_ha_watchdog() {
                         ent.owner_node = live_owner;
                         let _ = fs::write(ha_path(), serde_json::to_string_pretty(&updated).unwrap_or_default());
                     }
+                    continue;
+                }
+                if unanswered {
+                    eprintln!("HA failover of CT {} postponed: a live node did not answer", ha.ct_name);
                     continue;
                 }
                 let shadow_ct_cfg = ha_config_cache_dir().join(format!("ct-{}.conf", ha.vmid));
@@ -1088,41 +1208,97 @@ pub struct ClusterPeerOverview {
     pub pools: Vec<serde_json::Value>,
 }
 
-async fn peer_http_get(
-    endpoint: &str,
-    path: &str,
-    cookie: Option<&str>,
-    auth: Option<&str>,
-    cluster_token: Option<&str>,
-) -> Option<serde_json::Value> {
-    let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
-    let mut hdrs = String::new();
-    if let Some(h) = cookie.and_then(|c| curl_cfg_header("Cookie", c)) {
-        hdrs.push_str(&h);
+/// Header telling the peer on whose behalf a proxied request is made.
+pub const CLUSTER_ROLE_HEADER: &str = "X-Cero-Cluster-Role";
+
+/// Credentials attached to one peer request.
+#[derive(Clone, Copy, Default)]
+pub struct PeerCreds<'a> {
+    pub cookie: Option<&'a str>,
+    pub auth: Option<&'a str>,
+    /// Role of the user a request is proxied for; `None` for cluster-internal
+    /// calls. The peer never grants more than PVEAdmin to a non-Administrator.
+    pub on_behalf_role: Option<&'a str>,
+}
+
+struct PeerRequest {
+    url: String,
+    tls_args: Vec<String>,
+    /// curl config with the credential headers, passed on stdin (`-K -`).
+    headers: String,
+}
+
+/// Prepare a request that carries cluster credentials. Remote nodes need
+/// HTTPS and a recorded public key pin, otherwise nothing is sent.
+fn peer_request(peer: &ClusterNode, path: &str, token: &str, creds: PeerCreds<'_>) -> Result<PeerRequest, String> {
+    let endpoint = https_for_remote(peer.endpoint.trim_end_matches('/'));
+    let mut tls_args: Vec<String> = Vec::new();
+    if valid_tls_pin(&peer.tls_pin) && endpoint.starts_with("https://") {
+        // -k only skips the CA check (nodes use self-signed certificates);
+        // the public key itself must match the pin.
+        tls_args.extend(["-k".into(), "--pinnedpubkey".into(), peer.tls_pin.clone()]);
+    } else if is_loopback_endpoint(&endpoint) {
+        tls_args.push("-k".into());
+    } else {
+        return Err(format!(
+            "No TLS public key pin recorded for node '{}' yet: it is read over SSH during cluster sync (check root SSH access)",
+            peer.name
+        ));
     }
-    if let Some(h) = auth.and_then(|a| curl_cfg_header("Authorization", a)) {
-        hdrs.push_str(&h);
-    }
-    if let Some(h) = cluster_token.filter(|s| !s.is_empty()).and_then(|t| curl_cfg_header("X-Cero-Cluster-Token", t)) {
-        hdrs.push_str(&h);
-    }
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-skf", "--max-time", "3"]);
-    if !hdrs.is_empty() {
-        cmd.args(["-K", "-"]).stdin(std::process::Stdio::piped());
-    }
-    cmd.arg(&url).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
-    if !hdrs.is_empty() {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(hdrs.as_bytes()).await;
+    let mut headers = String::new();
+    for (name, value) in [("Cookie", creds.cookie), ("Authorization", creds.auth), ("X-Cero-Cluster-Token", Some(token))] {
+        if let Some(h) = value.filter(|v| !v.is_empty()).and_then(|v| curl_cfg_header(name, v)) {
+            headers.push_str(&h);
         }
     }
-    let out = child.wait_with_output().await.ok()?;
+    if let Some(role) = creds.on_behalf_role {
+        headers.push_str(&curl_cfg_header(CLUSTER_ROLE_HEADER, role).ok_or("Invalid role")?);
+    }
+    Ok(PeerRequest { url: format!("{endpoint}{path}"), tls_args, headers })
+}
+
+async fn run_peer_curl(req: &PeerRequest, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut child = tokio::process::Command::new("curl")
+        .args(&req.tls_args)
+        .args(args)
+        .args(["-K", "-", &req.url])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut sin) = child.stdin.take() {
+        let _ = sin.write_all(req.headers.as_bytes()).await;
+    }
+    child.wait_with_output().await.map_err(|e| e.to_string())
+}
+
+fn peer_curl_error(out: &std::process::Output) -> String {
+    if out.status.code() == Some(90) {
+        return "TLS public key of the node does not match the recorded pin (a changed certificate is picked up by the next cluster sync)".into();
+    }
+    String::from_utf8_lossy(&out.stderr).trim().to_string()
+}
+
+async fn peer_http_get(peer: &ClusterNode, path: &str, token: &str, creds: PeerCreds<'_>) -> Option<serde_json::Value> {
+    let req = peer_request(peer, path, token, creds).ok()?;
+    let out = run_peer_curl(&req, &["-sf", "--max-time", "3"]).await.ok()?;
     if !out.status.success() {
         return None;
     }
     serde_json::from_slice(&out.stdout).ok()
+}
+
+/// Liveness probe. Sends no credentials and ignores the pin on purpose: a
+/// node with a new certificate is still alive and must not be failed over.
+async fn peer_is_healthy(peer: &ClusterNode) -> bool {
+    let url = format!("{}/api/v1/health", peer.endpoint.trim_end_matches('/'));
+    tokio::process::Command::new("curl")
+        .args(["-skf", "--max-time", "3", &url])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success() && serde_json::from_slice::<serde_json::Value>(&o.stdout).is_ok())
 }
 
 /// Seed instant cluster peer placeholders from local config so UI renders multi-node tree before live polling completes.
@@ -1169,15 +1345,14 @@ pub async fn fetch_cluster_peers(cookie: Option<&str>, auth: Option<&str>) -> Ve
         let au_i = au.clone();
         let tok_i = std::sync::Arc::clone(&ctok);
         set.spawn(async move {
-            let ck_ref = ck_i.as_deref();
-            let au_ref = au_i.as_deref();
-            let tel = peer_http_get(&node.endpoint, "/api/v1/node/telemetry", ck_ref, au_ref, Some(&tok_i)).await;
-            let online = tel.is_some();
-            let (vms, containers, pools) = if online {
+            let creds = PeerCreds { cookie: ck_i.as_deref(), auth: au_i.as_deref(), on_behalf_role: None };
+            let tel = peer_http_get(&node, "/api/v1/node/telemetry", &tok_i, creds).await;
+            let online = tel.is_some() || peer_is_healthy(&node).await;
+            let (vms, containers, pools) = if tel.is_some() {
                 let (vms_res, cts_res, pools_res) = tokio::join!(
-                    peer_http_get(&node.endpoint, "/api/v1/vms", ck_ref, au_ref, Some(&tok_i)),
-                    peer_http_get(&node.endpoint, "/api/v1/containers", ck_ref, au_ref, Some(&tok_i)),
-                    peer_http_get(&node.endpoint, "/api/v1/storage/pools", ck_ref, au_ref, Some(&tok_i)),
+                    peer_http_get(&node, "/api/v1/vms", &tok_i, creds),
+                    peer_http_get(&node, "/api/v1/containers", &tok_i, creds),
+                    peer_http_get(&node, "/api/v1/storage/pools", &tok_i, creds),
                 );
                 (
                     vms_res.and_then(|v| v.get("data").and_then(|d| d.as_array()).cloned()).unwrap_or_default(),
@@ -1218,8 +1393,7 @@ pub async fn proxy_peer_api(
     method: &str,
     api_path: &str,
     body: Option<serde_json::Value>,
-    cookie: Option<&str>,
-    auth: Option<&str>,
+    creds: PeerCreds<'_>,
 ) -> Result<serde_json::Value, String> {
     let cl = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = cl
@@ -1235,19 +1409,7 @@ pub async fn proxy_peer_api(
         "DELETE" => "DELETE",
         _ => return Err("Unsupported HTTP method".into()),
     };
-    let url = format!("{}{}", peer.endpoint.trim_end_matches('/'), api_path);
-    let mut hdrs = String::new();
-    if let Some(h) = cookie.and_then(|c| curl_cfg_header("Cookie", c)) {
-        hdrs.push_str(&h);
-    }
-    if let Some(h) = auth.and_then(|a| curl_cfg_header("Authorization", a)) {
-        hdrs.push_str(&h);
-    }
-    if !cl.join_token.is_empty() {
-        if let Some(h) = curl_cfg_header("X-Cero-Cluster-Token", &cl.join_token) {
-            hdrs.push_str(&h);
-        }
-    }
+    let req = peer_request(peer, api_path, &cl.join_token, creds)?;
     let max_time = if api_path.contains("/download")
         || api_path.contains("/oci")
         || api_path.contains("/updates/upgrade")
@@ -1261,24 +1423,14 @@ pub async fn proxy_peer_api(
     } else {
         "30"
     };
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-sk", "--max-time", max_time, "-X", m, "-H", "Content-Type: application/json"]);
-    if !hdrs.is_empty() {
-        cmd.args(["-K", "-"]).stdin(std::process::Stdio::piped());
+    let body_s = body.map(|b| b.to_string());
+    let mut args = vec!["-sS", "--max-time", max_time, "-X", m, "-H", "Content-Type: application/json"];
+    if let Some(b) = body_s.as_deref() {
+        args.extend(["-d", b]);
     }
-    if let Some(b) = body {
-        cmd.args(["-d", &b.to_string()]);
-    }
-    cmd.arg(&url).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("peer proxy failed: {e}"))?;
-    if !hdrs.is_empty() {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(hdrs.as_bytes()).await;
-        }
-    }
-    let out = child.wait_with_output().await.map_err(|e| format!("peer proxy failed: {e}"))?;
+    let out = run_peer_curl(&req, &args).await.map_err(|e| format!("peer proxy failed: {e}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(peer_curl_error(&out));
     }
     serde_json::from_slice(&out.stdout)
         .map_err(|_| format!("Invalid JSON from peer '{node_name}'"))
@@ -1290,8 +1442,7 @@ pub async fn proxy_peer_upload(
     api_path: &str,
     bytes: &[u8],
     filename: &str,
-    cookie: Option<&str>,
-    auth: Option<&str>,
+    creds: PeerCreds<'_>,
 ) -> Result<serde_json::Value, String> {
     let cl = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = cl
@@ -1305,43 +1456,19 @@ pub async fn proxy_peer_upload(
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
     let fname = if safe_name.is_empty() { "upload.bin".to_string() } else { safe_name };
-    let tmp_path = format!("/run/cero-ve/proxy-up-{}-{}.tmp", std::process::id(), now_secs());
+    let req = peer_request(peer, api_path, &cl.join_token, creds)?;
+    let tmp_path = format!("/run/cero-ve/proxy-up-{}.tmp", crate::auth::random_hex(8));
     crate::auth::write_secret_file(Path::new(&tmp_path), "")?;
-    fs::write(&tmp_path, bytes).map_err(|e| format!("Failed writing proxy temp file: {e}"))?;
-
-    let mut hdrs = String::new();
-    if let Some(h) = cookie.and_then(|c| curl_cfg_header("Cookie", c)) {
-        hdrs.push_str(&h);
-    }
-    if let Some(h) = auth.and_then(|a| curl_cfg_header("Authorization", a)) {
-        hdrs.push_str(&h);
-    }
-    if !cl.join_token.is_empty() {
-        if let Some(h) = curl_cfg_header("X-Cero-Cluster-Token", &cl.join_token) {
-            hdrs.push_str(&h);
-        }
-    }
-    let url = format!("{}{}", peer.endpoint.trim_end_matches('/'), api_path);
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-sk", "--max-time", "300", "-F", &format!("file=@{tmp_path};filename={fname}")]);
-    if !hdrs.is_empty() {
-        cmd.args(["-K", "-"]).stdin(std::process::Stdio::piped());
-    }
-    cmd.arg(&url).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
+    if let Err(e) = fs::write(&tmp_path, bytes) {
         let _ = fs::remove_file(&tmp_path);
-        format!("peer upload failed: {e}")
-    })?;
-    if !hdrs.is_empty() {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(hdrs.as_bytes()).await;
-        }
+        return Err(format!("Failed writing proxy temp file: {e}"));
     }
-    let out = child.wait_with_output().await;
+    let form = format!("file=@{tmp_path};filename={fname}");
+    let out = run_peer_curl(&req, &["-sS", "--max-time", "300", "-F", &form]).await;
     let _ = fs::remove_file(&tmp_path);
     let out = out.map_err(|e| format!("peer upload failed: {e}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(peer_curl_error(&out));
     }
     serde_json::from_slice(&out.stdout).map_err(|_| format!("Invalid JSON from peer '{node_name}'"))
 }
@@ -1350,8 +1477,7 @@ pub async fn proxy_peer_upload(
 pub async fn proxy_peer_download_bytes(
     node_name: &str,
     api_path: &str,
-    cookie: Option<&str>,
-    auth: Option<&str>,
+    creds: PeerCreds<'_>,
 ) -> Result<(Vec<u8>, Option<String>), String> {
     let cl = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = cl
@@ -1360,34 +1486,12 @@ pub async fn proxy_peer_download_bytes(
         .find(|n| n.name == node_name)
         .ok_or_else(|| format!("Cluster node '{node_name}' not found"))?;
     validate_peer_proxy_path(api_path)?;
-    let mut hdrs = String::new();
-    if let Some(h) = cookie.and_then(|c| curl_cfg_header("Cookie", c)) {
-        hdrs.push_str(&h);
-    }
-    if let Some(h) = auth.and_then(|a| curl_cfg_header("Authorization", a)) {
-        hdrs.push_str(&h);
-    }
-    if !cl.join_token.is_empty() {
-        if let Some(h) = curl_cfg_header("X-Cero-Cluster-Token", &cl.join_token) {
-            hdrs.push_str(&h);
-        }
-    }
-    let hdr_file = format!("/run/cero-ve/proxy-dl-{}-{}.hdr", std::process::id(), now_secs());
+    let req = peer_request(peer, api_path, &cl.join_token, creds)?;
+    let hdr_file = format!("/run/cero-ve/proxy-dl-{}.hdr", crate::auth::random_hex(8));
     let _ = fs::create_dir_all("/run/cero-ve");
-    let url = format!("{}{}", peer.endpoint.trim_end_matches('/'), api_path);
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-sk", "--max-time", "300", "-D", &hdr_file]);
-    if !hdrs.is_empty() {
-        cmd.args(["-K", "-"]).stdin(std::process::Stdio::piped());
-    }
-    cmd.arg(&url).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("peer download failed: {e}"))?;
-    if !hdrs.is_empty() {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(hdrs.as_bytes()).await;
-        }
-    }
-    let out = child.wait_with_output().await.map_err(|e| format!("peer download failed: {e}"))?;
+    let out = run_peer_curl(&req, &["-sS", "--max-time", "300", "-D", &hdr_file])
+        .await
+        .map_err(|e| format!("peer download failed: {e}"))?;
     let ctype = fs::read_to_string(&hdr_file)
         .ok()
         .and_then(|raw| {
@@ -1396,7 +1500,7 @@ pub async fn proxy_peer_download_bytes(
         });
     let _ = fs::remove_file(&hdr_file);
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(peer_curl_error(&out));
     }
     Ok((out.stdout, ctype))
 }
@@ -2313,9 +2417,12 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         .find(|n| n.name == local_host)
         .map(|n| n.role == "primary")
         .unwrap_or(false);
+    let pin_host = local_host.clone();
+    let _ = tokio::task::spawn_blocking(move || refresh_tls_pins(&pin_host, !is_primary)).await;
     if !is_primary {
         return Ok(0);
     }
+    state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let _ = tokio::task::spawn_blocking(crate::storage_pools::ensure_remote_pools_mounted).await;
     let peer_hosts: Vec<String> = state
         .nodes
@@ -2354,8 +2461,8 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     let ctok = state.join_token.clone();
     for node in state.nodes.iter().filter(|n| n.role != "primary") {
         if let (Some(vm_val), Some(ct_val)) = (
-            peer_http_get(&node.endpoint, "/api/v1/vms", None, None, Some(&ctok)).await,
-            peer_http_get(&node.endpoint, "/api/v1/containers", None, None, Some(&ctok)).await,
+            peer_http_get(node, "/api/v1/vms", &ctok, PeerCreds::default()).await,
+            peer_http_get(node, "/api/v1/containers", &ctok, PeerCreds::default()).await,
         ) {
             let mut ids: Vec<u32> = vm_val
                 .get("data")
@@ -2630,6 +2737,53 @@ mod tests {
         assert!(evaluate_cluster_quorum(3, 0, true, true));
     }
 
+    fn node(name: &str, endpoint: &str, pin: &str) -> ClusterNode {
+        ClusterNode {
+            name: name.into(),
+            endpoint: endpoint.into(),
+            role: "member".into(),
+            status: "joined".into(),
+            added_at: 0,
+            tls_pin: pin.into(),
+        }
+    }
+
+    const PIN: &str = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    #[test]
+    fn cluster_json_without_pins_still_loads() {
+        let old = r#"{"cluster_name":"c","join_token":"t","nodes":[{"name":"n1","endpoint":"https://10.0.0.1:8006","role":"primary","status":"online","added_at":1}]}"#;
+        let st: ClusterState = serde_json::from_str(old).unwrap();
+        assert!(st.nodes[0].tls_pin.is_empty());
+        assert!(!serde_json::to_string(&st).unwrap().contains("tls_pin"));
+    }
+
+    #[test]
+    fn credentials_need_https_and_a_pin() {
+        let creds = PeerCreds { cookie: Some("TimelySession=a"), ..Default::default() };
+        // No pin: nothing is sent to a remote node.
+        assert!(peer_request(&node("n", "https://10.0.0.2:8006", ""), "/x", "tok", creds).is_err());
+        assert!(peer_request(&node("n", "https://10.0.0.2:8006", "sha256//junk"), "/x", "tok", creds).is_err());
+        assert!(peer_request(&node("n", "http://127.evil.example:8006", ""), "/x", "tok", creds).is_err());
+        // An old http:// endpoint is contacted over HTTPS with the pin.
+        let r = peer_request(&node("n", "http://10.0.0.2:8006", PIN), "/x", "tok", creds).unwrap();
+        assert_eq!(r.url, "https://10.0.0.2:8006/x");
+        assert!(r.tls_args.contains(&PIN.to_string()));
+        assert!(r.headers.contains("X-Cero-Cluster-Token: tok"));
+        assert!(!r.headers.contains(CLUSTER_ROLE_HEADER));
+        // Loopback (local tunnel) may stay plain.
+        assert!(peer_request(&node("n", "http://127.0.0.1:9", ""), "/x", "tok", creds).is_ok());
+    }
+
+    #[test]
+    fn proxied_requests_carry_the_callers_role() {
+        let creds = PeerCreds { on_behalf_role: Some("PVEAdmin"), ..Default::default() };
+        let r = peer_request(&node("n", "https://10.0.0.2:8006", PIN), "/x", "tok", creds).unwrap();
+        assert!(r.headers.contains("X-Cero-Cluster-Role: PVEAdmin"));
+        let bad = PeerCreds { on_behalf_role: Some("a\nb"), ..Default::default() };
+        assert!(peer_request(&node("n", "https://10.0.0.2:8006", PIN), "/x", "tok", bad).is_err());
+    }
+
     #[test]
     fn serializes_ha_watchdog_config() {
         let def: HaWatchdogConfig = serde_json::from_str("{}").unwrap();
@@ -2659,6 +2813,7 @@ mod tests {
                 role: "primary".into(),
                 status: "online".into(),
                 added_at: 1,
+                tls_pin: String::new(),
             },
             ClusterNode {
                 name: "looppeer".into(),
@@ -2666,6 +2821,7 @@ mod tests {
                 role: "node".into(),
                 status: "online".into(),
                 added_at: 2,
+                tls_pin: String::new(),
             },
             ClusterNode {
                 name: "cero2".into(),
@@ -2673,6 +2829,7 @@ mod tests {
                 role: "node".into(),
                 status: "online".into(),
                 added_at: 3,
+                tls_pin: String::new(),
             },
             ClusterNode {
                 name: "cero3".into(),
@@ -2680,6 +2837,7 @@ mod tests {
                 role: "node".into(),
                 status: "online".into(),
                 added_at: 4,
+                tls_pin: String::new(),
             },
         ];
         let seeded = seed_peers_from_nodes(&nodes, "cero1");
