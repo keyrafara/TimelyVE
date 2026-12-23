@@ -2,7 +2,6 @@ use std::env;
 use std::fs::File;
 use std::io::BufReader;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use tokio::io::{copy_bidirectional, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -13,6 +12,12 @@ use tokio_rustls::TlsAcceptor;
 
 const DEFAULT_CERT: &str = "/etc/cero-ve/tls/cert.pem";
 const DEFAULT_KEY: &str = "/etc/cero-ve/tls/key.pem";
+
+/// Largest accepted request or response header block.
+const MAX_HEAD_BYTES: usize = 64 * 1024;
+const REQUEST_HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// The daemon may first connect to a peer node before it answers.
+const UPGRADE_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[tokio::main]
 async fn main() {
@@ -127,15 +132,21 @@ async fn handle_stream<S>(mut client: S, target: &str, peer_addr: SocketAddr, is
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut buf = [0u8; 4096];
-    let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_secs(15), client.read(&mut buf)).await else {
-        return;
+    // Decide on the complete header block only: a request split over several
+    // packets must not hide headers from the checks below.
+    let (buf, head_len) = match tokio::time::timeout(REQUEST_HEAD_TIMEOUT, read_head(&mut client)).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(HeadError::TooLarge)) => {
+            let _ = client
+                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = client.shutdown().await;
+            return;
+        }
+        _ => return,
     };
-    if n == 0 {
-        return;
-    }
 
-    let head = String::from_utf8_lossy(&buf[..n]);
+    let head = String::from_utf8_lossy(&buf[..head_len]);
     let first_line = head.lines().next().unwrap_or("");
 
     if redirect_https && !is_tls {
@@ -206,7 +217,13 @@ where
 
     let proto = if is_tls { "https" } else { "http" };
     let peer_ip = peer_addr.ip().to_string();
-    let forward_buf = inject_forwarded_headers(&buf[..n], &peer_ip, proto);
+    let upgrade = is_upgrade_request(&buf[..head_len]);
+    let mut forward_buf = forward_head(&buf[..head_len], &peer_ip, proto, upgrade);
+    if !upgrade {
+        // Bytes after the head belong to the body. After an upgrade request
+        // nothing may follow before the 101 reply, so they are dropped.
+        forward_buf.extend_from_slice(&buf[head_len..]);
+    }
 
     // Transparently splice HTTP API, streaming ISO uploads, and WebSockets to cero-daemon
     match TcpStream::connect(target).await {
@@ -214,7 +231,11 @@ where
             if upstream.write_all(&forward_buf).await.is_err() {
                 return;
             }
-            let _ = copy_bidirectional(&mut client, &mut upstream).await;
+            if upgrade {
+                relay_upgrade(&mut client, &mut upstream).await;
+            } else {
+                let _ = copy_bidirectional(&mut client, &mut upstream).await;
+            }
             let _ = client.shutdown().await;
         }
         Err(_) => {
@@ -228,47 +249,116 @@ where
     }
 }
 
-fn inject_forwarded_headers(raw: &[u8], peer_ip: &str, proto: &str) -> Vec<u8> {
-    // Strip any client-supplied X-Forwarded-* so rate limiting / auth
-    // decisions downstream cannot be spoofed from the LAN. Operate on raw
-    // bytes and only within the header block so binary bodies (uploads)
-    // in the same read are never corrupted.
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|p| p + 4)
-        .unwrap_or(raw.len());
-    let (head, body) = raw.split_at(header_end);
-    let head_lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let is_upgrade = head_lower.windows(9).any(|w| w == b"\nupgrade:")
-        || head_lower.windows(19).any(|w| w == b"connection: upgrade");
-    // Single-shot forwarding: force Connection: close on non-upgrade
-    // requests so every request carries fresh X-Forwarded-* headers.
-    let conn_close = if is_upgrade { "" } else { "\r\nConnection: close" };
-    let mut out = Vec::with_capacity(raw.len() + 64);
-    let mut first = true;
-    for line in head.split(|b| *b == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if first {
-            out.extend_from_slice(line);
-            out.extend_from_slice(
-                format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}{conn_close}").as_bytes(),
-            );
-            first = false;
-            continue;
-        }
-        let lower: Vec<u8> = line.iter().map(|b| b.to_ascii_lowercase()).collect();
-        if lower.starts_with(b"x-forwarded-for:")
-            || lower.starts_with(b"x-forwarded-proto:")
-            || lower.starts_with(b"x-real-ip:")
-            || (!is_upgrade && lower.starts_with(b"connection:"))
-        {
-            continue;
-        }
-        out.extend_from_slice(b"\r\n");
-        out.extend_from_slice(line);
+/// The connection becomes a raw tunnel only after the daemon really switched
+/// protocols. Until then, and after any other reply, nothing the client sends
+/// is passed on.
+async fn relay_upgrade<S>(client: &mut S, upstream: &mut TcpStream)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let Ok(Ok((reply, head_len))) = tokio::time::timeout(UPGRADE_REPLY_TIMEOUT, read_head(upstream)).await else {
+        let _ = client
+            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return;
+    };
+    let switched = String::from_utf8_lossy(&reply[..head_len]).split_whitespace().nth(1) == Some("101");
+    if client.write_all(&reply).await.is_err() {
+        return;
     }
-    out.extend_from_slice(body);
+    if switched {
+        let _ = copy_bidirectional(client, upstream).await;
+    } else {
+        let _ = tokio::io::copy(upstream, client).await;
+    }
+}
+
+enum HeadError {
+    TooLarge,
+    Closed,
+}
+
+/// Read until the header block is complete. Returns everything read so far
+/// and the length of the header block including its final empty line.
+async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(Vec<u8>, usize), HeadError> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await.map_err(|_| HeadError::Closed)?;
+        if n == 0 {
+            return Err(HeadError::Closed);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = head_end(&buf) {
+            return Ok((buf, end));
+        }
+        if buf.len() > MAX_HEAD_BYTES {
+            return Err(HeadError::TooLarge);
+        }
+    }
+}
+
+/// End of the header block. A bare LF counts as a line end too, because the
+/// daemon's HTTP parser accepts it.
+fn head_end(buf: &[u8]) -> Option<usize> {
+    let mut line_start = 0;
+    for (i, _) in buf.iter().enumerate().filter(|(_, b)| **b == b'\n') {
+        if line_start > 0 && matches!(&buf[line_start..i], b"" | b"\r") {
+            return Some(i + 1);
+        }
+        line_start = i + 1;
+    }
+    None
+}
+
+fn header_lines(head: &[u8]) -> impl Iterator<Item = (String, &[u8])> {
+    head.split(|b| *b == b'\n').skip(1).filter_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let colon = line.iter().position(|b| *b == b':')?;
+        let name = String::from_utf8_lossy(&line[..colon]).trim().to_ascii_lowercase();
+        Some((name, &line[colon + 1..]))
+    })
+}
+
+/// A body-less GET that asks for a protocol switch (WebSocket consoles).
+fn is_upgrade_request(head: &[u8]) -> bool {
+    let (mut upgrade, mut connection, mut body) = (false, false, false);
+    for (name, value) in header_lines(head) {
+        let value = String::from_utf8_lossy(value).trim().to_ascii_lowercase();
+        match name.as_str() {
+            "upgrade" => upgrade = true,
+            "connection" => connection |= value.split(',').any(|t| t.trim() == "upgrade"),
+            "content-length" => body |= value != "0",
+            "transfer-encoding" => body = true,
+            _ => {}
+        }
+    }
+    head.starts_with(b"GET ") && upgrade && connection && !body
+}
+
+/// Rebuild the request head for the daemon. Client-supplied X-Forwarded-* are
+/// stripped so rate limiting and auth decisions cannot be spoofed, and every
+/// connection carries a single request, so each one gets fresh headers.
+fn forward_head(head: &[u8], peer_ip: &str, proto: &str, upgrade: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(head.len() + 128);
+    let mut lines = head.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    out.extend_from_slice(lines.next().unwrap_or_default());
+    let connection = if upgrade { "Upgrade, close" } else { "close" };
+    out.extend_from_slice(
+        format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}\r\nConnection: {connection}\r\n").as_bytes(),
+    );
+    for line in lines.filter(|l| !l.is_empty()) {
+        let name = line.split(|b| *b == b':').next().unwrap_or_default().trim_ascii().to_ascii_lowercase();
+        let dropped = matches!(
+            name.as_slice(),
+            b"x-forwarded-for" | b"x-forwarded-proto" | b"x-real-ip" | b"connection" | b"keep-alive" | b"proxy-connection"
+        ) || (!upgrade && name == b"upgrade");
+        if !dropped {
+            out.extend_from_slice(line);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    out.extend_from_slice(b"\r\n");
     out
 }
 
@@ -281,22 +371,6 @@ fn match_static_asset(first_line: &str) -> Option<(&'static str, std::borrow::Co
     }
     let path = uri.split('?').next().unwrap_or(uri);
     cero_core::web_assets::lookup_owned(path).map(|(ct, body, _)| (ct, body))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::inject_forwarded_headers;
-
-    #[test]
-    fn strips_spoofed_forwarded_headers_and_keeps_body() {
-        let raw = b"POST /api/v1/auth/login HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: 4\r\n\r\n\x00\xff\xfe\x01";
-        let out = inject_forwarded_headers(raw, "192.168.18.9", "https");
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("X-Forwarded-For: 192.168.18.9"));
-        assert!(!text.contains("1.2.3.4"));
-        assert!(out.ends_with(&[0x00, 0xff, 0xfe, 0x01]));
-        assert!(text.contains("Host: x\r\n"));
-    }
 }
 
 fn match_spice_connect(first_line: &str) -> Option<String> {
@@ -333,22 +407,120 @@ async fn lookup_spice_ticket_port(daemon_addr: &str, ticket: &str) -> Option<u16
 }
 
 #[cfg(test)]
-mod upstream_proxy_tests {
-    use super::inject_forwarded_headers;
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const WS: &[u8] = b"GET /api/v1/shell/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\r\n";
+
+    fn forwarded(raw: &[u8]) -> String {
+        let end = head_end(raw).unwrap();
+        let up = is_upgrade_request(&raw[..end]);
+        String::from_utf8(forward_head(&raw[..end], "192.168.18.9", "https", up)).unwrap()
+    }
 
     #[test]
-    fn injects_forwarded_and_close_except_websocket() {
-        let req = b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
-        let out = String::from_utf8(inject_forwarded_headers(req, "10.0.0.1", "https")).unwrap();
-        assert!(out.contains("X-Forwarded-For: 10.0.0.1\r\n"));
-        assert!(out.contains("Connection: close\r\n"));
-        assert!(!out.to_ascii_lowercase().contains("keep-alive"));
-        let ws = b"GET /ws/shell HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
-        let ws_out = String::from_utf8(inject_forwarded_headers(ws, "10.0.0.1", "https")).unwrap();
-        assert!(ws_out.contains("Connection: Upgrade\r\n"));
-        assert!(!ws_out.contains("Connection: close\r\n"));
-        let bin = b"POST /upload HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n\xff\xfe\x00\x80";
-        let bin_out = inject_forwarded_headers(bin, "10.0.0.1", "https");
-        assert!(bin_out.ends_with(b"\r\n\r\n\xff\xfe\x00\x80"));
+    fn strips_spoofed_forwarded_headers() {
+        let text = forwarded(b"POST /login HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\nx-real-ip:5.6.7.8\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n");
+        assert!(text.starts_with("POST /login HTTP/1.1\r\nX-Forwarded-For: 192.168.18.9\r\n"));
+        assert!(!text.contains("1.2.3.4") && !text.contains("5.6.7.8") && !text.contains("keep-alive"));
+        assert!(text.contains("Connection: close\r\n") && text.contains("Host: x\r\n"));
+        assert!(text.ends_with("Content-Length: 4\r\n\r\n"));
+    }
+
+    #[test]
+    fn only_real_upgrade_requests_keep_the_upgrade() {
+        assert!(is_upgrade_request(WS));
+        assert!(forwarded(WS).contains("Connection: Upgrade, close\r\n"));
+        for raw in [
+            &b"GET / HTTP/1.1\r\nUpgrade: x\r\n\r\n"[..],
+            b"POST / HTTP/1.1\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n",
+            b"GET / HTTP/1.1\r\nUpgrade: x\r\nConnection: upgrade\r\nContent-Length: 9\r\n\r\n",
+            b"GET / HTTP/1.1\r\nUpgrade: x\r\nConnection: upgrade\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert!(!is_upgrade_request(raw));
+            assert!(!forwarded(raw).to_ascii_lowercase().contains("upgrade"));
+        }
+    }
+
+    #[test]
+    fn head_end_accepts_bare_line_feeds() {
+        assert_eq!(head_end(b"GET / HTTP/1.1\r\nA: b\r\n\r\nrest"), Some(24));
+        assert_eq!(head_end(b"GET / HTTP/1.1\nA: b\n\nrest"), Some(21));
+        assert_eq!(head_end(b"GET / HTTP/1.1\r\nA: b\r\n"), None);
+    }
+
+    /// Fake daemon: reads one head, answers `reply`, returns all it received
+    /// (later bytes are echoed back).
+    async fn daemon(reply: &'static [u8]) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let Ok((mut got, _)) = read_head(&mut s).await else { panic!("no head") };
+            s.write_all(reply).await.unwrap();
+            let mut chunk = [0u8; 1024];
+            while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), s.read(&mut chunk)).await {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&chunk[..n]);
+                let _ = s.write_all(&chunk[..n]).await;
+            }
+            got
+        });
+        (addr, task)
+    }
+
+    fn start(addr: String) -> tokio::io::DuplexStream {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            handle_stream(server, &addr, "10.0.0.7:1234".parse().unwrap(), true, false).await;
+        });
+        client
+    }
+
+    #[tokio::test]
+    async fn no_second_request_after_a_refused_upgrade() {
+        let (addr, task) = daemon(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\nno").await;
+        let mut c = start(addr);
+        let second = b"POST /login HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6\r\n\r\n";
+        c.write_all(&[WS, second].concat()).await.unwrap();
+        let mut reply = [0u8; 64];
+        let n = c.read(&mut reply).await.unwrap();
+        assert!(reply[..n].starts_with(b"HTTP/1.1 401"));
+        let _ = c.write_all(second).await;
+        let got = String::from_utf8(task.await.unwrap()).unwrap();
+        assert!(got.contains("X-Forwarded-For: 10.0.0.7"));
+        assert!(!got.contains("6.6.6.6") && !got.contains("POST"), "{got}");
+    }
+
+    #[tokio::test]
+    async fn websocket_tunnel_opens_after_101() {
+        let (addr, task) = daemon(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nhi").await;
+        let mut c = start(addr);
+        // Head split over two writes.
+        c.write_all(&WS[..40]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        c.write_all(&WS[40..]).await.unwrap();
+        let mut buf = [0u8; 256];
+        let n = c.read(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"HTTP/1.1 101") && buf[..n].ends_with(b"hi"));
+        c.write_all(b"frame").await.unwrap();
+        let n = c.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"frame");
+        assert!(task.await.unwrap().ends_with(b"\r\n\r\nframe"));
+    }
+
+    #[tokio::test]
+    async fn split_head_cannot_hide_a_forwarded_header_and_body_is_kept() {
+        let (addr, task) = daemon(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        let mut c = start(addr);
+        c.write_all(b"POST /up HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        c.write_all(b"X-Forwarded-For: 6.6.6.6\r\nContent-Length: 4\r\n\r\n\x00\xff\xfe\x01").await.unwrap();
+        let got = task.await.unwrap();
+        assert!(got.ends_with(b"\r\n\r\n\x00\xff\xfe\x01"));
+        assert!(!String::from_utf8_lossy(&got).contains("6.6.6.6"));
     }
 }
