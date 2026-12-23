@@ -201,6 +201,15 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             println!("Exported NBD drives on VM {id} port {port}");
             Ok(())
         }
+        Some("id-free") => match timely_core::kvm::local_guest_with_id(parse_id(args.get(1))?) {
+            Some(owner) => Err(format!("the ID is already used by {owner}")),
+            None => Ok(()),
+        },
+        Some("took-over") => {
+            timely_core::kvm::wait_until_taken_over(parse_id(args.get(1))?, args.get(2).map(String::as_str) != Some("paused")).await?;
+            println!("running");
+            Ok(())
+        }
         Some("nbd-stop") => {
             let id = parse_id(args.get(1))?;
             qmp_nbd_stop(id).await?;

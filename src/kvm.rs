@@ -231,6 +231,26 @@ fn extra_drive_options(id: u32, cfg: &VmConfig, zero_idx: usize) -> Option<Strin
     Some(opts)
 }
 
+/// While a VM moves, two nodes have its disk open. On SMB a lock is then in the
+/// way of its own holder, and QEMU could not take the disk over. The node that
+/// receives the VM goes without; a VM that is started normally locks its disks.
+fn incoming_lock_option(file: &str) -> &'static str {
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    if is_on_smb(&mounts, file) { ",file.locking=off" } else { "" }
+}
+
+fn is_on_smb(mounts: &str, file: &str) -> bool {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ').skip(1);
+            Some((fields.next()?.replace("\\040", " "), fields.next()?))
+        })
+        .filter(|(dir, _)| Path::new(file).starts_with(dir))
+        .max_by_key(|(dir, _)| dir.len())
+        .is_some_and(|(_, kind)| matches!(kind, "cifs" | "smb3"))
+}
+
 fn default_cpu_units() -> u32 {
     1024
 }
@@ -2222,7 +2242,8 @@ pub fn local_vm_ids() -> std::collections::HashSet<u32> {
     ids
 }
 
-pub fn guest_id_in_use(id: u32) -> Option<String> {
+/// The guest of this node with the ID.
+pub fn local_guest_with_id(id: u32) -> Option<String> {
     if vm_config_path(id).exists() {
         return Some(format!("VM {id}"));
     }
@@ -2230,6 +2251,13 @@ pub fn guest_id_in_use(id: u32) -> Option<String> {
         if let Some(ct) = cts.into_iter().find(|c| c.ctid == id) {
             return Some(format!("CT '{}' ({id})", ct.name));
         }
+    }
+    None
+}
+
+pub fn guest_id_in_use(id: u32) -> Option<String> {
+    if let Some(owner) = local_guest_with_id(id) {
+        return Some(owner);
     }
     if let Ok(raw) = fs::read_to_string(Path::new(DATA_ROOT).join("cluster-guests.json")) {
         if let Ok(ids) = serde_json::from_str::<Vec<u32>>(&raw) {
@@ -2886,6 +2914,9 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         (vm_disk_path_for(id, &cfg.storage).to_string_lossy().to_string(), "qcow2")
     };
     let mut drive_opts = format!("file={disk_file},format={disk_fmt}");
+    if incoming_port.is_some() {
+        drive_opts.push_str(incoming_lock_option(&disk_file));
+    }
     if cfg.discard {
         drive_opts.push_str(",discard=unmap");
     }
@@ -3184,9 +3215,12 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         let (_, bus) = extra_disk_storage_and_bus(&cfg, idx);
         let d_idx = idx + 1;
         let meta = cfg.extra_disk_meta.get(idx);
-        let Some(ext_opts) = extra_drive_options(id, &cfg, idx) else {
+        let Some(mut ext_opts) = extra_drive_options(id, &cfg, idx) else {
             continue;
         };
+        if let Some((file, _)) = extra_disk_source(id, &cfg, idx).filter(|_| incoming_port.is_some()) {
+            ext_opts.push_str(incoming_lock_option(&file));
+        }
         let is_ssd = meta.map(|m| m.ssd).unwrap_or(false);
         let use_iot = meta.map(|m| m.iothread).unwrap_or(false) && cfg.iothread;
         if bus == "scsi" {
@@ -3418,6 +3452,32 @@ fn apply_vm_cgroup_and_balloon(id: u32, cfg: &VmConfig) {
     }
 }
 
+/// On the node a VM was migrated to: wait until it is there and, if it is
+/// `to_run`, runs.
+pub async fn wait_until_taken_over(id: u32, to_run: bool) -> Result<(), String> {
+    let mut last = String::from("it does not answer");
+    for _ in 0..240 {
+        if read_running_pid(id).is_none() {
+            return Err("QEMU ended there".into());
+        }
+        match qmp_status(id).await {
+            Ok(status) if status == "running" => return Ok(()),
+            Ok(status) if status == "inmigrate" => last = "it did not receive everything".into(),
+            Ok(_) if !to_run => return Ok(()),
+            Ok(status) => {
+                // E.g. the disk could not be taken over at first.
+                last = match qmp_simple_action(id, "resume").await {
+                    Ok(_) => format!("it is in the state '{status}'"),
+                    Err(e) => e,
+                };
+            }
+            Err(e) => last = e,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Err(last)
+}
+
 /// Press the virtual power button.
 pub async fn acpi_powerdown(id: u32) -> Result<(), String> {
     #[cfg(unix)]
@@ -3474,6 +3534,15 @@ pub async fn wait_vm_exit(id: u32, timeout: std::time::Duration) -> bool {
 }
 
 /// Whether the vCPUs are executing right now, asked from QEMU itself.
+#[cfg(unix)]
+async fn qmp_status(id: u32) -> Result<String, String> {
+    let mut reader = qmp_connect_handshake(id).await?;
+    reader.get_mut().write_all(b"{\"execute\":\"query-status\"}\n").await.map_err(|e| e.to_string())?;
+    let _ = reader.get_mut().flush().await;
+    let ret = qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await?;
+    ret.get("status").and_then(|v| v.as_str()).map(String::from).ok_or_else(|| "Unexpected QMP query-status reply".into())
+}
+
 #[cfg(unix)]
 pub async fn qmp_vcpus_running(id: u32) -> Result<bool, String> {
     let mut reader = qmp_connect_handshake(id).await?;
@@ -4704,6 +4773,17 @@ pub fn list_usb_devices() -> Vec<UsbDeviceView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smb_is_told_by_the_innermost_mount() {
+        let mounts = "/dev/vda2 / ext4 rw 0 0\n//nas/vm /mnt/timely-storage/nas cifs rw 0 0\n/dev/vdb /mnt/timely-storage/nas/images/fast ext4 rw 0 0\n//nas/x /mnt/my\\040share cifs rw 0 0\n";
+        assert!(is_on_smb(mounts, "/mnt/timely-storage/nas/images/vm-1.qcow2"));
+        assert!(is_on_smb(mounts, "/mnt/my share/vm-1.qcow2"));
+        assert!(!is_on_smb(mounts, "/mnt/timely-storage/nas/images/fast/vm-1.qcow2"));
+        assert!(!is_on_smb(mounts, "/mnt/timely-storage/nas2/vm-1.qcow2"));
+        assert!(!is_on_smb(mounts, "/var/lib/timely/images/vm-1.qcow2"));
+    }
+
 
     #[cfg(unix)]
     #[test]

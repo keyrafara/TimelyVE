@@ -1659,6 +1659,64 @@ pub async fn proxy_peer_download_bytes(
     Ok((out.stdout, ctype))
 }
 
+fn sh_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// A guest that moves must not end up on top of another one: neither the ID nor
+/// any of the files may be in use on the target.
+async fn require_free_on_target(host: &str, node: &str, id: Option<u32>, paths: &[String]) -> Result<(), String> {
+    let list = paths.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
+    let there = ssh_quiet(host, &format!("for p in {list}; do if [ -e \"$p\" ]; then echo \"$p\"; fi; done")).await?;
+    if let Some(path) = there.lines().next() {
+        return Err(format!("{path} already exists on {node}. Nothing was moved"));
+    }
+    let Some(id) = id.filter(|&id| id > 0) else { return Ok(()) };
+    match ssh_quiet(host, &format!("timely vm id-free {id}")).await {
+        Ok(_) => Ok(()),
+        // A node with an earlier version does not know the question.
+        Err(e) if e.starts_with("Usage") => Ok(()),
+        Err(e) => Err(format!("{node}: {e}. Nothing was moved")),
+    }
+}
+
+async fn copy_to_node(program: &str, args: &[&str], from: &str, host: &str, to: &str) -> Result<(), String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    if program == "rsync" {
+        cmd.args(["-e", "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"]);
+    } else {
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]);
+    }
+    let out = cmd.args([from, &format!("root@{host}:{to}")]).output().await.map_err(|e| format!("{program} failed: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!("{from} could not be copied: {}", String::from_utf8_lossy(&out.stderr).trim()))
+}
+
+/// Stop the container here, copy it and start it there.
+async fn move_ct_files(name: &str, host: &str, volumes: &[String], start_there: bool) -> Result<(), String> {
+    let _ = tokio::process::Command::new("lxc-stop").args(["-n", name, "-t", "10"]).status().await;
+    let dir = format!("/var/lib/lxc/{name}/");
+    copy_to_node("rsync", &["-aHAX", "--numeric-ids"], &dir, host, &dir).await?;
+    for volume in volumes {
+        let parent = Path::new(volume).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/timely/images".into());
+        ssh_quiet(host, &format!("mkdir -p {}", sh_quote(&parent))).await?;
+        copy_to_node("rsync", &["-a", "--sparse"], volume, host, volume).await?;
+    }
+    let snapshots = format!("/var/lib/timely/snapshots/ct-{name}/");
+    if Path::new(&snapshots).exists() {
+        ssh_quiet(host, &format!("mkdir -p {snapshots}")).await?;
+        copy_to_node("rsync", &["-aHAX", "--numeric-ids"], &snapshots, host, &snapshots).await?;
+    }
+    let _ = ssh_quiet(host, "grep -q '^root:' /etc/subuid 2>/dev/null || echo 'root:100000:65536' >> /etc/subuid; grep -q '^root:' /etc/subgid 2>/dev/null || echo 'root:100000:65536' >> /etc/subgid").await;
+    if start_there {
+        ssh_quiet(host, &format!("timely ct start {name}")).await.map_err(|e| format!("The container did not start there: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Migrate an LXC container to a cluster peer node via rsync over SSH.
 pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target: bool) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
@@ -1735,106 +1793,22 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
             }
         }
     }
-    let _ = tokio::process::Command::new("lxc-stop")
-        .args(["-n", &clean, "-t", "10"])
-        .status()
-        .await;
-    let sync = tokio::process::Command::new("rsync")
-        .args([
-            "-aHAX",
-            "--numeric-ids",
-            "-e",
-            "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
-            &ct_dir,
-            &format!("root@{host}:/var/lib/lxc/{clean}/"),
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("rsync failed: {e}"))?;
-    if !sync.status.success() {
+    let local_vols: Vec<String> = raw_vols.iter().filter(|(_, shared)| !shared).map(|(v, _)| v.clone()).collect();
+    let mut theirs = vec![format!("/var/lib/lxc/{clean}")];
+    theirs.extend(local_vols.iter().cloned());
+    require_free_on_target(&host, target_node, ct_info.as_ref().map(|c| c.ctid), &theirs).await?;
+    theirs.push(format!("/var/lib/timely/snapshots/ct-{clean}"));
+    if let Err(e) = move_ct_files(&clean, &host, &local_vols, restart_on_target && was_running).await {
+        // Nothing of it was there before, and a second copy must not stay.
+        let list = theirs.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
+        let removed = ssh_quiet(&host, &format!("lxc-stop -k -n {clean} >/dev/null 2>&1; umount /var/lib/lxc/{clean}/rootfs >/dev/null 2>&1; rm -rf --one-file-system {list}")).await;
+        if removed.is_err() && has_shared_vol {
+            return Err(format!("{e}. The container stays stopped here, because it could not be checked that it does not run on {target_node}"));
+        }
         if was_running {
-            let _ = crate::lxc::container_action(&clean, "start");
+            crate::lxc::container_action(&clean, "start").map_err(|s| format!("{e}. The container is still here, but did not start again: {s}"))?;
         }
-        return Err(String::from_utf8_lossy(&sync.stderr).trim().to_string());
-    }
-    for (rv, is_shared) in &raw_vols {
-        if *is_shared {
-            continue;
-        }
-        let parent = Path::new(rv).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/timely/images".into());
-        let _ = tokio::process::Command::new("ssh")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "StrictHostKeyChecking=accept-new",
-                &format!("root@{host}"),
-                &format!("mkdir -p '{}'", parent.replace('\'', "'\\''")),
-            ])
-            .status()
-            .await;
-        let rs_raw = tokio::process::Command::new("rsync")
-            .args([
-                "-a",
-                "--sparse",
-                "-e",
-                "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
-                rv,
-                &format!("root@{host}:{rv}"),
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("rsync volume {rv} failed: {e}"))?;
-        if !rs_raw.status.success() {
-            if was_running {
-                let _ = crate::lxc::container_action(&clean, "start");
-            }
-            return Err(String::from_utf8_lossy(&rs_raw.stderr).trim().to_string());
-        }
-    }
-    let ct_snap_dir = format!("/var/lib/timely/snapshots/ct-{clean}/");
-    if Path::new(&ct_snap_dir).exists() {
-        let _ = tokio::process::Command::new("ssh")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "StrictHostKeyChecking=accept-new",
-                &format!("root@{host}"),
-                &format!("mkdir -p /var/lib/timely/snapshots/ct-{clean}"),
-            ])
-            .status()
-            .await;
-        let _ = tokio::process::Command::new("rsync")
-            .args([
-                "-a",
-                "-e", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
-                &ct_snap_dir,
-                &format!("root@{host}:/var/lib/timely/snapshots/ct-{clean}/"),
-            ])
-            .status()
-            .await;
-    }
-    let _ = tokio::process::Command::new("ssh")
-        .args([
-            "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
-            &format!("root@{host}"),
-            "grep -q '^root:' /etc/subuid 2>/dev/null || echo 'root:100000:65536' >> /etc/subuid; grep -q '^root:' /etc/subgid 2>/dev/null || echo 'root:100000:65536' >> /etc/subgid",
-        ])
-        .status()
-        .await;
-    if restart_on_target && was_running {
-        let st_out = tokio::process::Command::new("ssh")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "StrictHostKeyChecking=accept-new",
-                &format!("root@{host}"),
-                &format!("timely ct start {clean}"),
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("ssh container start on {target_node} failed: {e}"))?;
-        if !st_out.status.success() {
-            let _ = crate::lxc::container_action(&clean, "start");
-            return Err(format!("Target CT start failed on {target_node}: {}", String::from_utf8_lossy(&st_out.stderr).trim()));
-        }
+        return Err(format!("{e}. The container is still here"));
     }
     if has_shared_vol {
         // Keep shared .raw volume intact; remove only source node container config and local volumes
@@ -1868,6 +1842,84 @@ fn extract_host(endpoint: &str) -> String {
 }
 
 /// Migrate a VM (offline disk+config transfer via SSH/SCP, or QMP live TCP migration if online=true).
+#[cfg(unix)]
+async fn qmp_ask(reader: &mut tokio::io::BufReader<tokio::net::UnixStream>, command: serde_json::Value) -> Result<serde_json::Value, String> {
+    use tokio::io::AsyncBufReadExt;
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    // A late answer to an earlier command is not taken for the one to this.
+    let id = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut command = command;
+    command["id"] = id.into();
+    reader.get_mut().write_all(format!("{command}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let answer = async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await.map_err(|e| e.to_string())? == 0 {
+                return Err("QMP connection closed unexpectedly".to_string());
+            }
+            let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            if reply["id"] != id {
+                continue;
+            }
+            return match reply.get("error") {
+                Some(e) => Err(e["desc"].as_str().unwrap_or("QMP error").to_string()),
+                None => Ok(reply["return"].clone()),
+            };
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), answer).await.map_err(|_| "QMP reply timed out".to_string())?
+}
+
+/// Over the same connection: QEMU serves one at a time.
+#[cfg(unix)]
+async fn is_running(reader: &mut tokio::io::BufReader<tokio::net::UnixStream>) -> Option<bool> {
+    qmp_ask(reader, serde_json::json!({ "execute": "query-status" })).await.ok()?.get("running")?.as_bool()
+}
+
+/// The guest is paused. End the copies of its disks; each is complete then.
+#[cfg(unix)]
+async fn finish_mirrors(reader: &mut tokio::io::BufReader<tokio::net::UnixStream>, drives: &[String]) -> Result<(), String> {
+    for drive in drives {
+        qmp_ask(reader, serde_json::json!({ "execute": "block-job-cancel", "arguments": { "device": drive } })).await?;
+    }
+    for _ in 0..240 {
+        let jobs = qmp_ask(reader, serde_json::json!({ "execute": "query-block-jobs" })).await?;
+        if jobs.as_array().is_some_and(|j| j.is_empty()) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Err("The copy of the disks did not finish".into())
+}
+
+async fn ssh_quiet(host: &str, command: &str) -> Result<String, String> {
+    let out = tokio::process::Command::new("ssh")
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", &format!("root@{host}"), command])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("error: ").to_string())
+    }
+}
+
+/// Ask the other node whether the guest arrived and, unless it was paused, runs.
+async fn guest_took_over(host: &str, vmid: u32, runs: bool) -> Result<(), String> {
+    let state = if runs { "" } else { " paused" };
+    match ssh_quiet(host, &format!("timely vm took-over {vmid}{state}")).await {
+        Ok(_) => Ok(()),
+        // A node with an earlier version cannot say. Give it time to read the rest.
+        Err(e) if e.starts_with("Usage") => {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> Result<String, String> {
     let state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = state
@@ -1990,6 +2042,11 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         }
     }
 
+    let mut theirs: Vec<String> = vec![format!("/var/lib/timely/vms/{vmid}.json")];
+    // A volume of a block storage has to exist there; all others must not.
+    theirs.extend(disk_transfers.iter().filter(|(_, dst, shared, _)| !shared && (!dst.starts_with("/dev/") || dst.starts_with("/dev/zvol/"))).map(|(_, dst, _, _)| dst.clone()));
+    require_free_on_target(&host, target_node, Some(vmid), &theirs).await?;
+
     let scp_cfg = tokio::process::Command::new("scp")
         .args([
             "-o", "BatchMode=yes",
@@ -2012,43 +2069,29 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     let efivars_q = crate::kvm::vm_efivars_path(vmid);
     let efivars_raw = crate::kvm::vm_efivars_legacy_path(vmid);
     let efivars = if efivars_q.exists() { Some(efivars_q.clone()) } else if efivars_raw.exists() { Some(efivars_raw.clone()) } else { None };
+    // The originals are removed in the end, so each of them has to arrive.
+    let mut side_files: Vec<(&str, String, String)> = Vec::new();
     if let Some(ref efi_src) = efivars {
-        let fname = efi_src.file_name().and_then(|n| n.to_str()).unwrap_or("efivars.qcow2");
-        let _ = tokio::process::Command::new("scp")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=5",
-                "-o", "StrictHostKeyChecking=accept-new",
-                &efi_src.to_string_lossy(),
-                &format!("root@{host}:/var/lib/timely/vms/{fname}"),
-            ])
-            .status()
-            .await;
+        let to = efi_src.to_string_lossy().to_string();
+        side_files.push(("scp", to.clone(), to));
     }
     let snaps_meta = Path::new(DATA_ROOT).join("vms").join(format!("{vmid}.snaps.json"));
     if snaps_meta.exists() {
-        let _ = tokio::process::Command::new("scp")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=5",
-                "-o", "StrictHostKeyChecking=accept-new",
-                &snaps_meta.to_string_lossy(),
-                &format!("root@{host}:/var/lib/timely/vms/{vmid}.snaps.json"),
-            ])
-            .status()
-            .await;
+        let to = snaps_meta.to_string_lossy().to_string();
+        side_files.push(("scp", to.clone(), to));
     }
     let tpm_dir = Path::new(DATA_ROOT).join("tpm").join(format!("vm-{vmid}"));
     if tpm_dir.exists() {
-        let _ = tokio::process::Command::new("rsync")
-            .args([
-                "-a",
-                "-e", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
-                &format!("{}/", tpm_dir.to_string_lossy()),
-                &format!("root@{host}:/var/lib/timely/tpm/vm-{vmid}/"),
-            ])
-            .status()
-            .await;
+        let _ = ssh_quiet(&host, &format!("mkdir -p '{DATA_ROOT}/tpm'")).await;
+        let to = format!("{}/", tpm_dir.to_string_lossy());
+        side_files.push(("rsync", to.clone(), to));
+    }
+    for (program, from, to) in &side_files {
+        let args: &[&str] = if *program == "rsync" { &["-a"] } else { &[] };
+        if let Err(e) = copy_to_node(program, args, from, &host, to).await {
+            cleanup_remote_vm_migration(&host, vmid, &[]).await;
+            return Err(format!("{e}. The VM is still here"));
+        }
     }
 
     let mig_port: u16 = 49152 + ((vmid % 1000) as u16);
@@ -2262,56 +2305,78 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 return Err("Storage drive-mirror timed out before reaching ready state".into());
             }
         }
-        let cmd = format!("{{\"execute\":\"migrate\",\"arguments\":{{\"uri\":\"{qmp_uri}\"}}}}\n");
-        let _ = reader.get_mut().write_all(cmd.as_bytes()).await;
-        let _ = reader.get_mut().flush().await;
-        let _ = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(3)).await;
+        let was_running = is_running(&mut reader).await.unwrap_or(true);
+        if has_local_blk {
+            // The disks have to be complete on the other side before the guest
+            // runs there, so QEMU waits in between.
+            let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate-set-capabilities", "arguments": {
+                "capabilities": [{ "capability": "pause-before-switchover", "state": true }] } })).await;
+        }
+        let began = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate", "arguments": { "uri": qmp_uri } })).await;
         let mut done = false;
-        let mut qmp_err: Option<String> = None;
-        for _ in 0..600 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if reader.get_mut().write_all(b"{\"execute\":\"query-migrate\"}\n").await.is_err() {
+        let mut switched = false;
+        // Without a new migration the state below is that of an earlier one.
+        let mut failure = began.err().map(|e| format!("Live migration did not begin: {e}"));
+        for _ in 0..1200 {
+            if failure.is_some() {
                 break;
             }
-            if let Ok(rep) = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(2)).await {
-                let st = rep.get("status").and_then(|s| s.as_str()).unwrap_or("");
-                if st == "completed" {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let Ok(rep) = qmp_ask(&mut reader, serde_json::json!({ "execute": "query-migrate" })).await else { continue };
+            match rep.get("status").and_then(|s| s.as_str()).unwrap_or("") {
+                "completed" => {
                     done = true;
                     break;
                 }
-                if st == "failed" || st == "cancelled" {
-                    qmp_err = Some(format!("Live migration failed on QMP: {rep}"));
+                "failed" | "cancelled" => {
+                    failure = Some(format!("Live migration failed on QMP: {rep}"));
                     break;
                 }
+                "pre-switchover" if !switched => {
+                    switched = true;
+                    if let Err(e) = finish_mirrors(&mut reader, &local_drive_ids).await {
+                        failure = Some(e);
+                        break;
+                    }
+                    let _ = ssh_quiet(&host, &format!("timely vm nbd-stop {vmid} >/dev/null 2>&1 || true")).await;
+                    let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate-continue", "arguments": { "state": "pre-switchover" } })).await;
+                }
+                _ => {}
             }
         }
-        if has_local_blk {
-            for drv in &local_drive_ids {
-                let job_cmd = if done {
-                    format!("{{\"execute\":\"block-job-complete\",\"arguments\":{{\"device\":\"{drv}\"}}}}\n")
-                } else {
-                    format!("{{\"execute\":\"block-job-cancel\",\"arguments\":{{\"device\":\"{drv}\"}}}}\n")
-                };
-                let _ = reader.get_mut().write_all(job_cmd.as_bytes()).await;
-                let _ = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(3)).await;
+        let sent = done || failure.is_none();
+        if done {
+            // The source only knows that it has sent everything. The last of it
+            // may still be in the tunnel, so that stays until the VM is there.
+            if let Err(e) = guest_took_over(&host, vmid, was_running).await {
+                done = false;
+                failure = Some(format!("The VM did not arrive on {target_node}: {e}"));
             }
-            let _ = tokio::process::Command::new("ssh")
-                .args([
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
-                    "-o", "StrictHostKeyChecking=accept-new",
-                    &format!("root@{host}"),
-                    &format!("timely vm nbd-stop {vmid} >/dev/null 2>&1 || true"),
-                ])
-                .status()
-                .await;
         }
         if let Some(mut tc) = tunnel_child {
             let _ = tc.kill().await;
         }
         if !done {
+            let why = failure.unwrap_or_else(|| "Live migration timed out before QMP completion".into());
+            let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate_cancel" })).await;
+            for drv in &local_drive_ids {
+                let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "block-job-cancel", "arguments": { "device": drv, "force": true } })).await;
+            }
+            // Never two of them: the other one goes before this one continues.
             cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-            return Err(qmp_err.unwrap_or_else(|| "Live migration timed out before QMP completion (source VM preserved)".into()));
+            if !was_running {
+                return Err(format!("{why}. The VM is still here"));
+            }
+            let gone = ssh_quiet(&host, &format!("! kill -0 $(cat /run/timely/vm-{vmid}.pid 2>/dev/null) 2>/dev/null")).await;
+            if sent && gone.is_err() {
+                return Err(format!("{why}. The VM is paused here, because it could not be checked that it does not run on {target_node}. Look there before you resume it"));
+            }
+            let cont = qmp_ask(&mut reader, serde_json::json!({ "execute": "cont" })).await;
+            if is_running(&mut reader).await.unwrap_or(false) {
+                return Err(format!("{why}. The VM continues to run here"));
+            }
+            let reason = cont.err().unwrap_or_else(|| "it does not continue".into());
+            return Err(format!("{why}. The VM is still here but paused ({reason}). If Resume does not help, stop and start it"));
         }
         let _ = crate::kvm::stop_vm(vmid, true);
         let _ = fs::remove_file(&cfg);
