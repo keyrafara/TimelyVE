@@ -151,6 +151,7 @@ pub fn get_ha_maintenance() -> HaMaintenanceState {
 }
 
 pub fn set_ha_maintenance(node: &str, enabled: bool) -> Result<HaMaintenanceState, String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_tag(node)?;
     let mut st = get_ha_maintenance();
     st.maintenance_nodes.retain(|n| n != &clean);
@@ -379,6 +380,7 @@ fn refresh_tls_pins(local_host: &str, only_missing: bool) {
         return;
     }
     // Reload: the lookups above take a while and the file may have changed.
+    let _lock = crate::state::lock();
     let Some(mut state) = load_cluster() else { return };
     for node in &mut state.nodes {
         if let Some((_, _, pin)) = found.iter().find(|(n, ep, _)| *n == node.name && *ep == node.endpoint) {
@@ -459,6 +461,7 @@ fn evaluate_cluster_quorum(
 }
 
 pub fn unregister_cluster_guest_id(id: u32) {
+    let _lock = crate::state::lock();
     let reg = Path::new(DATA_ROOT).join("cluster-guests.json");
     if let Ok(raw) = fs::read_to_string(&reg) {
         if let Ok(mut ids) = serde_json::from_str::<Vec<u32>>(&raw) {
@@ -488,6 +491,7 @@ pub fn unregister_cluster_guest_id(id: u32) {
 }
 
 pub fn create_cluster(req: CreateClusterRequest) -> Result<ClusterState, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let name = sanitize_tag(&req.cluster_name)?;
     let now = now_secs();
@@ -534,6 +538,11 @@ pub fn add_cluster_node(req: JoinNodeRequest) -> Result<ClusterState, String> {
     }
     // Without SSH access yet the pin stays empty; the next sync records it.
     let tls_pin = fetch_tls_pin_over_ssh(&endpoint).unwrap_or_default();
+    let _lock = crate::state::lock();
+    state = load_cluster().unwrap_or(state);
+    if state.nodes.iter().any(|n| n.name == node_name) {
+        return Err(format!("Node '{node_name}' is already in the cluster"));
+    }
     state.nodes.push(ClusterNode {
         name: node_name,
         endpoint,
@@ -606,6 +615,7 @@ pub async fn join_existing_cluster(req: JoinNodeRequest) -> Result<ClusterState,
 }
 
 pub fn remove_cluster_node(name: &str) -> Result<ClusterState, String> {
+    let _lock = crate::state::lock();
     let mut state = load_cluster().ok_or_else(|| "No cluster configured".to_string())?;
     state.nodes.retain(|n| n.name != name || n.role == "primary");
     save_cluster(&state)?;
@@ -631,6 +641,7 @@ pub fn list_ha_groups() -> Vec<HaGroup> {
 }
 
 pub fn upsert_ha_group(req: UpsertHaGroupRequest) -> Result<Vec<HaGroup>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let name = sanitize_tag(&req.name)?;
     let mut list = list_ha_groups();
@@ -648,6 +659,7 @@ pub fn upsert_ha_group(req: UpsertHaGroupRequest) -> Result<Vec<HaGroup>, String
 }
 
 pub fn delete_ha_group(name: &str) -> Result<Vec<HaGroup>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_ha_groups();
     list.retain(|g| g.name != name);
     crate::state::save_json(ha_groups_path(), &list)?;
@@ -666,6 +678,7 @@ pub fn list_ha_affinity() -> Vec<HaAffinityRule> {
 }
 
 pub fn upsert_ha_affinity(req: UpsertHaAffinityRequest) -> Result<Vec<HaAffinityRule>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let name = sanitize_tag(&req.name)?;
     let kind = match req.kind.trim().to_lowercase().as_str() {
@@ -699,6 +712,7 @@ pub fn upsert_ha_affinity(req: UpsertHaAffinityRequest) -> Result<Vec<HaAffinity
 }
 
 pub fn delete_ha_affinity(name: &str) -> Result<Vec<HaAffinityRule>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_ha_affinity();
     list.retain(|r| r.name != name);
     crate::state::save_json(ha_affinity_path(), &list)?;
@@ -717,6 +731,7 @@ pub fn get_watchdog_cfg() -> HaWatchdogConfig {
 }
 
 pub fn save_watchdog_cfg(cfg: HaWatchdogConfig) -> Result<HaWatchdogConfig, String> {
+    let _lock = crate::state::lock();
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_secret_json("/etc/timely/ha-watchdog.json", &cfg)?;
     let _ = fs::create_dir_all("/etc/modules-load.d");
@@ -762,6 +777,7 @@ fn ha_config_cache_dir() -> PathBuf {
 }
 
 pub fn upsert_ha_resource(req: UpsertHaRequest) -> Result<Vec<HaResource>, String> {
+    let _lock = crate::state::lock();
     ensure_dirs()?;
     let mut list = list_ha_resources();
     let local_host = fs::read_to_string("/etc/hostname")
@@ -800,7 +816,74 @@ pub fn upsert_ha_resource(req: UpsertHaRequest) -> Result<Vec<HaResource>, Strin
     Ok(list)
 }
 
+/// Record on which node a guest runs now. `false` if HA does not know it.
+fn set_ha_owner(kind: &str, vmid: u32, owner: &str) -> bool {
+    let _lock = crate::state::lock();
+    let mut list = list_ha_resources();
+    let Some(entry) = list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == kind) else { return false };
+    entry.owner_node = owner.to_string();
+    crate::state::save_json_or_log(ha_path(), &list);
+    true
+}
+
+/// What HA wants now, not what it wanted when a round began: a round can take
+/// long, and somebody may have stopped the guest since.
+fn ha_still_wants(old: &HaResource, state: &str) -> bool {
+    list_ha_resources()
+        .iter()
+        .any(|r| r.vmid == old.vmid && r.resource_type == old.resource_type && r.enabled && r.desired_state == state)
+}
+
+fn is_ha_entry_of(entry: &HaResource, guest: &crate::forget::GuestRef) -> bool {
+    use crate::forget::GuestRef;
+    match guest {
+        GuestRef::Vm(id) => entry.resource_type != "ct" && entry.vmid == *id,
+        GuestRef::Ct(name, id) => entry.resource_type == "ct" && (entry.ct_name == *name || Some(entry.vmid) == *id),
+    }
+}
+
+/// Starting or stopping an HA guest by hand is also what HA should want.
+/// Otherwise it would undo it. Returns what to tell the user.
+pub async fn follow_power_action(guest: &crate::forget::GuestRef, start: bool) -> Option<String> {
+    let wanted = if start { "started" } else { "stopped" };
+    if !change_ha_state(guest, wanted) {
+        return None;
+    }
+    if let Some(cluster) = load_cluster() {
+        push_ha_state_to_alive_peers(&cluster.nodes, &local_node_name(), &[]).await;
+    }
+    Some(format!("Its HA state is now '{wanted}'"))
+}
+
+fn change_ha_state(guest: &crate::forget::GuestRef, wanted: &str) -> bool {
+    let _lock = crate::state::lock();
+    let mut list = list_ha_resources();
+    let mut changed = false;
+    for entry in list.iter_mut().filter(|e| is_ha_entry_of(e, guest) && e.enabled) {
+        if matches!(entry.desired_state.as_str(), "started" | "stopped") && entry.desired_state != wanted {
+            entry.desired_state = wanted.into();
+            changed = true;
+        }
+    }
+    changed && crate::state::save_json(ha_path(), &list).map_err(|e| eprintln!("{e}")).is_ok()
+}
+
+fn local_node_name() -> String {
+    fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "timelyve".into())
+}
+
+/// A guest that is being restored, moved or removed is not for HA to start.
+fn lock_for_ha_start(ha: &HaResource, ct_name: &str) -> Option<crate::busy::GuestLock> {
+    let guest = if ha.resource_type == "ct" {
+        crate::forget::GuestRef::Ct(ct_name.to_string(), None)
+    } else {
+        crate::forget::GuestRef::Vm(ha.vmid)
+    };
+    ha_still_wants(ha, "started").then(|| crate::busy::begin(&guest, "a start").ok()).flatten()
+}
+
 pub fn delete_ha_resource(vmid: u32) -> Result<Vec<HaResource>, String> {
+    let _lock = crate::state::lock();
     let mut list = list_ha_resources();
     list.retain(|r| r.vmid != vmid);
     crate::state::save_json(ha_path(), &list)?;
@@ -809,6 +892,7 @@ pub fn delete_ha_resource(vmid: u32) -> Result<Vec<HaResource>, String> {
 
 /// Remove a guest from HA and from the affinity rules.
 pub fn forget_ha_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let _lock = crate::state::lock();
     use crate::forget::GuestRef;
     let mut list = list_ha_resources();
     let before = list.len();
@@ -920,6 +1004,8 @@ pub async fn run_ha_watchdog() {
                         if fenced_peers.contains(&prim) {
                             if let Some(first_alive) = cl.nodes.iter().find(|n| !fenced_peers.contains(&n.name)).map(|n| n.name.clone()) {
                                 if first_alive == local_host {
+                                    let _lock = crate::state::lock();
+                                    cl = load_cluster().unwrap_or(cl);
                                     for n in &mut cl.nodes {
                                         n.role = if n.name == local_host { "primary".into() } else { "member".into() };
                                     }
@@ -968,7 +1054,7 @@ pub async fn run_ha_watchdog() {
                 continue;
             }
             if ha.resource_type == "vm" {
-                if vms.iter().any(|v| v.config.id == ha.vmid && v.status == "running") {
+                if vms.iter().any(|v| v.config.id == ha.vmid && v.status == "running") && ha_still_wants(ha, "stopped") {
                     let _ = crate::kvm::stop_vm(ha.vmid, false);
                 }
             } else if ha.resource_type == "ct" {
@@ -977,7 +1063,7 @@ pub async fn run_ha_watchdog() {
                 } else {
                     cts.iter().find(|c| c.ctid == ha.vmid)
                 };
-                if let Some(ct) = target_ct.filter(|c| c.state == "running") {
+                if let Some(ct) = target_ct.filter(|c| c.state == "running" && ha_still_wants(ha, "stopped")) {
                     let _ = crate::lxc::container_action(&ct.name, "stop");
                 }
             }
@@ -1063,16 +1149,13 @@ pub async fn run_ha_watchdog() {
                     if ct.state == "running" {
                         restart_counts.remove(&rk);
                     } else {
+                        let Some(_lock) = lock_for_ha_start(ha, &ct.name) else { continue };
                         let cnt = restart_counts.entry(rk.clone()).or_insert(0);
                         if *cnt < ha.max_restart.max(1) {
                             *cnt += 1;
                             if crate::lxc::container_action(&ct.name, "start").is_ok() {
                                 if is_failover {
-                                    let mut updated = list_ha_resources();
-                                    if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
-                                        ent.owner_node = local_host.clone();
-                                        crate::state::save_json_or_log(ha_path(), &updated);
-                                    }
+                                    set_ha_owner("ct", ha.vmid, &local_host);
                                 }
                                 if crate::system::get_notification_config().notify_on_ha {
                                     let _ = crate::system::dispatch_notification(
@@ -1089,6 +1172,7 @@ pub async fn run_ha_watchdog() {
                 if vm.status == "running" {
                     restart_counts.remove(&rk);
                 } else if vm.status == "stopped" {
+                    let Some(_lock) = lock_for_ha_start(ha, "") else { continue };
                     let cnt = restart_counts.entry(rk.clone()).or_insert(0);
                     if *cnt < ha.max_restart.max(1) {
                         *cnt += 1;
@@ -1098,11 +1182,7 @@ pub async fn run_ha_watchdog() {
                                     "HA failover: started VM {} ({}) on {} (from dead peer {})",
                                     vm.config.name, vm.config.id, local_host, ha.owner_node
                                 );
-                                let mut updated = list_ha_resources();
-                                if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
-                                    ent.owner_node = local_host.clone();
-                                    crate::state::save_json_or_log(ha_path(), &updated);
-                                }
+                                set_ha_owner("vm", ha.vmid, &local_host);
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                             }
                             if crate::system::get_notification_config().notify_on_ha {
@@ -1132,7 +1212,7 @@ pub async fn run_ha_watchdog() {
                         .and_then(|d| d.as_array())
                         .map(|arr| {
                             arr.iter().any(|item| {
-                                item.get("config").and_then(|c| c.get("id")).and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
+                                item.get("id").or_else(|| item.get("config")?.get("id")).and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
                                     && item.get("status").and_then(|s| s.as_str()) == Some("running")
                             })
                         })
@@ -1143,11 +1223,7 @@ pub async fn run_ha_watchdog() {
                     }
                 }
                 if let Some(live_owner) = already_running_on {
-                    let mut updated = list_ha_resources();
-                    if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
-                        ent.owner_node = live_owner;
-                        crate::state::save_json_or_log(ha_path(), &updated);
-                    }
+                    set_ha_owner("vm", ha.vmid, &live_owner);
                     continue;
                 }
                 if unanswered {
@@ -1168,6 +1244,7 @@ pub async fn run_ha_watchdog() {
                 if !disk_ok {
                     continue;
                 }
+                let Some(_lock) = lock_for_ha_start(ha, "") else { continue };
                 let cnt = relocate_counts.entry(rk.clone()).or_insert(0);
                 if *cnt < ha.max_relocate.max(1) {
                     *cnt += 1;
@@ -1184,11 +1261,7 @@ pub async fn run_ha_watchdog() {
                                     "HA failover: started VM {} ({}) on {} (from dead peer {})",
                                     shadow_vm.name, ha.vmid, local_host, ha.owner_node
                                 );
-                                let mut updated = list_ha_resources();
-                                if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "vm") {
-                                    ent.owner_node = local_host.clone();
-                                    crate::state::save_json_or_log(ha_path(), &updated);
-                                }
+                                set_ha_owner("vm", ha.vmid, &local_host);
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                                 if crate::system::get_notification_config().notify_on_ha {
                                     let _ = crate::system::dispatch_notification(
@@ -1234,11 +1307,7 @@ pub async fn run_ha_watchdog() {
                     }
                 }
                 if let Some(live_owner) = ct_running_on {
-                    let mut updated = list_ha_resources();
-                    if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
-                        ent.owner_node = live_owner;
-                        crate::state::save_json_or_log(ha_path(), &updated);
-                    }
+                    set_ha_owner("ct", ha.vmid, &live_owner);
                     continue;
                 }
                 if unanswered {
@@ -1256,6 +1325,7 @@ pub async fn run_ha_watchdog() {
                 if rootfs_clean.is_empty() || !crate::storage_pools::is_shared_volume_path(rootfs_clean) || !Path::new(rootfs_clean).exists() {
                     continue;
                 }
+                let Some(_lock) = lock_for_ha_start(ha, &ha.ct_name) else { continue };
                 let cnt = relocate_counts.entry(rk.clone()).or_insert(0);
                 if *cnt < ha.max_relocate.max(1) {
                     *cnt += 1;
@@ -1265,11 +1335,7 @@ pub async fn run_ha_watchdog() {
                         match crate::lxc::container_action(&ha.ct_name, "start") {
                             Ok(()) => {
                                 println!("HA failover: started CT {} ({}) on {} (from peer {})", ha.ct_name, ha.vmid, local_host, ha.owner_node);
-                                let mut updated = list_ha_resources();
-                                if let Some(ent) = updated.iter_mut().find(|r| r.vmid == ha.vmid && r.resource_type == "ct") {
-                                    ent.owner_node = local_host.clone();
-                                    crate::state::save_json_or_log(ha_path(), &updated);
-                                }
+                                set_ha_owner("ct", ha.vmid, &local_host);
                                 push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
                             }
                             Err(e) => {
@@ -1783,12 +1849,9 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
         let _ = crate::lxc::container_action(&clean, "destroy");
     }
     if let Some(ref c) = ct_info {
-        let mut ha_list = list_ha_resources();
-        if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == c.ctid && r.resource_type == "ct") {
-            ent.owner_node = target_node.to_string();
-            crate::state::save_json_or_log(ha_path(), &ha_list);
+        if set_ha_owner("ct", c.ctid, target_node) {
             push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
-        }
+    }
     }
     Ok(format!("CT '{clean}' ({} volume(s)) migrated to {target_node} ({host})", raw_vols.len() + 1))
 }
@@ -2261,12 +2324,9 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 let _ = fs::remove_file(src_p);
             }
         }
-        let mut ha_list = list_ha_resources();
-        if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == "vm") {
-            ent.owner_node = target_node.to_string();
-            crate::state::save_json_or_log(ha_path(), &ha_list);
+        if set_ha_owner("vm", vmid, target_node) {
             push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
-        }
+    }
         return Ok(format!("Live migration completed to {target_node} ({host}:{mig_port})"));
         }
     }
@@ -2415,10 +2475,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             }
         }
     }
-    let mut ha_list = list_ha_resources();
-    if let Some(ent) = ha_list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == "vm") {
-        ent.owner_node = target_node.to_string();
-        crate::state::save_json_or_log(ha_path(), &ha_list);
+    if set_ha_owner("vm", vmid, target_node) {
         push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
     }
     let disk_cnt = if primary_is_rbd { disk_transfers.len() + 1 } else { disk_transfers.len() };
