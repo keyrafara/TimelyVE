@@ -1179,7 +1179,7 @@ fn read_ct_io_bytes(name: &str) -> u64 {
     0
 }
 
-fn find_ct_pid(name: &str) -> Option<u32> {
+pub(crate) fn find_ct_pid(name: &str) -> Option<u32> {
     for p in [
         format!("/sys/fs/cgroup/lxc.payload.{name}/init.scope/cgroup.procs"),
         format!("/sys/fs/cgroup/lxc.payload.{name}/cgroup.procs"),

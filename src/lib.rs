@@ -8,6 +8,7 @@ pub mod esxi;
 pub mod firewall;
 pub mod foreign;
 pub mod forget;
+pub mod guest_ports;
 pub mod kvm;
 pub mod login_limit;
 pub mod lxc;

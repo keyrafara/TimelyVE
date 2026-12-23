@@ -573,7 +573,10 @@ async fn main() {
         std::thread::sleep(std::time::Duration::from_secs(2));
         loop {
             timely_core::network::keep_nat_forwarding();
-            std::thread::sleep(std::time::Duration::from_secs(10));
+            for _ in 0..5 {
+                timely_core::guest_ports::keep_attached();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
         }
     });
 
@@ -4115,10 +4118,18 @@ async fn api_add_bridge(State(state): State<AppState>, headers: HeaderMap, Json(
 
 async fn api_apply_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
-    let res = apply_network();
-    state.tasks.record_instant("network-apply", "ifreload", &res).await;
+    let res = tokio::task::spawn_blocking(apply_network)
+        .await
+        .unwrap_or_else(|e| Err(format!("network-apply task failed: {e}")));
+    let tid = state.tasks.start("network-apply", "ifreload").await;
+    let note = match &res {
+        Ok(lost) if lost.is_empty() => "Network configuration applied".to_string(),
+        Ok(lost) => format!("Network configuration applied. These guests have no network, their bridge is gone: {}", lost.join(", ")),
+        Err(e) => e.clone(),
+    };
+    state.tasks.finish(&tid, res.is_ok(), note.clone()).await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(lost) => Json(json!({ "ok": true, "message": note, "guests_without_network": lost })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
