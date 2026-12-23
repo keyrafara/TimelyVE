@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222t";
-import { renderSvgChart } from "./charts.js?v=20261222t";
-import { renderShellPane } from "./console.js?v=20261222t";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261223a";
+import { renderSvgChart } from "./charts.js?v=20261223a";
+import { renderShellPane } from "./console.js?v=20261223a";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -84,7 +84,7 @@ export function renderVmView(t, host, toolbar) {
           </div>
         </section>`;
       } else if (state.tab === "console") {
-        html = `<section class="panel"><div class="panel-head"><h2>VM ${vm.id} Console (noVNC / Serial0 xterm.js)</h2>
+        html = `<section class="panel vnc-panel"><div class="panel-head"><h2>VM ${vm.id} Console (noVNC / Serial0 xterm.js)</h2>
           <div class="action-row">
             <button type="button" class="btn-primary btn-sm" data-inline-vnc="${vm.id}">Connect noVNC</button>
             <button type="button" class="btn-secondary btn-sm" data-vm-serial="${vm.id}">Serial0 (xterm.js)</button>
@@ -109,7 +109,7 @@ export function renderVmView(t, host, toolbar) {
               </div>
             </details>
           </div></div>
-          ${state.shellTarget === `serial:${vm.id}` ? renderShellPane(`serial:${vm.id}`) : `<div id="inline-vnc-screen" class="vnc-screen" style="height:460px;"></div>`}
+          ${state.shellTarget === `serial:${vm.id}` ? renderShellPane(`serial:${vm.id}`) : `<div id="inline-vnc-screen" class="vnc-screen"></div>`}
           <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${vm.status === "running" ? `Ready on VNC port ${vm.vnc_port} &amp; Serial0 socket.${vm.display === "spice" ? ` SPICE listens on 127.0.0.1:${6100 + (vm.id % 500)} (use SSH tunnel for remote virt-viewer).` : ""} Click 'Connect noVNC' or 'Serial0 (xterm.js)'.` : `Start VM ${vm.id} first to open console.`}</p></section>`;
       } else if (state.tab === "monitor") {
         html = `<section class="panel"><div class="panel-head"><h2>VM ${vm.id} QEMU Monitor (HMP / QMP)</h2></div>

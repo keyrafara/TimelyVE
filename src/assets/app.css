@@ -99,7 +99,6 @@
   --ctx-w: 218px;
   --dock-h: 118px;
   --dock-head-h: 40px; /* collapsed dock row shows exactly the header */
-  --vvh: 100dvh; /* console.js overrides on .console-panel when the keyboard opens */
 
   --font-display: "Baloo 2", "Trebuchet MS", system-ui, sans-serif;
   --font-body: "Nunito", "Segoe UI", system-ui, sans-serif;
@@ -872,8 +871,12 @@ body.auth-locked .pve-shell { filter: blur(3px); pointer-events: none; user-sele
 pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-space: pre-wrap; }
 
 /* --- Console / terminal (stays dark and readable inside its panel) --- */
-.console-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; flex: 1 1 auto; min-height: 0; }
-.main-scroll:has(> .console-panel) { overflow: hidden; }
+.console-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+/* A console takes the height that is left in its view, whatever it shows.
+   Two classes: the desktop rule for .main-scroll children has one. */
+.main-scroll > .console-panel, .main-scroll > .vnc-panel, .vnc-panel > .console-panel { flex: 1 0 auto; }
+.vnc-panel { display: flex; flex-direction: column; }
+.vnc-panel > * { flex: 0 0 auto; }
 .term-toolbar { flex: 0 0 auto; }
 .console-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .console-panel .console-head { margin-bottom: 0; }
@@ -884,7 +887,13 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
   box-shadow: var(--shadow-md);
   overflow: hidden;
 }
-.xterm-host { position: relative; flex: 1 1 auto; min-height: 0; padding: 8px 6px; }
+.xterm-host { position: relative; padding: 8px 6px; }
+.console-panel > .xterm-host, .console-panel > .shell-box { flex: 1 1 0; min-height: 200px; margin-bottom: 0; }
+.xterm-host.rows-overflow { display: flex; flex-direction: column; justify-content: flex-end; }
+.xterm-host.rows-overflow .xterm { flex: 0 0 auto; height: auto; }
+/* The terminal has a size that is given: a serial line, or watching. */
+.xterm-host.pan { overflow: auto; }
+.xterm-host.pan .xterm { width: max-content; height: auto; }
 .xterm-host .xterm { height: 100%; }
 .xterm-host .xterm-viewport { overflow-y: auto !important; overscroll-behavior: contain; }
 .xterm-host .xterm-screen { margin: 0; }
@@ -894,6 +903,7 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
   font-family: var(--font-mono); font-size: 0.82rem;
 }
 .vnc-screen { width: 100%; height: 520px; background: #000; }
+.vnc-panel > .vnc-screen { flex: 1 1 0; height: auto; min-height: 260px; }
 .term-toolbar {
   display: flex; flex-wrap: nowrap; gap: 6px;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
@@ -914,7 +924,6 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
   .term-toolbar { flex-wrap: wrap; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 }
 .console-panel:fullscreen { background: var(--bg); padding: 12px; overflow: auto; }
-.console-panel:fullscreen .xterm-host, .console-panel:fullscreen .shell-box { flex: 1 1 auto; height: auto; min-height: 0; }
 
 /* --- Tasks dock --- */
 .pve-tasks-dock {
@@ -1610,9 +1619,11 @@ body.popout-mode #main-toolbar { display: none !important; }
 
   /* Console: readable height, keyboard-open compensation */
   .vnc-screen { height: min(440px, 60vh); }
-  .xterm-host, .shell-box { min-height: 0; }
+  .shell-box { min-height: 0; }
+  .console-panel > .xterm-host, .console-panel > .shell-box { min-height: 300px; }
+  .console-panel.kb-open { flex: 0 0 auto; min-height: 0; }
   .console-panel.kb-open .xterm-host,
-  .console-panel.kb-open .shell-box { height: calc(var(--vvh, 100dvh) - 340px); min-height: 140px; }
+  .console-panel.kb-open .shell-box { flex: 0 0 auto; height: var(--kb-box, 40dvh); min-height: 0; }
   .term-key { height: var(--btn-h); min-width: 48px; }
 
   /* Touch targets stay 44px — same token, no outliers */

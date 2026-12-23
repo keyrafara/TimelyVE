@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261222t";
+import { $, api, esc, state } from "./core.js?v=20261223a";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -28,7 +28,15 @@ let inlineRfb = null;
 let shellWs = null;
 let xtermTerm = null;
 let shellResizeObs = null;
+// Aborted when a console is closed: removes the listeners that its
+// connect call added to elements that stay on the page.
+let shellAbort = null;
+// Counts up with every connect and close. A connect that had to wait for
+// a script goes on only when it is still the latest one.
+let consoleSeq = 0;
 export function closeActiveConsoles() {
+  consoleSeq++;
+  if (shellAbort) { shellAbort.abort(); shellAbort = null; }
   if (shellResizeObs) { try { shellResizeObs.disconnect(); } catch {} shellResizeObs = null; }
   if (shellWs) { try { shellWs.close(); } catch {} shellWs = null; }
   if (xtermTerm) { try { xtermTerm.dispose(); } catch {} xtermTerm = null; }
@@ -68,40 +76,13 @@ export function renderShellPane(target) {
     </section>`;
 }
 
-export async function connectShell(target) {
-  closeActiveConsoles();
-  state.shellTarget = target;
-  state.shellOutput = "";
-  const box = $("#shell-output-box");
-  const fallbackForm = $("#shell-input-form");
-  if (!box) return;
+// Limits of a console, the same as console_size() in the daemon.
+const clampCols = (n) => Math.max(20, Math.min(400, n));
+const clampRows = (n) => Math.max(5, Math.min(200, n));
 
-  // Fit the terminal to the pane: smaller font on phones so columns
-  // never overflow the right edge (was fixed 52+ cols at 13px).
-  const termFont = (box.clientWidth || 720) < 520 ? 12 : 13;
-  const TERM_FONT = '"Nerd Symbols", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-  // Measure the real glyph advance instead of guessing 0.62em: a wrong
-  // estimate makes the PTY wider than the pane and fastfetch/ASCII art
-  // gets cut at the right edge.
-  const measureCharW = () => {
-    try {
-      const cv = document.createElement("canvas").getContext("2d");
-      cv.font = `${termFont}px ${TERM_FONT}`;
-      const w = cv.measureText("MMMMMMMMMM").width / 10;
-      if (w > 4 && w < 20) return w;
-    } catch {}
-    return termFont * 0.6;
-  };
-  const lineH = termFont * 1.3;
-  const fitDims = () => ({
-    cols: Math.max(20, Math.floor(((box.clientWidth || 720) - 26) / measureCharW())),
-    rows: Math.max(14, Math.floor(((box.clientHeight || 420) - 24) / lineH)),
-  });
-  const { cols: fitCols, rows: fitRows } = fitDims();
-
-  // Load offline Debian libjs-xterm (/xterm/*) or CDN before connecting WebSocket so early output renders cleanly
-  let usingXterm = false;
-  let term = null;
+let xtermLoading = null;
+// Offline Debian libjs-xterm (/xterm/*), else the CDN.
+function loadXterm() {
   const loadScript = (src) => new Promise((res, rej) => {
     const s = document.createElement("script");
     s.src = src;
@@ -117,22 +98,98 @@ export async function connectShell(target) {
       link.rel = "stylesheet";
       document.head.appendChild(link);
     }
-    if (link.href !== href) link.href = href;
+    if (link.getAttribute("href") === href) return Promise.resolve();
+    // Without its rules the terminal is measured wrong.
+    return new Promise((res) => { link.onload = link.onerror = res; link.href = href; });
   };
-  try {
-    let TermCtor = window.Terminal;
-    if (!TermCtor) {
+  if (!xtermLoading) {
+    xtermLoading = (async () => {
       try {
-        ensureXtermCss("/xterm/xterm.css");
-        await loadScript("/xterm/xterm.js");
-        TermCtor = window.Terminal;
+        await Promise.all([ensureXtermCss("/xterm/xterm.css"), loadScript("/xterm/xterm.js")]);
+        if (window.Terminal) return window.Terminal;
       } catch {}
-    }
-    if (!TermCtor) {
-      ensureXtermCss("https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css");
+      await ensureXtermCss("https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css");
       const mod = await import("https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/+esm");
-      TermCtor = mod.Terminal;
+      return mod.Terminal;
+    })();
+    xtermLoading.catch(() => { xtermLoading = null; });
+  }
+  return xtermLoading;
+}
+
+// Removes blank lines and control echoes before the first visible text, so
+// that a login prompt is on the first line. Works across chunks. Byte-exact
+// live getty stream: Ctrl+L echoes "\x0c", then Ctrl+U+Enter answers
+// "\x08 \x08\r\r\r\r\n<host> login: ". Escape sequences are passed on: they
+// switch the screen, cursor keys or paste mode. A program that places its
+// text itself (full screen, cursor position) is not touched any more.
+function leadingBlankFilter() {
+  let held = "";
+  let done = false;
+  return (chunk) => {
+    if (done) return chunk;
+    let rest = held + chunk;
+    let out = "";
+    held = "";
+    let more = true;
+    while (rest && more) {
+      const blank = /^[\x00-\x1a\x1c-\x1f\x7f]+|^[ \t]+(?=[\x00-\x1f\x7f])/.exec(rest);
+      if (blank) { rest = rest.slice(blank[0].length); continue; }
+      // Spaces at the end of a chunk may belong to the prompt.
+      if (/^[ \t]+$/.test(rest) || /^\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[ -/])?$/.test(rest)) {
+        if (rest.length < 4096) { held = rest; return out; }
+      }
+      const seq = /^\x1b(?:\[([0-?]*)[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/][0-~]|[0-Z\\^-~])/.exec(rest);
+      if (!seq) { more = false; break; }
+      out += seq[0];
+      rest = rest.slice(seq[0].length);
+      const [, params, final] = seq;
+      if (final === "h" && /^\?(?:.*;)?(?:47|1047|1049)(?:;|$)/.test(params)) more = false;
+      if (/[Hf]/.test(final || "") && !/^1?(?:;1?)?$/.test(params)) more = false;
+      if (/[BCEGade`]/.test(final || "")) more = false;
     }
+    if (more && !rest) return out;
+    done = true;
+    return out + rest;
+  };
+}
+
+export async function connectShell(target) {
+  closeActiveConsoles();
+  const seq = consoleSeq;
+  const abort = new AbortController();
+  shellAbort = abort;
+  const on = (el, type, fn, opts = {}) => el.addEventListener(type, fn, { ...opts, signal: abort.signal });
+  state.shellTarget = target;
+  state.shellOutput = "";
+  const box = $("#shell-output-box");
+  const fallbackForm = $("#shell-input-form");
+  if (!box) return;
+
+  // Fit the terminal to the pane: smaller font on phones so columns
+  // never overflow the right edge (was fixed 52+ cols at 13px).
+  const termFont = (box.clientWidth || 720) < 520 ? 12 : 13;
+  const TERM_FONT = '"Nerd Symbols", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  // The glyph font changes the height of a line, so it has to be there
+  // before the terminal is measured. A slow one is measured again below.
+  const glyphFont = document.fonts?.load
+    ? document.fonts.load(`${termFont}px "Nerd Symbols"`, "\ue0b0").catch(() => {})
+    : Promise.resolve();
+  let glyphsReady = false;
+  glyphFont.then(() => { glyphsReady = true; });
+
+  let usingXterm = false;
+  let term = null;
+  let TermCtor = null;
+  try {
+    [TermCtor] = await Promise.all([
+      loadXterm(),
+      Promise.race([glyphFont, new Promise((res) => setTimeout(res, 800))]),
+    ]);
+  } catch {}
+  // Another connect, or leaving the view, was faster.
+  if (seq !== consoleSeq || !box.isConnected) return;
+  try {
     if (TermCtor) {
       box.innerHTML = "";
       box.className = "xterm-host";
@@ -143,14 +200,14 @@ export async function connectShell(target) {
         fontSize: termFont,
         lineHeight: 1.3,
         scrollback: 1000,
-        cols: fitCols,
-        rows: fitRows,
+        cols: 80,
+        rows: 24,
         theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458", selectionBackground: "#f0b35e", selectionForeground: "#101114", selectionInactiveBackground: "#f0b35e" },
       });
       xtermTerm = term;
       term.open(box);
       // Wheel over the terminal scrolls its scrollback only, never the panel.
-      box.addEventListener("wheel", (ev) => ev.stopPropagation(), { passive: true });
+      on(box, "wheel", (ev) => ev.stopPropagation(), { passive: true });
       // No auto-focus on touch devices: it pops the keyboard open,
       // visualViewport oscillates, and the resize/redraw chain made
       // the prompt repeat endlessly on phones. Tap focuses instead.
@@ -158,9 +215,69 @@ export async function connectShell(target) {
       usingXterm = true;
     }
   } catch {
-    if (fallbackForm) fallbackForm.hidden = false;
+    term = null;
+    xtermTerm = null;
   }
   if (!usingXterm && fallbackForm) fallbackForm.hidden = false;
+
+  let viewOnly = false;
+  // Measure what xterm really draws instead of guessing the size of a
+  // character: a wrong one cuts off the last rows or the right edge.
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;overflow:scroll;width:60px;height:60px;";
+  box.appendChild(probe);
+  const scrollbarW = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  const cellSize = () => {
+    const screen = term && box.querySelector(".xterm-screen");
+    const w = screen ? parseFloat(screen.style.width) || screen.offsetWidth : 0;
+    const h = screen ? parseFloat(screen.style.height) || screen.offsetHeight : 0;
+    if (w > 0 && h > 0) return { w: w / term.cols, h: h / term.rows };
+    return { w: termFont * 0.6, h: termFont * 1.6 };
+  };
+  const paneSize = () => {
+    const cs = getComputedStyle(box);
+    return {
+      w: (box.clientWidth || 720) - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - scrollbarW,
+      h: (box.clientHeight || 420) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom),
+    };
+  };
+  // A serial line has no size. The guest assumes 80x24 there, so the terminal
+  // is never smaller: the font shrinks first, then the box can be scrolled.
+  const serial = /(?:^|:)serial:/.test(target);
+  const fitDims = () => {
+    const pane = paneSize();
+    let cell = cellSize();
+    if (serial && term) {
+      for (let size = termFont; size >= 9; size--) {
+        if (term.options.fontSize !== size) term.options.fontSize = size;
+        cell = cellSize();
+        if (pane.w >= 80 * cell.w && pane.h >= 24 * cell.h) break;
+      }
+      return {
+        cols: clampCols(Math.max(80, Math.floor(pane.w / cell.w + 0.01))),
+        rows: clampRows(Math.max(24, Math.floor(pane.h / cell.h + 0.01))),
+      };
+    }
+    // The epsilon is for sizes that are only rounded below a whole cell.
+    return {
+      cols: clampCols(Math.floor(pane.w / cell.w + 0.01)),
+      rows: clampRows(Math.floor(pane.h / cell.h + 0.01)),
+    };
+  };
+  // More rows than fit (see the small changes on phones below): show the
+  // last ones, where the prompt is.
+  const anchorRows = () => {
+    const cell = cellSize();
+    const pane = paneSize();
+    const over = term.rows * cell.h > pane.h + 1;
+    const pan = (serial || viewOnly) && (over || term.cols * cell.w > pane.w + 1);
+    box.classList.toggle("pan", pan);
+    box.classList.toggle("rows-overflow", over && !pan);
+    if (pan) box.scrollTop = box.scrollHeight;
+  };
+  const { cols: fitCols, rows: fitRows } = fitDims();
+  if (term) { term.resize(fitCols, fitRows); anchorRows(); }
 
   // --- Selection + copy -------------------------------------------------
   // xterm has no touch selection and no copy affordance of its own:
@@ -204,15 +321,16 @@ export async function connectShell(target) {
   if (copyChip) {
     // pointerdown preventDefault keeps the selection (and focus)
     // alive until the click lands.
-    copyChip.addEventListener("pointerdown", (ev) => ev.preventDefault());
-    copyChip.addEventListener("click", async (ev) => {
+    copyChip.hidden = true;
+    on(copyChip, "pointerdown", (ev) => ev.preventDefault());
+    on(copyChip, "click", async (ev) => {
       ev.preventDefault();
       await copySelection();
     });
   }
   if (usingXterm && term) {
     if (term.onSelectionChange) term.onSelectionChange(refreshCopyChip);
-    box.addEventListener("mouseup", () => setTimeout(refreshCopyChip, 0));
+    on(box, "mouseup", () => setTimeout(refreshCopyChip, 0));
     // Long-press + drag selection for touch. A plain swipe still
     // scrolls the scrollback; holding ~450ms without moving starts
     // a selection at that cell, dragging extends it, lifting keeps
@@ -241,11 +359,13 @@ export async function connectShell(target) {
     // long-press callout mid-selection — that takeover is why the
     // highlight never appeared/extended on phones. A plain swipe
     // scrolls the scrollback manually instead.
-    box.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    on(box, "contextmenu", (ev) => ev.preventDefault());
+    let lastX = 0;
     let lastY = 0;
-    box.addEventListener("pointerdown", (ev) => {
+    on(box, "pointerdown", (ev) => {
       if (ev.pointerType === "mouse") return;
       pressStart = { x: ev.clientX, y: ev.clientY };
+      lastX = ev.clientX;
       lastY = ev.clientY;
       selecting = false;
       anchor = null;
@@ -275,7 +395,7 @@ export async function connectShell(target) {
         refreshCopyChip();
       }, 450);
     });
-    box.addEventListener("pointermove", (ev) => {
+    on(box, "pointermove", (ev) => {
       if (ev.pointerType === "mouse" || !pressStart) return;
       if (selecting) {
         const cell = cellAt(ev.clientX, ev.clientY);
@@ -285,6 +405,8 @@ export async function connectShell(target) {
       if (Math.hypot(ev.clientX - pressStart.x, ev.clientY - pressStart.y) > 12) cancelPress();
       const vp = box.querySelector(".xterm-viewport");
       if (vp) vp.scrollTop -= ev.clientY - lastY;
+      if (box.classList.contains("pan")) box.scrollBy(lastX - ev.clientX, lastY - ev.clientY);
+      lastX = ev.clientX;
       lastY = ev.clientY;
     });
     const endTouch = (ev) => {
@@ -295,51 +417,76 @@ export async function connectShell(target) {
       anchor = null;
       pressStart = null;
     };
-    box.addEventListener("pointerup", endTouch);
-    box.addEventListener("pointercancel", endTouch);
+    on(box, "pointerup", endTouch);
+    on(box, "pointercancel", endTouch);
   }
 
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${window.location.host}/api/v1/shell/ws?target=${encodeURIComponent(target)}&cols=${fitCols}&rows=${fitRows}`);
   shellWs = ws;
+  const targetLabel = document.querySelector("#console-panel .console-target");
+  if (targetLabel) targetLabel.textContent = target;
+  const sendSize = () => {
+    if (ws === shellWs && ws.readyState === WebSocket.OPEN) ws.send(`\x1btimely-resize:${term.cols}x${term.rows}`);
+  };
   if (usingXterm && term) {
+    // The terminal and the PTY always change together.
+    const refit = () => {
+      if (ws !== shellWs || term !== xtermTerm || viewOnly) return;
+      const { cols: c, rows: r } = fitDims();
+      // Mobile layout jitter (URL bar, keyboard, scrollbar)
+      // fires RO repeatedly; only a real dimension change may
+      // reach the PTY, and never with an automatic Ctrl+L —
+      // that clear/redraw cycle is what repeated the prompt
+      // endlessly on phones. SIGWINCH alone redraws the prompt;
+      // the backend width-gate handles desktop->mobile attach.
+      // Scrolling on a phone shows/hides the URL bar, which
+      // changes only the row count by a line or two. Resizing
+      // the PTY for that makes the shell redraw its prompt,
+      // appending lines to scrollback on every scroll — the
+      // scroll area grew forever and never reached an end.
+      // Like a real console, ignore small row-only changes there;
+      // only a real geometry change (keyboard, rotate,
+      // fullscreen, width change) resizes the PTY.
+      const jitter = !serial && window.matchMedia("(pointer: coarse)").matches && c === term.cols && Math.abs(r - term.rows) <= 3;
+      if (!jitter && (c !== term.cols || r !== term.rows)) {
+        try { term.resize(c, r); } catch { return; }
+        sendSize();
+      }
+      anchorRows();
+    };
     if (typeof ResizeObserver !== "undefined") {
       let rTimer = null;
-      let lastSent = `${fitCols}x${fitRows}`;
       shellResizeObs = new ResizeObserver(() => {
-        if (ws !== shellWs || term !== xtermTerm) return;
         clearTimeout(rTimer);
-        rTimer = setTimeout(() => {
-          const { cols: c, rows: r } = fitDims();
-          const dims = `${c}x${r}`;
-          // Mobile layout jitter (URL bar, keyboard, scrollbar)
-          // fires RO repeatedly; only a real dimension change may
-          // reach the PTY, and never with an automatic Ctrl+L —
-          // that clear/redraw cycle is what repeated the prompt
-          // endlessly on phones. SIGWINCH alone redraws the prompt;
-          // the backend width-gate handles desktop->mobile attach.
-          if (dims === lastSent) return;
-          // Scrolling on a phone shows/hides the URL bar, which
-          // changes only the row count by a line or two. Resizing
-          // the PTY for that makes the shell redraw its prompt,
-          // appending lines to scrollback on every scroll — the
-          // scroll area grew forever and never reached an end.
-          // Like a real console, ignore small row-only changes;
-          // only a real geometry change (keyboard, rotate,
-          // fullscreen, width change) resizes the PTY.
-          const [pc, pr] = lastSent.split("x").map(Number);
-          if (c === pc && Math.abs(r - pr) <= 3) return;
-          lastSent = dims;
-          try { term.resize(c, r); } catch {}
-          if (ws === shellWs && ws.readyState === WebSocket.OPEN) {
-            ws.send(`\x1btimely-resize:${dims}`);
-          }
-        }, 250);
+        rTimer = setTimeout(refit, 250);
       });
       shellResizeObs.observe(box);
     }
+    if (!glyphsReady) {
+      glyphFont.then(() => {
+        if (term !== xtermTerm) return;
+        // A changed font name makes xterm measure again.
+        term.options.fontFamily = `${TERM_FONT}, "Nerd Symbols"`;
+        refit();
+      });
+    }
+    // The daemon says when this console only watches: another user owns
+    // it, or it was opened again elsewhere. It then has the owner's size.
+    if (term.parser?.registerOscHandler) {
+      term.parser.registerOscHandler(7799, (data) => {
+        const m = /^view;(\d+)x(\d+)$/.exec(data);
+        if (!m || term !== xtermTerm) return true;
+        viewOnly = true;
+        const label = document.querySelector("#console-panel .console-target");
+        if (label) label.textContent = `${target} (view only)`;
+        const [c, r] = [clampCols(Number(m[1])), clampRows(Number(m[2]))];
+        // Not while xterm is still parsing this chunk.
+        setTimeout(() => { if (term === xtermTerm) { try { term.resize(c, r); anchorRows(); } catch {} } }, 0);
+        return true;
+      });
+    }
   }
-
 
   // Mobile terminal toolbar + keyboard-aware sizing.
   let ctrlArmed = false;
@@ -363,8 +510,9 @@ export async function connectShell(target) {
   const toolbar = document.getElementById("term-toolbar");
   if (toolbar) {
     toolbar.querySelectorAll("[data-term-key]").forEach((btn) => {
-      btn.addEventListener("pointerdown", (ev) => ev.preventDefault());
-      btn.addEventListener("click", async () => {
+      if (btn.hasAttribute("aria-pressed")) setArmed(btn.dataset.termKey, false);
+      on(btn, "pointerdown", (ev) => ev.preventDefault());
+      on(btn, "click", async () => {
         const k = btn.dataset.termKey;
         if (k === "ctrl" || k === "alt") { setArmed(k, k === "ctrl" ? !ctrlArmed : !altArmed); }
         else if (k === "copy") {
@@ -394,7 +542,7 @@ export async function connectShell(target) {
   }
   const keysBtn = document.getElementById("shell-keys-btn");
   if (keysBtn && toolbar) {
-    keysBtn.addEventListener("click", () => {
+    on(keysBtn, "click", () => {
       const show = toolbar.hidden;
       toolbar.hidden = !show;
       keysBtn.setAttribute("aria-pressed", String(show));
@@ -404,7 +552,7 @@ export async function connectShell(target) {
   const fullBtn = document.getElementById("shell-full-btn");
   const panel = document.getElementById("console-panel");
   if (fullBtn && panel) {
-    fullBtn.addEventListener("click", () => {
+    on(fullBtn, "click", () => {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else if (panel.requestFullscreen) panel.requestFullscreen().catch(() => {});
       setTimeout(() => { if (term) term.focus(); }, 250);
@@ -413,25 +561,30 @@ export async function connectShell(target) {
   // Keep the prompt above the phone keyboard: size the pane from the
   // visual viewport and let the ResizeObserver refit the TTY.
   if (window.visualViewport && panel) {
+    const vv = window.visualViewport;
     let lastVvH = 0;
     const onVv = () => {
-      if (ws !== shellWs) { window.visualViewport.removeEventListener("resize", onVv); return; }
-      const vv = window.visualViewport;
       // Ignore small vv jitter (URL bar show/hide): reacting to it
       // resized the pane, which moved the vv again — a loop.
       if (Math.abs(vv.height - lastVvH) < 40) return;
       lastVvH = vv.height;
-      panel.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
-      panel.classList.toggle("kb-open", vv.height < window.innerHeight * 0.82);
+      const open = vv.height < window.innerHeight * 0.82;
+      if (open) {
+        // What is left between the top of the box and the keyboard, with
+        // the key bar still visible below it.
+        const top = box.getBoundingClientRect().top;
+        const below = panel.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+        panel.style.setProperty("--kb-box", `${Math.max(140, Math.round(vv.offsetTop + vv.height - Math.max(0, top) - below - 4))}px`);
+      }
+      panel.classList.toggle("kb-open", open);
     };
-    window.visualViewport.addEventListener("resize", onVv);
+    on(vv, "resize", onVv);
     onVv();
   }
   if (usingXterm && term) {
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && (ev.key === "C" || ev.key === "c")) {
-        const sel = term.getSelection ? term.getSelection() : "";
-        if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+        copySelection();
         return false;
       }
       return true;
@@ -450,27 +603,18 @@ export async function connectShell(target) {
   ws.onopen = () => {
     if (ws !== shellWs) return;
     if (!usingXterm) appendShell(`[Connected to ${target}]\n`);
-    const { cols: c, rows: r } = fitDims();
-    // Old-UI mechanism: nudge the PTY size once on open so the guest
-    // redraws its prompt immediately instead of a blank console.
-    try { ws.send(`\x1btimely-resize:${c}x${r}`); } catch {}
-    if (usingXterm && term) { try { term.resize(c, r); if (!window.matchMedia("(pointer: coarse)").matches) term.focus(); } catch {} }
-  };
-  // Swallow leading blank lines/ANSI/control echoes until the first
-  // visible character, across chunk boundaries. Byte-exact live getty
-  // stream: Ctrl+L echoes "\x0c", then Ctrl+U+Enter answers
-  // "\x08 \x08\r\r\r\r\n<host> login: " — the backspace-space-backspace
-  // echo is not blank to a plain \r\n trim, so it survived and pushed
-  // the prompt to line two.
-  let seenVisible = false;
-  ws.onmessage = (ev) => {
-    if (ws !== shellWs) return;
-    let data = ev.data;
-    if (!seenVisible && typeof data === "string") {
-      data = data.replace(/^(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|[\x00-\x1a\x1c-\x1f\x7f]|[ \t]+(?=[\x00-\x1f\x7f]|$))+/,"");
-      if (/[^\s\x1b]/.test(data)) seenVisible = true;
-      if (!data) return;
+    // The pane may have changed while connecting. The PTY gets the size
+    // that the terminal really has.
+    if (usingXterm && term) {
+      sendSize();
+      if (!window.matchMedia("(pointer: coarse)").matches) term.focus();
     }
+  };
+  const dropLeadingBlanks = leadingBlankFilter();
+  ws.onmessage = (ev) => {
+    if (ws !== shellWs || typeof ev.data !== "string") return;
+    const data = dropLeadingBlanks(ev.data);
+    if (!data) return;
     if (usingXterm && term && term === xtermTerm) term.write(data);
     else appendShell(data);
   };
@@ -499,10 +643,12 @@ export async function connectInlineVnc(vmId, peerNode = "") {
   const screen = $("#inline-vnc-screen");
   const status = $("#inline-vnc-status");
   if (!screen) return;
+  const seq = consoleSeq;
   screen.innerHTML = "";
   if (status) status.textContent = "Connecting to noVNC...";
   try {
     const RFB = await loadRfbClass();
+    if (seq !== consoleSeq || !screen.isConnected) return;
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const qs = peerNode ? `?node=${encodeURIComponent(peerNode)}` : "";
     inlineRfb = new RFB(screen, `${proto}://${window.location.host}/api/v1/vms/${vmId}/vnc${qs}`);
@@ -523,6 +669,8 @@ export function appendShell(txt) {
 }
 
 export async function openVncConsole(vmId, vmName, peerNode = "") {
+  clearActiveRfb();
+  const seq = ++consoleSeq;
   const modal = $("#vnc-modal");
   const screen = $("#vnc-screen");
   const status = $("#vnc-status");
@@ -530,9 +678,10 @@ export async function openVncConsole(vmId, vmName, peerNode = "") {
   $("#vnc-modal-title").textContent = `Console: VM ${vmId} (${vmName})${peerNode ? ` @ ${peerNode}` : ""}`;
   screen.innerHTML = "";
   status.textContent = "Connecting to WebSocket VNC...";
-  modal.showModal();
+  if (!modal.open) modal.showModal();
   try {
     const RFB = await loadRfbClass();
+    if (seq !== consoleSeq || !modal.open) return;
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const qs = peerNode ? `?node=${encodeURIComponent(peerNode)}` : "";
     activeRfb = new RFB(screen, `${proto}://${window.location.host}/api/v1/vms/${vmId}/vnc${qs}`);

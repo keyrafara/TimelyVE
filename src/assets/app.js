@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261222t";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261222t";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261222t";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261222t";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261222t";
-import { renderVmView } from "./ui/views_vm.js?v=20261222t";
-import { renderCtView } from "./ui/views_ct.js?v=20261222t";
-import { renderStorageView } from "./ui/views_storage.js?v=20261222t";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261222t";
-import { bindWizards } from "./ui/wizards.js?v=20261222t";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261222t";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261222t";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261222t";
-import { initComponents } from "./ui/components.js?v=20261222t";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261223a";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261223a";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261223a";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261223a";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261223a";
+import { renderVmView } from "./ui/views_vm.js?v=20261223a";
+import { renderCtView } from "./ui/views_ct.js?v=20261223a";
+import { renderStorageView } from "./ui/views_storage.js?v=20261223a";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261223a";
+import { bindWizards } from "./ui/wizards.js?v=20261223a";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261223a";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261223a";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261223a";
+import { initComponents } from "./ui/components.js?v=20261223a";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -715,7 +715,11 @@ function renderMain() {
   }
   state._lastMainHtml = nextHtml;
   state._lastViewKey = viewKey;
+  // An open console stays when something around it changes, e.g. an error
+  // message appears above it.
+  const liveConsole = sameView && hasActiveConsole() ? mainEl.querySelector("#console-panel, #inline-vnc-screen") : null;
   mainEl.innerHTML = nextHtml;
+  if (liveConsole) mainEl.querySelector(`#${liveConsole.id}`)?.replaceWith(liveConsole);
   if (sameView) {
     mainEl.querySelectorAll("input, select, textarea").forEach((el, i) => {
       const key = el.id || `${el.name || el.type}:${i}`;
@@ -1904,14 +1908,12 @@ function maybeEnterPopoutMode() {
   $("#main-toolbar")?.setAttribute("hidden", "");
   if (popVnc) {
     document.title = `Timely Cloud noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
-    $("#main-content").innerHTML = `<section class="panel" style="padding:10px 12px;"><div class="panel-head" style="margin-bottom:8px;"><h2>VM ${esc(popVnc)} noVNC Console${popNode ? ` (${esc(popNode)})` : ""}</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button></div></div><div id="inline-vnc-screen" class="vnc-screen" style="height:calc(100vh - 140px);"></div><p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">Connecting to noVNC...</p></section>`;
+    $("#main-content").innerHTML = `<section class="panel vnc-panel" style="padding:10px 12px;"><div class="panel-head" style="margin-bottom:8px;"><h2>VM ${esc(popVnc)} noVNC Console${popNode ? ` (${esc(popNode)})` : ""}</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button></div></div><div id="inline-vnc-screen" class="vnc-screen"></div><p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">Connecting to noVNC...</p></section>`;
     connectInlineVnc(Number(popVnc), popNode);
     return true;
   }
   document.title = `Timely Cloud Console (${popTarget})`;
   $("#main-content").innerHTML = renderShellPane(popTarget);
-  const box = $("#shell-output-box");
-  if (box) box.style.height = "calc(100vh - 130px)";
   connectShell(popTarget);
   return true;
 }

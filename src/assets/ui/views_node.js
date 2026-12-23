@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261222t";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261222t";
-import { renderShellPane } from "./console.js?v=20261222t";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261223a";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261223a";
+import { renderShellPane } from "./console.js?v=20261223a";
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -576,13 +576,13 @@ export function renderPeerView(t, host, toolbar) {
       if (state.tab === "shell" && !isVm) {
         html = renderShellPane(`peer:${pNode}:lxc:${pId}`);
       } else if (state.tab === "console" && isVm) {
-        html = `<section class="panel"><div class="panel-head"><h2>Remote VM ${esc(pId)} Console on '${esc(pNode)}'</h2>
+        html = `<section class="panel vnc-panel"><div class="panel-head"><h2>Remote VM ${esc(pId)} Console on '${esc(pNode)}'</h2>
           <div class="action-row">
             <button type="button" class="btn-primary btn-sm" data-inline-vnc="${pId}" data-inline-vnc-node="${esc(pNode)}">Connect noVNC</button>
             <button type="button" class="btn-secondary btn-sm" data-popout-vnc="${pId}" data-popout-node="${esc(pNode)}">Pop-out Window</button>
             <button type="button" class="btn-secondary btn-sm" data-vm-vnc="${pId}" data-vm-name="${esc(obj?.name || pId)}" data-vm-node="${esc(pNode)}">Pop-out Modal</button>
           </div></div>
-          <div id="inline-vnc-screen" class="vnc-screen" style="height:460px;"></div>
+          <div id="inline-vnc-screen" class="vnc-screen"></div>
           <p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">${running ? `Click 'Connect noVNC' to stream VM ${esc(pId)} from peer '${esc(pNode)}'.` : `Start VM ${esc(pId)} on peer '${esc(pNode)}' first.`}</p></section>`;
       } else if (state.tab === "hardware" && isVm) {
         html = `<section class="panel"><div class="panel-head"><h2>Remote VM Hardware on '${esc(pNode)}'</h2><button type="button" class="btn-secondary btn-xs" data-quick-modal="peer-vm-edit" data-modal-title="Edit VM ${esc(pId)} on ${esc(pNode)}">Edit</button></div>

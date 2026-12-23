@@ -56,6 +56,7 @@ use timely_core::cluster::{
     ClusterPeerOverview, ClusterState, CreateClusterRequest, HaWatchdogConfig, JoinNodeRequest, PeerCreds,
     UpsertHaAffinityRequest, UpsertHaGroupRequest, UpsertHaRequest,
 };
+use timely_core::console::{has_visible_text, ConsoleHistory, Utf8Stream};
 use timely_core::esxi::{
     delete_esxi_source, import_esxi_vm, list_esxi_sources, list_esxi_vms, upsert_esxi_source,
     ImportEsxiVmRequest, UpsertEsxiSourceRequest,
@@ -2236,9 +2237,14 @@ async fn ws_shell(
     } else if !info.is_admin() {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host shell" }))).into_response();
     }
-    let cols = q.cols.unwrap_or(100).clamp(20, 240);
-    let rows = q.rows.unwrap_or(28).clamp(12, 100);
+    let (cols, rows) = console_size(q.cols.unwrap_or(100), q.rows.unwrap_or(28));
     ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone())).into_response()
+}
+
+/// Limits of a console. console.js has the same ones: a terminal that has
+/// another size than its PTY draws in the wrong places.
+fn console_size(cols: u16, rows: u16) -> (u16, u16) {
+    (cols.clamp(20, 400), rows.clamp(5, 200))
 }
 
 fn resize_pty_tree(root_pid: u32, cols: u16, rows: u16) {
@@ -2264,6 +2270,34 @@ fn resize_pty_tree(root_pid: u32, cols: u16, rows: u16) {
         }
     }
 }
+
+/// LXC does not hand the size on to a container's /dev/console: it would stay
+/// at 80x24. The container controls the path, so no link in it is followed
+/// and only a pseudo terminal is touched.
+#[cfg(unix)]
+fn resize_ct_console(name: &str, cols: u16, rows: u16) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Ok(out) = std::process::Command::new("lxc-info").args(["-n", name, "-pH"]).output() else { return };
+    let Ok(pid) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() else { return };
+    let open = |path: String, flags: i32| fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | flags).open(path);
+    let console = open(format!("/proc/{pid}/root"), libc::O_DIRECTORY)
+        .and_then(|root| open(format!("/proc/self/fd/{}/dev", root.as_raw_fd()), libc::O_DIRECTORY | libc::O_NOFOLLOW))
+        .and_then(|dev| open(format!("/proc/self/fd/{}/console", dev.as_raw_fd()), libc::O_NOFOLLOW));
+    let Ok(console) = console else { return };
+    // 136 to 143 are the devices in /dev/pts.
+    if !console.metadata().is_ok_and(|m| (136..=143).contains(&libc::major(m.rdev()))) {
+        return;
+    }
+    let _ = std::process::Command::new("stty")
+        .args(["-F", &format!("/proc/{}/fd/{}", std::process::id(), console.as_raw_fd())])
+        .args(["cols", &cols.to_string(), "rows", &rows.to_string()])
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn resize_ct_console(_name: &str, _cols: u16, _rows: u16) {}
 
 /// Drops the lxc-console banner ("Connected to tty N" / "Type <Ctrl+a q>
 /// to exit...") from the head of a CT console stream. Stateful across
@@ -2343,10 +2377,17 @@ impl ConsoleBannerFilter {
 /// passes the same `VM.Console` ACL gets a view-only mirror of live
 /// output: no inheriting another user's root session, no scrollback (H2).
 struct ConsoleSession {
-    stdin: Mutex<tokio::process::ChildStdin>,
-    buffer: Mutex<String>,
-    subscribers: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<String>>>,
+    stdin: Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>,
+    history: Mutex<ConsoleHistory>,
+    subscribers: Mutex<Vec<ConsoleSubscriber>>,
+    /// Container whose own console this is.
+    container: Option<String>,
+    /// None for a VM's serial port, which has no PTY on this side.
     child_pid: Option<u32>,
+    /// Open consoles of the owner.
+    owner_attached: std::sync::atomic::AtomicUsize,
+    /// Ends a serial session.
+    close: tokio::sync::Notify,
     alive: std::sync::atomic::AtomicBool,
     owner: String,
     /// Width the scrollback was produced at. Replaying wide-desktop
@@ -2366,134 +2407,122 @@ struct ConsoleSession {
     pending_resize: Mutex<Option<(u16, u16)>>,
 }
 
+struct ConsoleSubscriber {
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    /// The attach it belongs to; 0 for another user.
+    attach: u64,
+}
+
+impl ConsoleSession {
+    fn active_attach(&self) -> u64 {
+        self.attach_gen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Everyone but the one who may type sees the terminal at its real size.
+    async fn tell_viewers(&self) {
+        let note = console_view_note(*self.cols.lock().await, *self.rows.lock().await);
+        let active = self.active_attach();
+        for sub in self.subscribers.lock().await.iter().filter(|s| s.attach != active) {
+            let _ = sub.tx.send(note.clone());
+        }
+    }
+
+    async fn resize(&self, cols: u16, rows: u16) {
+        *self.cols.lock().await = cols;
+        *self.rows.lock().await = rows;
+        if let Some(pid) = self.child_pid {
+            resize_pty_tree(pid, cols, rows);
+        }
+        if let Some(name) = &self.container {
+            resize_ct_console(name, cols, rows);
+        }
+        self.tell_viewers().await;
+    }
+
+    /// Make the program draw its screen again: change the size and back.
+    async fn nudge_redraw(&self) {
+        let Some(pid) = self.child_pid else { return };
+        let (cols, rows) = (*self.cols.lock().await, *self.rows.lock().await);
+        let other = if rows > 5 { rows - 1 } else { rows + 1 };
+        resize_pty_tree(pid, cols, other);
+        if let Some(name) = &self.container { resize_ct_console(name, cols, other); }
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        // The browser may have sent another size in between.
+        let (cols, rows) = (*self.cols.lock().await, *self.rows.lock().await);
+        resize_pty_tree(pid, cols, rows);
+        if let Some(name) = &self.container { resize_ct_console(name, cols, rows); }
+    }
+}
+
+/// Tells console.js that this console only watches, and its size. Terminals
+/// ignore unknown OSC sequences, so an older page is not disturbed.
+fn console_view_note(cols: u16, rows: u16) -> String {
+    format!("\x1b]7799;view;{cols}x{rows}\x07")
+}
+
+/// How long a serial session goes on without its owner. QEMU serves one
+/// client at a time, so it must not be held for good.
+const SERIAL_LINGER: std::time::Duration = std::time::Duration::from_secs(300);
+
 fn console_sessions() -> &'static Mutex<HashMap<String, Arc<ConsoleSession>>> {
     static SESSIONS: std::sync::OnceLock<Mutex<HashMap<String, Arc<ConsoleSession>>>> =
         std::sync::OnceLock::new();
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-const CONSOLE_BUFFER_CAP: usize = 128 * 1024;
-
-/// Last scrollback per (owner, target), kept after a session dies so the
+/// Last history per (owner, target), kept after a session dies so the
 /// next attach by the same user replays the prompt instead of a blank
 /// terminal (getty does not redraw its login prompt for a fresh console
 /// attach). Keyed by owner: a different user must never receive it.
-fn console_retained() -> &'static Mutex<HashMap<(String, String), (String, u16)>> {
-    static RETAINED: std::sync::OnceLock<Mutex<HashMap<(String, String), (String, u16)>>> =
+fn console_retained() -> &'static Mutex<HashMap<(String, String), (ConsoleHistory, u16)>> {
+    static RETAINED: std::sync::OnceLock<Mutex<HashMap<(String, String), (ConsoleHistory, u16)>>> =
         std::sync::OnceLock::new();
     RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Replay must start at the first real line: leading blank lines (from a
-/// previous Enter/Ctrl+L redraw) push the login prompt below an empty
-/// first line and make the console look like it needs Enter first.
-fn trim_console_replay(raw: &str) -> String {
-    // A Ctrl+L clear inside the buffer means everything before it was
-    // wiped from the real screen; replaying it resurrects old output
-    // and pushes the prompt below blank lines. Keep only what followed
-    // the last clear, and drop blank lines sitting right before the
-    // final prompt line.
-    let raw_owned;
-    let mut raw = raw;
-    if let Some(pos) = raw.rfind("\x1b[2J") {
-        raw_owned = raw[pos + 4..].to_string();
-        raw = &raw_owned;
-    }
-    let trimmed_end = raw.trim_end_matches(['\r', '\n']);
-    if let Some(nl) = trimmed_end.rfind('\n') {
-        let (head, tail) = trimmed_end.split_at(nl + 1);
-        if !tail.trim().is_empty() {
-            let head_trimmed = head.trim_end_matches(|c: char| {
-                c == ' ' || c == '\t' || (c.is_control() && c != '\x1b')
-            });
-            // Only collapse when a blank line really sits before the
-            // final line, otherwise this recurses forever on ordinary
-            // two-line buffers. A line holding only control echoes is
-            // blank too: getty answering the attach fallback prints
-            // "\x08 \x08\r\r\r\r\n<host> login: " (captured live from
-            // lxc-console), and that echo line pushes the prompt to
-            // line two if it survives.
-            let last_head_line = head
-                .trim_end_matches(['\r', '\n'])
-                .rsplit('\n')
-                .next()
-                .unwrap_or("");
-            let blank_before_tail = head.ends_with("\n\n")
-                || head.ends_with("\n\r\n")
-                || head.ends_with("\r\n\r\n")
-                || (!last_head_line.is_empty()
-                    && last_head_line
-                        .chars()
-                        .all(|c| c == ' ' || c == '\t' || (c.is_control() && c != '\x1b')));
-            if blank_before_tail && !head_trimmed.is_empty() && head_trimmed.len() < head.len() {
-                return trim_console_replay(&format!("{head_trimmed}\r\n{tail}"));
-            }
-        }
-    }
-    // Drop leading blank lines even when ANSI sequences (clear screen,
-    // cursor show, SGR from a Ctrl+L redraw or getty) sit before or
-    // between them; a plain \r\n trim misses those and the prompt
-    // lands on line two under an empty first line.
-    let mut rest = raw;
-    loop {
-        let mut t = rest;
-        loop {
-            if let Some(after) = t.strip_prefix('\x1b') {
-                if let Some(csi) = after.strip_prefix('[') {
-                    if let Some(end) = csi.find(|c: char| ('@'..='~').contains(&c)) {
-                        t = &csi[end + csi[end..].chars().next().map_or(1, |c| c.len_utf8())..];
-                        continue;
-                    }
-                } else if let Some(osc) = after.strip_prefix(']') {
-                    if let Some(end) = osc.find('\x07') {
-                        t = &osc[end + 1..];
-                        continue;
-                    }
-                }
-            }
-            break;
-        }
-        // Control echoes count as blank: the live getty stream starts
-        // "\x0c\x08 \x08\r\r\r\r\n<host> login: " (Ctrl+L echo, then
-        // backspace-space-backspace from Ctrl+U), none of which a plain
-        // \r\n trim removes.
-        let trimmed = t.trim_start_matches(|c: char| c.is_control() && c != '\x1b');
-        if trimmed.starts_with('\x1b') && trimmed.len() < t.len() {
-            rest = trimmed;
-            continue;
-        }
-        // A line of only spaces/tabs/control echoes followed by a
-        // newline is blank too.
-        let blank_line = trimmed
-            .find('\n')
-            .filter(|&i| {
-                trimmed[..i]
-                    .chars()
-                    .all(|c| c == ' ' || c == '\t' || (c.is_control() && c != '\x1b'))
-            })
-            .map(|i| &trimmed[i + 1..]);
-        match blank_line {
-            Some(next) => rest = next,
-            None => return trimmed.to_string(),
-        }
-    }
-}
-
-async fn console_session_output(session: &Arc<ConsoleSession>, chunk: String) {
+async fn console_session_output(session: &ConsoleSession, chunk: String) {
     if chunk.is_empty() { return; }
-    {
-        let mut buf = session.buffer.lock().await;
-        buf.push_str(&chunk);
-        if buf.len() > CONSOLE_BUFFER_CAP {
-            let cut = buf.len() - CONSOLE_BUFFER_CAP;
-            let cut = (cut..buf.len()).find(|i| buf.is_char_boundary(*i)).unwrap_or(buf.len());
-            buf.drain(..cut);
-        }
-    }
-    let mut subs = session.subscribers.lock().await;
-    subs.retain(|tx| tx.send(chunk.clone()).is_ok());
+    // The history stays locked while sending: a console that is just being
+    // opened gets this chunk either in its replay or live, never both.
+    let mut history = session.history.lock().await;
+    history.push(&chunk);
+    session.subscribers.lock().await.retain(|sub| sub.tx.send(chunk.clone()).is_ok());
 }
 
+/// Read a console's output until it ends.
+async fn pump_console(
+    session: Arc<ConsoleSession>,
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    mut filter: impl FnMut(&str) -> String,
+) {
+    let mut buf = [0u8; 4096];
+    let mut text = Utf8Stream::default();
+    while let Ok(n) = from.read(&mut buf).await {
+        if n == 0 { break; }
+        let chunk = filter(&text.feed(&buf[..n]));
+        console_session_output(&session, chunk).await;
+    }
+    let chunk = filter(&text.finish());
+    console_session_output(&session, chunk).await;
+}
+
+/// The program or the VM behind a console is gone.
+async fn end_console_session(session: &Arc<ConsoleSession>, target: &str, keep_screen: bool) {
+    session.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Lets go of the port or PTY now, not when the last console closes.
+    *session.stdin.lock().await = Box::new(tokio::io::sink());
+    let mut history = session.history.lock().await.clone();
+    if !keep_screen { history.program_ended(); }
+    if history.printed() > 0 {
+        let cols = *session.cols.lock().await;
+        console_retained().lock().await.insert((session.owner.clone(), target.to_string()), (history, cols));
+    }
+    console_session_output(session, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
+    let mut map = console_sessions().lock().await;
+    if map.get(target).is_some_and(|cur| Arc::ptr_eq(cur, session)) {
+        map.remove(target);
+    }
+}
 
 /// Kill lxc-console processes not owned by a live session. Orphans from
 /// a previous daemon run keep the container TTY locked; lxc-console is
@@ -2591,55 +2620,50 @@ fn process_tree_pids(root: u32) -> Vec<u32> {
     seen
 }
 
-async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String) {
-    if let Some(vid_str) = target.strip_prefix("serial:") {
-        let Ok(vid) = vid_str.parse::<u32>() else { return };
-        let sock_path = vm_serial_path(vid);
-        let (mut ws_tx, mut ws_rx) = ws.split();
-        #[cfg(not(unix))]
-        {
-            let _ = ws_tx.send(Message::Text(format!("Serial0 socket {} unavailable (Linux required).\r\n", sock_path.display()).into())).await;
-            let _ = &mut ws_rx;
-            return;
-        }
-        #[cfg(unix)]
-        {
-        let Ok(stream) = timely_core::kvm::connect_unix_async_timeout(&sock_path, std::time::Duration::from_secs(3)).await else {
-            let _ = ws_tx.send(Message::Text(format!("Serial0 socket {} unavailable (start VM {vid} first).\r\n", sock_path.display()).into())).await;
-            return;
-        };
-        let (mut sr, mut sw) = stream.into_split();
-        let mut to_ws = tokio::spawn(async move {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = sr.read(&mut buf).await {
-                if n == 0 || ws_tx.send(Message::Text(String::from_utf8_lossy(&buf[..n]).to_string().into())).await.is_err() {
-                    break;
-                }
-            }
-        });
-        let mut from_ws = tokio::spawn(async move {
-            while let Some(Ok(msg)) = ws_rx.next().await {
-                match msg {
-                    Message::Text(txt) => {
-                        if txt.starts_with("\x1btimely-resize:") {
-                            continue;
-                        }
-                        if sw.write_all(txt.as_bytes()).await.is_err() { break; }
-                    }
-                    Message::Binary(b) => { if sw.write_all(&b).await.is_err() { break; } }
-                    Message::Close(_) => break,
-                    _ => {}
-                }
-            }
-        });
-        tokio::select! {
-            _ = &mut to_ws => { from_ws.abort(); },
-            _ = &mut from_ws => { to_ws.abort(); },
-        }
-        return;
-        }
-    }
+type SerialPort = (Box<dyn tokio::io::AsyncRead + Send + Unpin>, Box<dyn tokio::io::AsyncWrite + Send + Unpin>);
 
+async fn open_serial(vid: u32) -> Result<SerialPort, String> {
+    let sock_path = vm_serial_path(vid);
+    #[cfg(unix)]
+    {
+        let stream = timely_core::kvm::connect_unix_async_timeout(&sock_path, std::time::Duration::from_secs(3)).await
+            .map_err(|_| format!("Serial0 socket {} unavailable (start VM {vid} first).", sock_path.display()))?;
+        let (from, to) = stream.into_split();
+        Ok((Box::new(from), Box::new(to)))
+    }
+    #[cfg(not(unix))]
+    Err(format!("Serial0 socket {} unavailable (Linux required).", sock_path.display()))
+}
+
+/// Counts an open console of the session's owner until it is dropped.
+struct OwnerAttached {
+    session: Arc<ConsoleSession>,
+    counted: bool,
+}
+
+impl Drop for OwnerAttached {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.counted || self.session.owner_attached.fetch_sub(1, SeqCst) != 1 || self.session.child_pid.is_some() {
+            return;
+        }
+        let session = self.session.clone();
+        let attach = session.active_attach();
+        tokio::spawn(async move {
+            tokio::time::sleep(SERIAL_LINGER).await;
+            if session.owner_attached.load(SeqCst) == 0 && session.active_attach() == attach {
+                session.close.notify_one();
+            }
+        });
+    }
+}
+
+async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String) {
+    let serial_vm = match target.strip_prefix("serial:").map(str::parse::<u32>) {
+        Some(Ok(id)) => Some(id),
+        Some(Err(_)) => return,
+        None => None,
+    };
     let shell_cmd = if let Some(peer_rest) = target.strip_prefix("peer:") {
         let Some((pnode, sub)) = peer_rest.split_once(':') else { return };
         let Ok(host) = peer_host_by_name(pnode) else { return };
@@ -2676,131 +2700,136 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     } else {
         format!("stty cols {cols} rows {rows} 2>/dev/null; exec /bin/bash -l")
     };
-    // Clear orphaned lxc-console holders before creating a session, so
-    // a daemon restart never leaves the TTY locked against us.
     let lxc_name = target.strip_prefix("lxc:").and_then(|ct| sanitize_tag(ct).ok());
-    {
-        let has_live = {
-            let map = console_sessions().lock().await;
-            map.get(&target).map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false)
-        };
-        if !has_live {
-            if let Some(name) = &lxc_name {
-                reap_orphan_lxc_consoles(Some(name)).await;
-            }
+    // One at a time: two consoles opened at once must share one session.
+    static OPENING: Mutex<()> = Mutex::const_new(());
+    let opening = OPENING.lock().await;
+    let existing = console_sessions().lock().await.get(&target).cloned()
+        .filter(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst));
+    // A serial session outlives its owner's console for a while. Another
+    // user who comes then starts an own one, without what was on the screen.
+    let existing = match existing {
+        Some(sess) if serial_vm.is_some()
+            && sess.owner != viewer
+            && sess.owner_attached.load(std::sync::atomic::Ordering::SeqCst) == 0 =>
+        {
+            sess.close.notify_one();
+            None
         }
-    }
-    // Reuse the persistent session for this target when it is alive.
-    let existing = {
-        let map = console_sessions().lock().await;
-        map.get(&target).cloned()
+        other => other,
     };
-    let mut created_new = false;
+    let created_new = existing.is_none();
     let session = match existing {
-        Some(sess) if sess.alive.load(std::sync::atomic::Ordering::SeqCst) => sess,
-        _ => {
-            let mut cmd = tokio::process::Command::new("script");
-            cmd.args(["-qfc", &shell_cmd, "/dev/null"]);
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .env("TERM", "xterm-256color")
-                .env("COLUMNS", cols.to_string())
-                .env("LINES", rows.to_string());
-            let Ok(mut child) = cmd.spawn() else { return };
-            let child_pid = child.id();
-            let Some(stdin) = child.stdin.take() else { return };
-            let Some(mut stdout) = child.stdout.take() else { return };
-            let Some(mut stderr) = child.stderr.take() else { return };
-            // Scrollback is scoped to the user who owned the previous
+        Some(sess) => sess,
+        None => {
+            // History is scoped to the user who owned the previous
             // session: a fresh attach by anyone else starts empty.
-            let retained_key = (viewer.clone(), target.clone());
-            let (retained, retained_cols) = console_retained().lock().await.get(&retained_key).cloned().unwrap_or_else(|| (String::new(), cols));
-            let sess = Arc::new(ConsoleSession {
+            let (history, history_cols) = console_retained().lock().await
+                .get(&(viewer.clone(), target.clone())).cloned()
+                .unwrap_or_else(|| (ConsoleHistory::default(), cols));
+            let new_session = |stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>, child_pid: Option<u32>| Arc::new(ConsoleSession {
                 stdin: Mutex::new(stdin),
-                buffer: Mutex::new(retained),
+                history: Mutex::new(history),
                 subscribers: Mutex::new(Vec::new()),
                 child_pid,
+                container: lxc_name.clone().filter(|_| shell_cmd.contains("lxc-console")),
+                owner_attached: std::sync::atomic::AtomicUsize::new(0),
+                close: tokio::sync::Notify::new(),
                 alive: std::sync::atomic::AtomicBool::new(true),
                 owner: viewer.clone(),
-                cols: Mutex::new(retained_cols),
+                cols: Mutex::new(history_cols),
                 rows: Mutex::new(rows),
                 attach_gen: std::sync::atomic::AtomicU64::new(0),
                 last_redraw: Mutex::new(None),
                 last_resize: Mutex::new(None),
                 pending_resize: Mutex::new(None),
             });
-            created_new = true;
-            console_sessions().lock().await.insert(target.clone(), sess.clone());
-            let strip_banner = target.starts_with("lxc:") || target.contains(":lxc:");
-            {
-                let sess = sess.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let mut filter = ConsoleBannerFilter::new(strip_banner);
-                    while let Ok(n) = stdout.read(&mut buf).await {
-                        if n == 0 { break; }
-                        let chunk = filter.feed(&String::from_utf8_lossy(&buf[..n]));
-                        console_session_output(&sess, chunk).await;
+            let sess = if let Some(vid) = serial_vm {
+                match open_serial(vid).await {
+                    Ok((from, to)) => {
+                        let sess = new_session(to, None);
+                        let (sess2, target) = (sess.clone(), target.clone());
+                        tokio::spawn(async move {
+                            let detached = tokio::select! {
+                                _ = pump_console(sess2.clone(), from, |c| c.to_string()) => false,
+                                _ = sess2.close.notified() => true,
+                            };
+                            end_console_session(&sess2, &target, detached).await;
+                        });
+                        sess
                     }
-                });
-            }
-            {
-                let sess = sess.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    while let Ok(n) = stderr.read(&mut buf).await {
-                        if n == 0 { break; }
-                        let clean = sanitize_console_error(&String::from_utf8_lossy(&buf[..n]));
-                        console_session_output(&sess, clean).await;
+                    Err(e) => {
+                        drop(opening);
+                        let (mut ws_tx, _ws_rx) = ws.split();
+                        let _ = ws_tx.send(Message::Text(format!("{e}\r\n").into())).await;
+                        return;
                     }
-                });
-            }
-            {
-                let sess = sess.clone();
-                let target = target.clone();
-                let owner = sess.owner.clone();
-                tokio::spawn(async move {
-                    // Track descendants while alive so nothing (notably
-                    // lxc-console) is left holding the TTY after the
-                    // wrapper exits, e.g. on guest stop/restart.
-                    let root_pid = sess.child_pid;
-                    let mut tree: Vec<u32> = Vec::new();
-                    loop {
-                        if let Some(pid) = root_pid {
-                            for p in process_tree_pids(pid) {
-                                if !tree.contains(&p) { tree.push(p); }
+                }
+            } else {
+                // Clear orphaned lxc-console holders before creating a session, so
+                // a daemon restart never leaves the TTY locked against us.
+                if let Some(name) = &lxc_name {
+                    reap_orphan_lxc_consoles(Some(name)).await;
+                }
+                // No COLUMNS and LINES here: programs would believe them
+                // instead of the PTY and never follow a resize.
+                let mut cmd = tokio::process::Command::new("script");
+                cmd.args(["-qfc", &shell_cmd, "/dev/null"]);
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .env("TERM", "xterm-256color")
+                    .env_remove("COLUMNS")
+                    .env_remove("LINES");
+                let Ok(mut child) = cmd.spawn() else { return };
+                let child_pid = child.id();
+                let Some(stdin) = child.stdin.take() else { return };
+                let Some(stdout) = child.stdout.take() else { return };
+                let Some(stderr) = child.stderr.take() else { return };
+                let sess = new_session(Box::new(stdin), child_pid);
+                let mut banner = ConsoleBannerFilter::new(target.starts_with("lxc:") || target.contains(":lxc:"));
+                tokio::spawn(pump_console(sess.clone(), stdout, move |c| banner.feed(c)));
+                tokio::spawn(pump_console(sess.clone(), stderr, sanitize_console_error));
+                {
+                    let sess = sess.clone();
+                    let target = target.clone();
+                    tokio::spawn(async move {
+                        // Track descendants while alive so nothing (notably
+                        // lxc-console) is left holding the TTY after the
+                        // wrapper exits, e.g. on guest stop/restart.
+                        let root_pid = sess.child_pid;
+                        let mut tree: Vec<u32> = Vec::new();
+                        loop {
+                            if let Some(pid) = root_pid {
+                                for p in process_tree_pids(pid) {
+                                    if !tree.contains(&p) { tree.push(p); }
+                                }
+                            }
+                            match child.try_wait() {
+                                Ok(Some(_)) => break,
+                                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                                Err(_) => break,
                             }
                         }
-                        match child.try_wait() {
-                            Ok(Some(_)) => break,
-                            Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
-                            Err(_) => break,
+                        for pid in tree.iter().filter(|p| Some(**p) != root_pid) {
+                            if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                                let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+                            }
                         }
-                    }
-                    for pid in tree.iter().filter(|p| Some(**p) != root_pid) {
-                        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-                        }
-                    }
-                    sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
-                    {
-                        let buf = sess.buffer.lock().await.clone();
-                        if !buf.is_empty() {
-                            let w = *sess.cols.lock().await;
-                            console_retained().lock().await.insert((owner, target.clone()), (buf, w));
-                        }
-                    }
-                    console_session_output(&sess, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
-                    let mut map = console_sessions().lock().await;
-                    if map.get(&target).map(|cur| Arc::ptr_eq(cur, &sess)).unwrap_or(false) {
-                        map.remove(&target);
-                    }
-                });
-            }
+                        end_console_session(&sess, &target, false).await;
+                    });
+                }
+                sess
+            };
+            console_sessions().lock().await.insert(target.clone(), sess.clone());
             sess
         }
     };
+    if session.owner == viewer {
+        session.owner_attached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    drop(opening);
+    let _attached = OwnerAttached { session: session.clone(), counted: session.owner == viewer };
     // Only the user who owns the PTY may replay history, resize it or
     // type into it; everyone else who passed the same ACL is read-only.
     let is_owner = session.owner == viewer;
@@ -2810,7 +2839,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         0
     };
 
-    if created_new {
+    if created_new && serial_vm.is_none() {
         // Self-heal: a fresh session that dies immediately (stale TTY
         // holder, guest mid-restart) is reaped and retried once,
         // instead of showing the user a dead console.
@@ -2850,37 +2879,45 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // otherwise start clean and force the guest to redraw its prompt.
     let session_cols = *session.cols.lock().await;
     let width_fits = cols.saturating_add(8) >= session_cols;
-    let replay = if is_owner && width_fits {
-        trim_console_replay(&session.buffer.lock().await)
-    } else {
-        String::new()
+    let same_size = session_cols == cols && *session.rows.lock().await == rows;
+    let (replay, full_screen, had_replay, printed) = {
+        // Join while the history is locked, so nothing is missed or doubled.
+        let history = session.history.lock().await;
+        let replay = history.replay(is_owner && width_fits, is_owner && (same_size || serial_vm.is_some()));
+        session.subscribers.lock().await.push(ConsoleSubscriber { tx, attach: my_gen });
+        let had_replay = has_visible_text(&replay);
+        (replay, history.full_screen(), had_replay, history.printed())
     };
-    let had_replay = replay.chars().any(|c| c.is_alphanumeric());
-    if had_replay {
-        if ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
-    } else if is_owner {
-        // Clean first line: clear screen + home before the redraw below.
-        let _ = ws_tx.send(Message::Text("\x1b[H\x1b[2J".to_string().into())).await;
-    }
     if !is_owner {
+        let view = console_view_note(session_cols, *session.rows.lock().await);
         let note = format!(
-            "\x1b[33m[Anda hanya melihat - sesi console ini milik \"{owner}\". Ketikan Anda tidak akan terkirim.]\x1b[0m\r\n",
+            "{view}\x1b[33m[Anda hanya melihat - sesi console ini milik \"{owner}\". Ketikan Anda tidak akan terkirim.]\x1b[0m\r\n",
             owner = session.owner
         );
         if ws_tx.send(Message::Text(note.into())).await.is_err() { return; }
+    } else if !had_replay {
+        // Clean first line: clear screen + home before the redraw below.
+        let _ = ws_tx.send(Message::Text("\x1b[H\x1b[2J".to_string().into())).await;
     }
-    session.subscribers.lock().await.push(tx);
+    if !replay.is_empty() && ws_tx.send(Message::Text(replay.into())).await.is_err() { return; }
     if is_owner {
-        let dims_changed = *session.cols.lock().await != cols || *session.rows.lock().await != rows;
-        *session.cols.lock().await = cols;
-        *session.rows.lock().await = rows;
-        if dims_changed {
-            if let Some(pid) = session.child_pid {
-                resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
+        // Sizes that an earlier attach still wanted no longer count.
+        *session.pending_resize.lock().await = None;
+        // A container's console may still have the size of an earlier one.
+        if created_new || *session.cols.lock().await != cols || *session.rows.lock().await != rows {
+            session.resize(cols, rows).await;
+        } else {
+            session.tell_viewers().await;
+            if full_screen {
+                // The replay may lack what was drawn long ago.
+                let sess = session.clone();
+                tokio::spawn(async move { sess.nudge_redraw().await });
             }
         }
     }
-    let redraw_allowed = {
+    // A full-screen program was asked to redraw above, and must never get
+    // the keys that are sent below. A serial port has no size to change.
+    let redraw_allowed = !full_screen && session.child_pid.is_some() && {
         let mut last = session.last_redraw.lock().await;
         let ok = last.map(|t| t.elapsed() > std::time::Duration::from_secs(30)).unwrap_or(true);
         if ok { *last = Some(std::time::Instant::now()); }
@@ -2894,22 +2931,19 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
         // and pagers, ignored at login prompts).
         let sess = session.clone();
         let target_is_lxc = target.starts_with("lxc:") || target.contains(":lxc:");
-        // Baseline: only output arriving AFTER this attach counts as a
-        // redraw. The retained buffer may hold wide-desktop history
-        // that we deliberately did not replay to this narrow terminal.
-        let baseline = session.buffer.lock().await.len();
         tokio::spawn(async move {
-            let grew = |buf: &str| buf.len() > baseline && buf[baseline.min(buf.len())..].chars().any(|c| c.is_alphanumeric());
+            // Only output arriving AFTER this attach counts as a redraw.
+            // The history may hold wide-desktop lines that we
+            // deliberately did not replay to this narrow terminal.
+            let answered = || async {
+                let history = sess.history.lock().await;
+                history.printed() > printed || history.full_screen()
+            };
             tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-            if grew(&sess.buffer.lock().await) { return; }
-            if let Some(pid) = sess.child_pid {
-                resize_pty_tree(pid, cols.clamp(20, 300), rows.saturating_sub(1).clamp(10, 120));
-                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                resize_pty_tree(pid, cols.clamp(20, 300), rows.clamp(10, 120));
-            }
+            if answered().await { return; }
+            sess.nudge_redraw().await;
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            let meaningful = grew(&sess.buffer.lock().await);
-            if !meaningful {
+            if !answered().await {
                 let mut stdin = sess.stdin.lock().await;
                 let _ = stdin.write_all(&[0x0c]).await;
                 let _ = stdin.flush().await;
@@ -2922,7 +2956,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 // only: a host shell redraws on SIGWINCH/Ctrl+L, and
                 // an Enter there is exactly the repeating-prompt
                 // spam seen on phones.
-                if target_is_lxc && !grew(&sess.buffer.lock().await) {
+                if target_is_lxc && !answered().await {
                     let mut stdin = sess.stdin.lock().await;
                     let _ = stdin.write_all(&[0x15, b'\r']).await;
                     let _ = stdin.flush().await;
@@ -2949,9 +2983,9 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                         // Only the newest owner attach may resize; a
                         // stale desktop tab must not fight the phone.
                         if !is_active(&sess_in) { continue; }
-                        if let (Some((cs, rs)), Some(pid)) = (dim.trim().split_once('x'), sess_in.child_pid) {
+                        if let Some((cs, rs)) = dim.trim().split_once('x') {
                             if let (Ok(c), Ok(r)) = (cs.parse::<u16>(), rs.parse::<u16>()) {
-                                let (c, r) = (c.clamp(20, 300), r.clamp(10, 120));
+                                let (c, r) = console_size(c, r);
                                 if *sess_in.cols.lock().await == c && *sess_in.rows.lock().await == r {
                                     continue;
                                 }
@@ -2980,10 +3014,8 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                                             let pend = sess2.pending_resize.lock().await.take();
                                             if let Some((c, r)) = pend {
                                                 if *sess2.cols.lock().await == c && *sess2.rows.lock().await == r { return; }
-                                                *sess2.cols.lock().await = c;
-                                                *sess2.rows.lock().await = r;
                                                 *sess2.last_resize.lock().await = Some(std::time::Instant::now());
-                                                if let Some(pid) = sess2.child_pid { resize_pty_tree(pid, c, r); }
+                                                sess2.resize(c, r).await;
                                             }
                                         });
                                     }
@@ -2992,9 +3024,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                                 *last = Some(now);
                                 drop(last);
                                 *sess_in.pending_resize.lock().await = None;
-                                *sess_in.cols.lock().await = c;
-                                *sess_in.rows.lock().await = r;
-                                resize_pty_tree(pid, c, r);
+                                sess_in.resize(c, r).await;
                             }
                         }
                         continue;
@@ -6991,33 +7021,6 @@ mod console_banner_tests {
     fn inactive_filter_passes_everything() {
         let mut f = ConsoleBannerFilter::new(false);
         assert_eq!(f.feed("Connected to tty 0\r\n"), "Connected to tty 0\r\n");
-    }
-}
-
-#[cfg(test)]
-mod console_replay_tests {
-    use super::trim_console_replay;
-
-    #[test]
-    fn replay_starts_at_first_real_line() {
-        assert_eq!(trim_console_replay("\r\n\r\ntester login: "), "tester login: ");
-        assert_eq!(trim_console_replay("\n  \n\t\r\nroot@tester:~# "), "root@tester:~# ");
-        assert_eq!(trim_console_replay("tester login: "), "tester login: ");
-        assert_eq!(trim_console_replay("\r\n"), "");
-        assert_eq!(trim_console_replay("\x1b[?25h\r\ntester login: "), "tester login: ");
-        assert_eq!(trim_console_replay("\x1b[H\x1b[2J\r\n\x1b[0mroot@tester:~# "), "root@tester:~# ");
-        assert_eq!(trim_console_replay("old wide output\r\n\x1b[H\x1b[2J\r\n\r\ntester login: "), "tester login: ");
-        assert_eq!(trim_console_replay("cmd\r\nout\r\n\r\n\r\nroot@tester:~# "), "cmd\r\nout\r\nroot@tester:~# ");
-        // Byte-exact live getty stream captured from lxc-console:
-        // Ctrl+L echo, then Ctrl+U+Enter answer.
-        assert_eq!(
-            trim_console_replay("\x0c\x08 \x08\r\r\r\r\ngettyprobe login: "),
-            "gettyprobe login: "
-        );
-        assert_eq!(
-            trim_console_replay("old\r\n\x08 \x08\r\r\r\r\ntester login: "),
-            "old\r\ntester login: "
-        );
     }
 }
 

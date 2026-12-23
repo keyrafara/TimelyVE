@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod backup;
 pub mod cluster;
+pub mod console;
 mod ct_volumes;
 pub mod enterprise;
 pub mod esxi;
