@@ -978,7 +978,9 @@ async fn drop_taken_over_guest(ha: &HaResource, nodes: &[ClusterNode], token: &s
     let ct_dir = Path::new("/var/lib/lxc").join(&ha.ct_name);
     let is_ct = ha.resource_type == "ct";
     let settings = if is_ct { ct_dir.join("config") } else { vm_config_path(ha.vmid) };
-    if (is_ct && ha.ct_name.is_empty()) || !settings.exists() {
+    // New ones belong to a guest that is just moving here.
+    let is_old = fs::metadata(&settings).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 600));
+    if (is_ct && ha.ct_name.is_empty()) || !is_old {
         return;
     }
     let Some(owner) = nodes.iter().find(|n| n.name == ha.owner_node) else { return };
