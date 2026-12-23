@@ -531,6 +531,28 @@ pub fn update_pool(id: &str, req: UpdatePoolRequest) -> Result<StoragePool, Stri
     Ok(out)
 }
 
+/// Guests and schedules that need a storage.
+fn users_of_pool(pool: &StoragePool) -> Vec<String> {
+    let mut out = Vec::new();
+    let dir = pool.mountpoint.trim_end_matches('/');
+    let is_inside = |path: &str| !dir.is_empty() && dir.starts_with('/') && Path::new(path).starts_with(dir);
+    for vm in crate::kvm::list_vms().unwrap_or_default() {
+        let extra = (0..vm.config.extra_disks.len()).any(|i| crate::kvm::extra_disk_storage_and_bus(&vm.config, i).0 == pool.id);
+        if vm.config.storage == pool.id || extra {
+            out.push(format!("VM {} ({})", vm.config.id, vm.config.name));
+        }
+    }
+    for ct in crate::lxc::list_containers().unwrap_or_default() {
+        if is_inside(&ct.rootfs_path) || ct.mp_volumes.iter().any(|v| v.split('|').nth(1).is_some_and(is_inside)) {
+            out.push(format!("CT {}", ct.name));
+        }
+    }
+    for s in crate::backup::list_schedules().iter().filter(|s| s.target_storage == pool.id) {
+        out.push(format!("backup schedule {}", s.id));
+    }
+    out
+}
+
 pub fn delete_pool(id: &str) -> Result<(), String> {
     if id == "local" {
         return Err("Cannot delete built-in 'local' pool".into());
