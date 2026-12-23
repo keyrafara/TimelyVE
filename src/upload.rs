@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn only_complete_uploads_appear_and_nothing_is_overwritten() {
-        let dir = std::env::temp_dir().join(format!("cero-upload-{}", crate::auth::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("timely-upload-{}", crate::auth::random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
         let ok = |parts: &[&str]| stream::iter(parts.iter().map(|p| Ok::<_, String>(p.to_string())).collect::<Vec<_>>());
 

@@ -12,8 +12,8 @@ use tokio::task::AbortHandle;
 
 static TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const TASKS_DIR: &str = "/var/log/cero-ve/tasks";
-const TASKS_INDEX: &str = "/var/log/cero-ve/tasks/index.json";
+const TASKS_DIR: &str = "/var/log/timely/tasks";
+const TASKS_INDEX: &str = "/var/log/timely/tasks/index.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEntry {

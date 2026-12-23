@@ -6,7 +6,7 @@
 //! Java 10000-10500, Bedrock UDP 10501-10600), DNAT + FORWARD accept +
 //! MASQUERADE. SSH gets a 2201-style sequential allocation.
 //!
-//! Managed rules persist in /etc/cero-ve/nat-gateway.json and are re-applied
+//! Managed rules persist in /etc/timely/nat-gateway.json and are re-applied
 //! by the daemon on startup, so they survive reboot. Pre-existing DNAT rules
 //! not created here (e.g. Batam shaq-guest-fw 2201/80/443/8080/3000) are
 //! shown as "external" and never modified.
@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
-const CONFIG_FILE: &str = "/etc/cero-ve/nat-gateway.json";
+const CONFIG_FILE: &str = "/etc/timely/nat-gateway.json";
 const COMMENT_PREFIX: &str = "timely-nat:";
 /// Ports that must never be forwarded (panel itself).
 const RESERVED_PORTS: [u16; 1] = [8006];
@@ -97,7 +97,7 @@ fn load_rules() -> Vec<NatRule> {
 }
 
 fn save_rules(rules: &[NatRule]) -> Result<(), String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let tmp = format!("{CONFIG_FILE}.tmp");
     let body = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
     fs::write(&tmp, body).map_err(|e| format!("write nat config: {e}"))?;

@@ -8,9 +8,9 @@ set -euo pipefail
 # shellcheck source=installer/image-secrets.sh
 . "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
 
-VERSION="${1:-1.0.5+timely}"
+VERSION="${1:-1.0.6+timely}"
 DEB_PATH="${2:-build/timely-cloud_${VERSION}_amd64.deb}"
-INSTALLER_BIN="${3:-target/release/cero-installer}"
+INSTALLER_BIN="${3:-target/release/timely-installer}"
 OUT_DIR="${4:-build}"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -142,20 +142,20 @@ rm -f /tmp/timely-cloud.deb
 cat > /usr/local/sbin/timely-firstboot <<'FB'
 #!/bin/sh
 set -eu
-mkdir -p /etc/cero-ve/tls
-if [ ! -f /etc/cero-ve/tls/cert.pem ]; then
+mkdir -p /etc/timely/tls
+if [ ! -f /etc/timely/tls/cert.pem ]; then
   HN=$(hostname -s 2>/dev/null || echo timelycloud)
   IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   SAN="DNS:${HN},DNS:timelycloud,DNS:localhost,IP:127.0.0.1"
   [ -n "$IP" ] && SAN="${SAN},IP:${IP}"
   openssl req -x509 -newkey rsa:2048 -nodes \
-    -keyout /etc/cero-ve/tls/key.pem -out /etc/cero-ve/tls/cert.pem \
+    -keyout /etc/timely/tls/key.pem -out /etc/timely/tls/cert.pem \
     -days 3650 -subj "/CN=${HN}/O=Timely Cloud/OU=Timely Cloud" \
     -addext "subjectAltName=${SAN}" >/dev/null 2>&1
-  chown -R cero:cero /etc/cero-ve/tls || true
-  chmod 0600 /etc/cero-ve/tls/key.pem; chmod 0644 /etc/cero-ve/tls/cert.pem
+  chown -R timely-proxy:timely-proxy /etc/timely/tls || true
+  chmod 0600 /etc/timely/tls/key.pem; chmod 0644 /etc/timely/tls/cert.pem
 fi
-/usr/sbin/cero-banner >/dev/null 2>&1 || true
+/usr/sbin/timely-banner >/dev/null 2>&1 || true
 FB
 chmod 0755 /usr/local/sbin/timely-firstboot
 cat > /etc/systemd/system/timely-firstboot.service <<'UNIT'
@@ -163,7 +163,7 @@ cat > /etc/systemd/system/timely-firstboot.service <<'UNIT'
 Description=Timely Cloud first-boot TLS + console banner
 After=network-online.target timely-dhcp.service
 Wants=network-online.target
-Before=cero-proxy.service cero-banner.service
+Before=timely-proxy.service timely-banner.service
 
 [Service]
 Type=oneshot
@@ -187,8 +187,8 @@ rm -f "${BASE_ROOT}/etc/resolv.conf" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-pr
 
 echo "=== [2/4] Compressing base image ==="
 scrub_image_secrets "$BASE_ROOT"
-mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend -quiet
-assert_image_has_no_secrets "${ISO_ROOT}/live/cero-ve-base.squashfs"
+mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/timely-base.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_secrets "${ISO_ROOT}/live/timely-base.squashfs"
 rm -rf "$BASE_ROOT" || true
 
 echo "=== [3/4] Bootstrapping live installer environment ==="
@@ -212,15 +212,15 @@ rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 CHROOT_LIVE
 umount_chroot "$LIVE_ROOT"
 
-install -m 0755 "$INSTALLER_BIN" "${LIVE_ROOT}/usr/bin/cero-installer"
+install -m 0755 "$INSTALLER_BIN" "${LIVE_ROOT}/usr/bin/timely-installer"
 cat > "${LIVE_ROOT}/usr/local/bin/timely-installer-launch" <<'EOF'
 #!/bin/sh
 export TERM=xterm-256color
 if grep -q 'timely.rescue' /proc/cmdline; then
-  echo "Timely Cloud rescue shell. Installer image: /run/live/medium/live/cero-ve-base.squashfs"
+  echo "Timely Cloud rescue shell. Installer image: /run/live/medium/live/timely-base.squashfs"
   exec /bin/bash -l
 fi
-exec /usr/bin/cero-installer
+exec /usr/bin/timely-installer
 EOF
 chmod 0755 "${LIVE_ROOT}/usr/local/bin/timely-installer-launch"
 

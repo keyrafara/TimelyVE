@@ -1,0 +1,11 @@
+[Unit]
+Description=Update Timely Cloud Console Login Banner (/etc/issue)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/timely-banner
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=Timely Cloud Non-Root Web UI & API Proxy (Proxmox pveproxy equivalent)
+After=network-online.target timely-daemon.service
+Wants=network-online.target timely-daemon.service
+
+[Service]
+Type=simple
+User=timely-proxy
+Group=timely-proxy
+EnvironmentFile=-/etc/default/timely
+ExecStart=/usr/bin/timely-proxy
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -6,15 +6,15 @@
 # created by the installer or on first boot.
 
 # Per-machine secrets, relative to the image root.
-IMAGE_SECRET_RE='^etc/ssh/ssh_host_.*|^etc/cero-ve/(admin\.conf|tls/(cert|key)\.pem)$'
+IMAGE_SECRET_RE='^etc/ssh/ssh_host_.*|^etc/timely/(admin\.conf|tls/(cert|key)\.pem)$'
 
 # scrub_image_secrets <rootfs>: remove per-machine secrets before packing.
 scrub_image_secrets() {
   local root="$1"
   rm -f "${root}"/etc/ssh/ssh_host_* \
-    "${root}/etc/cero-ve/admin.conf" \
-    "${root}/etc/cero-ve/tls/cert.pem" \
-    "${root}/etc/cero-ve/tls/key.pem"
+    "${root}/etc/timely/admin.conf" \
+    "${root}/etc/timely/tls/cert.pem" \
+    "${root}/etc/timely/tls/key.pem"
 }
 
 # assert_image_has_no_secrets <image.squashfs>: fail the build when the

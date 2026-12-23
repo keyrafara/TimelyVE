@@ -150,23 +150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cero-ve"
-version = "1.0.5"
-dependencies = [
- "argon2",
- "axum",
- "crossterm",
- "futures-util",
- "ratatui",
- "ring",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,6 +1109,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "timelyve"
+version = "1.0.6"
+dependencies = [
+ "argon2",
+ "axum",
+ "crossterm",
+ "futures-util",
+ "ratatui",
+ "ring",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

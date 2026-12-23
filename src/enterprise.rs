@@ -6,8 +6,8 @@ use std::process::Command;
 use crate::cluster::load_cluster;
 use crate::kvm::sanitize_tag;
 
-const REALMS_FILE: &str = "/etc/cero-ve/realms.json";
-const ACME_FILE: &str = "/etc/cero-ve/acme.json";
+const REALMS_FILE: &str = "/etc/timely/realms.json";
+const ACME_FILE: &str = "/etc/timely/acme.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthRealm {
@@ -325,13 +325,13 @@ pub fn create_cephfs(name: &str) -> Result<String, String> {
          chmod 600 /etc/ceph/admin.secret; \
          MON_HOST=$(awk -F= '/^[[:space:]]*mon host[[:space:]]*=/{{gsub(/[[:space:]]/,\"\",$2); print $2; exit}}' /etc/ceph/ceph.conf); \
          [ -n \"$MON_HOST\" ] || MON_HOST=$(hostname -I | awk '{{print $1}}'); \
-         mkdir -p /mnt/cero-cephfs/{clean}; \
-         (mount -t ceph \"admin@.{clean}=/\" /mnt/cero-cephfs/{clean} -o \"mon_addr=${{MON_HOST}},secretfile=/etc/ceph/admin.secret\" \
-          || mount -t ceph \"${{MON_HOST}}:/\" /mnt/cero-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret,fs={clean}\" \
-          || mount -t ceph \"${{MON_HOST}}:6789:/\" /mnt/cero-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret\" \
-          || mount -t ceph \":/\" /mnt/cero-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret\" \
-          || ceph-fuse -r / /mnt/cero-cephfs/{clean}); \
-         mountpoint -q /mnt/cero-cephfs/{clean} || {{ echo 'CephFS mount failed at /mnt/cero-cephfs/{clean}' >&2; exit 1; }}"
+         mkdir -p /mnt/timely-cephfs/{clean}; \
+         (mount -t ceph \"admin@.{clean}=/\" /mnt/timely-cephfs/{clean} -o \"mon_addr=${{MON_HOST}},secretfile=/etc/ceph/admin.secret\" \
+          || mount -t ceph \"${{MON_HOST}}:/\" /mnt/timely-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret,fs={clean}\" \
+          || mount -t ceph \"${{MON_HOST}}:6789:/\" /mnt/timely-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret\" \
+          || mount -t ceph \":/\" /mnt/timely-cephfs/{clean} -o \"name=admin,secretfile=/etc/ceph/admin.secret\" \
+          || ceph-fuse -r / /mnt/timely-cephfs/{clean}); \
+         mountpoint -q /mnt/timely-cephfs/{clean} || {{ echo 'CephFS mount failed at /mnt/timely-cephfs/{clean}' >&2; exit 1; }}"
     );
     let out = Command::new("bash")
         .args(["-c", &script])
@@ -343,7 +343,7 @@ pub fn create_cephfs(name: &str) -> Result<String, String> {
     let _ = crate::storage_pools::add_pool(crate::storage_pools::AddPoolRequest {
         id: format!("cephfs-{clean}"),
         kind: "cephfs".into(),
-        target: format!("/mnt/cero-cephfs/{clean}"),
+        target: format!("/mnt/timely-cephfs/{clean}"),
         content: Some("iso, vztmpl, backups".into()),
         username: None,
         password: None,
@@ -750,7 +750,7 @@ pub async fn renew_acme_cert() -> Result<String, String> {
         domain.into(),
     ];
     if cfg.challenge_type == "dns-01" {
-        let cred_file = "/etc/cero-ve/acme-dns.ini";
+        let cred_file = "/etc/timely/acme-dns.ini";
         match cfg.dns_provider.trim().to_lowercase().as_str() {
             "cloudflare" => {
                 crate::auth::write_secret_file(std::path::Path::new(cred_file), &format!("dns_cloudflare_api_token = {}\n", cfg.dns_api_token.trim()))?;
@@ -796,18 +796,18 @@ pub async fn renew_acme_cert() -> Result<String, String> {
     }
     let cert_dir = cfg.domain.trim().trim_start_matches("*.");
     let live = format!("/etc/letsencrypt/live/{cert_dir}");
-    let _ = fs::create_dir_all("/etc/cero-ve/tls");
-    fs::copy(format!("{live}/fullchain.pem"), "/etc/cero-ve/tls/cert.pem")
+    let _ = fs::create_dir_all("/etc/timely/tls");
+    fs::copy(format!("{live}/fullchain.pem"), "/etc/timely/tls/cert.pem")
         .map_err(|e| format!("copy cert failed: {e}"))?;
-    fs::copy(format!("{live}/privkey.pem"), "/etc/cero-ve/tls/key.pem")
+    fs::copy(format!("{live}/privkey.pem"), "/etc/timely/tls/key.pem")
         .map_err(|e| format!("copy key failed: {e}"))?;
     let _ = Command::new("chown")
-        .args(["-R", "cero:cero", "/etc/cero-ve/tls"])
+        .args(["-R", "timely-proxy:timely-proxy", "/etc/timely/tls"])
         .status();
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let _ = tokio::process::Command::new("systemctl")
-            .args(["restart", "--no-block", "cero-proxy"])
+            .args(["restart", "--no-block", "timely-proxy"])
             .status()
             .await;
     });

@@ -1,8 +1,10 @@
 * text=auto eol=lf
 *.sh text eol=lf
 postinst text eol=lf
-cero-ve-apply-brand text eol=lf
-cero-ve-hosts-sync text eol=lf
+preinst text eol=lf
+postrm text eol=lf
+migrate text eol=lf
+setup text eol=lf
 control text eol=lf
 *.sources text eol=lf
 *.conf text eol=lf

@@ -9,7 +9,7 @@ use crate::kvm::{
 use crate::workdir::{MountedVolume, RemoveOnDrop, WorkDir};
 use crate::storage::sanitize_filename;
 
-const SCHEDULES_FILE: &str = "/etc/cero-ve/backup-schedules.json";
+const SCHEDULES_FILE: &str = "/etc/timely/backup-schedules.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupSchedule {
@@ -869,10 +869,10 @@ pub async fn create_vm_backup_opts(
 
     let ts = now_secs();
     let (flag, ext) = if compression == "gzip" { ("-z", "tar.gz") } else { ("--zstd", "tar.zst") };
-    let archive_name = format!("cero-backup-vm-{id}-{ts}.{ext}");
+    let archive_name = format!("timely-backup-vm-{id}-{ts}.{ext}");
     let archive_path = bdir.join(&archive_name);
 
-    let stage = WorkDir::new(&format!("cero-bak-vm-{id}"))?;
+    let stage = WorkDir::new(&format!("timely-bak-vm-{id}"))?;
     for sub in ["vms", "images"] {
         fs::create_dir(stage.path().join(sub)).map_err(|e| e.to_string())?;
     }
@@ -1042,35 +1042,35 @@ pub async fn create_ct_backup_opts(
     let mut raw_mps: Vec<(String, String)> = Vec::new();
     for l in lxc_cfg.lines() {
         let t = l.trim();
-        if t == "# cero-protection: 1" {
+        if t == "# timely-protection: 1" {
             protection = true;
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-ctid:") {
+        if let Some(rest) = t.strip_prefix("# timely-ctid:") {
             ctid_opt = rest.trim().parse::<u32>().ok();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-tags:") {
+        if let Some(rest) = t.strip_prefix("# timely-tags:") {
             tags = rest.trim().to_string();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-dns:") {
+        if let Some(rest) = t.strip_prefix("# timely-dns:") {
             dns = rest.trim().to_string();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-searchdomain:") {
+        if let Some(rest) = t.strip_prefix("# timely-searchdomain:") {
             searchdomain = rest.trim().to_string();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-order:") {
+        if let Some(rest) = t.strip_prefix("# timely-order:") {
             startup_order = rest.trim().to_string();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-vlan:") {
+        if let Some(rest) = t.strip_prefix("# timely-vlan:") {
             vlan = rest.trim().to_string();
             continue;
         }
-        if let Some(rest) = t.strip_prefix("# cero-rate:") {
+        if let Some(rest) = t.strip_prefix("# timely-rate:") {
             rate = rest.trim().to_string();
             continue;
         }
@@ -1156,7 +1156,7 @@ pub async fn create_ct_backup_opts(
         if protection { "protection: 1\n" } else { "" },
         if !tags.is_empty() { format!("tags: {tags}\n") } else { String::new() },
         if !dns.is_empty() { format!("nameserver: {dns}\n") } else { String::new() },
-        if let Some(cid) = ctid_opt { format!("# cero-ctid: {cid}\n") } else { String::new() }
+        if let Some(cid) = ctid_opt { format!("# timely-ctid: {cid}\n") } else { String::new() }
     );
     if !searchdomain.is_empty() {
         pct_conf.push_str(&format!("searchdomain: {searchdomain}\n"));
@@ -1188,7 +1188,7 @@ pub async fn create_ct_backup_opts(
     let archive_name = format!("vzdump-lxc-{clean}-{ts}.{ext}");
     let archive_path = bdir.join(&archive_name);
 
-    let meta_stage = WorkDir::new(&format!("cero-ctbak-{clean}"))?;
+    let meta_stage = WorkDir::new(&format!("timely-ctbak-{clean}"))?;
     let vz_dir = meta_stage.path().join("etc/vzdump");
     fs::create_dir_all(&vz_dir).map_err(|e| e.to_string())?;
     fs::write(vz_dir.join("pct.conf"), pct_conf).map_err(|e| e.to_string())?;
@@ -1330,14 +1330,14 @@ pub async fn restore_backup_opts_ext(
             return Err("Encrypted backup requires Backup Encryption Key configured under Datacenter -> Backup".into());
         }
         let stem_base = clean.trim_end_matches(".enc");
-        let tmp_dec = PathBuf::from(format!("/var/tmp/cero-dec-{}-{}.tmp", now_secs(), std::process::id()));
+        let tmp_dec = PathBuf::from(format!("/var/tmp/timely-dec-{}-{}.tmp", now_secs(), std::process::id()));
         let out = tokio::process::Command::new("openssl")
-            .env("CERO_BAK_KEY", pass.trim())
+            .env("TIMELY_BAK_KEY", pass.trim())
             .args([
                 "enc", "-d", "-aes-256-cbc", "-pbkdf2",
                 "-in", &archive_path.to_string_lossy(),
                 "-out", &tmp_dec.to_string_lossy(),
-                "-pass", "env:CERO_BAK_KEY",
+                "-pass", "env:TIMELY_BAK_KEY",
             ])
             .output()
             .await
@@ -1398,13 +1398,71 @@ async fn check_restored_image(image: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn read_vm_config(path: &Path) -> Option<crate::kvm::VmConfig> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ArchiveKind {
+    Vm,
+    RawContainer,
+    /// vzdump layout or a plain root file system.
+    Container,
+}
+
+/// Tell archives apart by their first entries, not by name: files get
+/// renamed, and older versions named them differently.
+fn archive_kind(first_entries: &str) -> ArchiveKind {
+    let entries: Vec<&str> = first_entries.lines().map(|l| l.trim_start_matches("./")).filter(|l| !l.is_empty()).collect();
+    if entries.iter().any(|e| e.strip_prefix("vms/").is_some_and(|f| f.ends_with(".json"))) {
+        return ArchiveKind::Vm;
+    }
+    if let Some(top) = entries.first().and_then(|e| e.split('/').next()) {
+        let raw = entries.iter().any(|e| {
+            e.strip_prefix(top).is_some_and(|r| r == "/config" || r == "/rootfs" || r.starts_with("/rootfs/"))
+        });
+        if raw {
+            return ArchiveKind::RawContainer;
+        }
+    }
+    ArchiveKind::Container
+}
+
+async fn read_archive_kind(archive: &Path) -> Result<ArchiveKind, String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new("tar")
+        .args(["--quoting-style=literal", "-tf"])
+        .arg(archive)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("tar failed: {e}"))?;
+    let stdout = child.stdout.take().ok_or("tar without output")?;
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let mut first = String::new();
+    for _ in 0..20 {
+        match lines.next_line().await {
+            Ok(Some(l)) => {
+                first.push_str(&l);
+                first.push('\n');
+            }
+            _ => break,
+        }
+    }
+    if first.is_empty() {
+        return Err("The backup archive is empty or cannot be read".into());
+    }
+    Ok(archive_kind(&first))
+}
+
 async fn restore_vm_archive(
     archive_path: &Path,
     clean: &str,
     zflag: &str,
     opts: RestoreOptions,
 ) -> Result<(String, Option<u32>), String> {
-    let work = WorkDir::new("cero-vmrest")?;
+    let work = WorkDir::new("timely-vmrest")?;
     let stage = work.path();
     let out = tokio::process::Command::new("tar")
         .args([zflag, "--no-same-owner", "--no-same-permissions", "-xf"])
@@ -1419,13 +1477,13 @@ async fn restore_vm_archive(
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     reject_special_files(stage)?;
-    let mut cfg = fs::read_dir(stage.join("vms"))
+    let (cfg_file, mut cfg) = fs::read_dir(stage.join("vms"))
         .map(|entries| {
             entries
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-                .find_map(|p| serde_json::from_str::<crate::kvm::VmConfig>(&fs::read_to_string(p).ok()?).ok())
+                .find_map(|p| read_vm_config(&p).map(|c| (p, c)))
         })
         .ok()
         .flatten()
@@ -1441,6 +1499,10 @@ async fn restore_vm_archive(
         }
     }
     crate::kvm::sanitize_restored_config(&mut cfg, opts.trusted);
+    if crate::foreign::vm_needs_conversion(&cfg) {
+        crate::foreign::ensure_vm_file(&format!("Backup {clean}"), &cfg_file)?;
+        cfg.share_tag = read_vm_config(&cfg_file).and_then(|c| c.share_tag);
+    }
     if let Some(n) = opts.target_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         cfg.name = n.to_string();
     }
@@ -1587,9 +1649,9 @@ fn legacy_ct_archive_name(listing: &str) -> Result<String, String> {
     }
 }
 
-/// Early `cero-backup-ct-*` archives carry the raw LXC config, which can run
+/// Archives of very early versions carry the raw LXC config, which can run
 /// anything on the host, so only an Administrator may restore one.
-async fn restore_legacy_ct_archive(
+async fn restore_raw_ct_archive(
     archive_path: &Path,
     clean: &str,
     zflag: &str,
@@ -1618,7 +1680,7 @@ async fn restore_legacy_ct_archive(
     }
     // Unpack next to the target, so a broken archive leaves the old one alone.
     fs::create_dir_all("/var/lib/lxc").map_err(|e| e.to_string())?;
-    let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".cero-ctrest")?;
+    let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".timely-ctrest")?;
     let out = tokio::process::Command::new("tar")
         .args(["--numeric-owner", zflag, "-xf"])
         .arg(archive_path)
@@ -1631,6 +1693,7 @@ async fn restore_legacy_ct_archive(
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    crate::foreign::ensure_ct_file(&format!("Backup {clean}"), &work.path().join(&name).join("config"))?;
     if exists {
         fs::rename(&target, work.path().join(".replaced")).map_err(|e| format!("replace '{name}' failed: {e}"))?;
     }
@@ -1670,11 +1733,10 @@ async fn restore_backup_from_path(
     }
 
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
-    if clean.starts_with("cero-backup-vm-") {
-        return restore_vm_archive(&archive_path, &clean, zflag, opts).await;
-    }
-    if clean.starts_with("cero-backup-ct-") {
-        return restore_legacy_ct_archive(&archive_path, &clean, zflag, opts).await;
+    match read_archive_kind(&archive_path).await? {
+        ArchiveKind::Vm => return restore_vm_archive(&archive_path, &clean, zflag, opts).await,
+        ArchiveKind::RawContainer => return restore_raw_ct_archive(&archive_path, &clean, zflag, opts).await,
+        ArchiveKind::Container => {}
     }
 
     // Proxmox vzdump-lxc-*.tar.{zst,gz,xz} or generic LXC rootfs archive
@@ -1691,7 +1753,17 @@ async fn restore_backup_from_path(
     fs::create_dir_all(&ct_dir).map_err(|e| format!("mkdir ct dir failed: {e}"))?;
 
     // Peek Proxmox pct.conf early (usually first tar member) so we can extract directly into a sized .raw disk
-    let peek_pct = peek_vzdump_pct_conf(&archive_path).await;
+    let peek_pct = match peek_vzdump_pct_conf(&archive_path).await {
+        // Checked before anything is unpacked.
+        Some(conf) => match crate::foreign::current_ct_config(&format!("Backup {clean}"), conf) {
+            Ok(conf) => Some(conf),
+            Err(e) => {
+                let _ = fs::remove_dir(&ct_dir);
+                return Err(e);
+            }
+        },
+        None => None,
+    };
     let pct_size_gb = peek_pct.as_deref().and_then(parse_pct_rootfs_gb);
     let target_gb = opts.disk_gb.filter(|g| *g >= 1).or(pct_size_gb);
 
@@ -1699,7 +1771,7 @@ async fn restore_backup_from_path(
     let _ = fs::create_dir_all(&images_dir);
     let raw_img = images_dir.join(format!("ct-{ct_name}.raw"));
     let raw_str = raw_img.to_string_lossy().to_string();
-    let tmp_mnt = PathBuf::from(format!("/tmp/cero-restore-mnt-{ct_name}-{}", now_secs()));
+    let tmp_mnt = PathBuf::from(format!("/tmp/timely-restore-mnt-{ct_name}-{}", now_secs()));
     let tmp_mnt_str = tmp_mnt.to_string_lossy().to_string();
 
     // Try extracting directly into a sized sparse ext4 .raw loop image (falls back cleanly to dir rootfs)
@@ -1782,10 +1854,7 @@ async fn restore_backup_from_path(
     }
 
     let pct_conf_path = target_extract_dir.join("etc/vzdump/pct.conf");
-    let pct_raw = fs::read_to_string(&pct_conf_path)
-        .ok()
-        .or(peek_pct)
-        .unwrap_or_default();
+    let pct_raw = peek_pct.or_else(|| fs::read_to_string(&pct_conf_path).ok()).unwrap_or_default();
     if let Some(vz) = dir_inside(&target_extract_dir, "etc/vzdump") {
         let _ = fs::remove_dir_all(vz);
     }
@@ -1908,7 +1977,7 @@ async fn restore_backup_from_path(
             .lines()
             .filter(|l| {
                 let t = l.trim();
-                !t.starts_with("# cero-ctid:")
+                !t.starts_with("# timely-ctid:")
                     && !(0..=7usize).any(|idx| {
                         t.starts_with(&format!("lxc.net.{idx}.veth.pair"))
                             || t.starts_with(&format!("lxc.net.{idx}.hwaddr"))
@@ -1918,7 +1987,7 @@ async fn restore_backup_from_path(
             .collect();
         lines.retain(|l| !l.trim().starts_with("lxc.uts.name"));
         lines.push(format!("lxc.uts.name = {ct_name}"));
-        lines.push(format!("# cero-ctid: {cid}"));
+        lines.push(format!("# timely-ctid: {cid}"));
         for idx in 0..=7usize {
             if lines
                 .iter()
@@ -1947,7 +2016,7 @@ async fn restore_backup_from_path(
     }
     let restored_ctid = cfg
         .lines()
-        .find_map(|l| l.trim().strip_prefix("# cero-ctid:").and_then(|v| v.trim().parse::<u32>().ok()))
+        .find_map(|l| l.trim().strip_prefix("# timely-ctid:").and_then(|v| v.trim().parse::<u32>().ok()))
         .or(opts.target_id);
     fs::write(ct_dir.join("config"), cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
 
@@ -2086,7 +2155,7 @@ async fn peek_vzdump_pct_conf(archive_path: &Path) -> Option<String> {
 fn pack_dir_into_raw(src_dir: &Path, raw_img: &Path, size_gb: u64) -> Result<bool, String> {
     let raw_str = raw_img.to_string_lossy().to_string();
     let src_str = src_dir.to_string_lossy().to_string();
-    let tmp_mnt = format!("/tmp/cero-pack-mnt-{}", now_secs());
+    let tmp_mnt = format!("/tmp/timely-pack-mnt-{}", now_secs());
     let _ = fs::create_dir_all(&tmp_mnt);
     let _ = std::process::Command::new("modprobe").arg("loop").status();
     let alloc_gb = size_gb.clamp(1, 4096);
@@ -2197,7 +2266,7 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
 
     for line in pct_conf.lines() {
         let line = line.trim();
-        if let Some(rest) = line.strip_prefix("# cero-ctid:") {
+        if let Some(rest) = line.strip_prefix("# timely-ctid:") {
             ctid_hint = rest.trim().parse::<u32>().ok();
             continue;
         }
@@ -2285,7 +2354,7 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
                             if let Some(ip) = ip4 { extra_nets.push(format!("lxc.net.{idx}.ipv4.address = {ip}")); }
                             if let Some(gw) = gw4 { extra_nets.push(format!("lxc.net.{idx}.ipv4.gateway = {gw}")); }
                             if let Some(mac) = hw { extra_nets.push(format!("lxc.net.{idx}.hwaddr = {mac}")); }
-                            if let Some(tg) = tag_v { extra_nets.push(format!("# cero-net{idx}-vlan: {tg}")); }
+                            if let Some(tg) = tag_v { extra_nets.push(format!("# timely-net{idx}-vlan: {tg}")); }
                         }
                     }
                 }
@@ -2375,10 +2444,10 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push_str(&format!("lxc.net.0.hwaddr = {mac}\n"));
     }
     if let Some(v) = vlan_tag {
-        cfg.push_str(&format!("# cero-vlan: {v}\n"));
+        cfg.push_str(&format!("# timely-vlan: {v}\n"));
     }
     if let Some(r) = rate_mbps {
-        cfg.push_str(&format!("# cero-rate: {r}\n"));
+        cfg.push_str(&format!("# timely-rate: {r}\n"));
     }
     if let Some(sw) = swap_mb {
         cfg.push_str(&format!("lxc.cgroup2.memory.swap.max = {sw}M\n"));
@@ -2390,28 +2459,28 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push_str("lxc.idmap = u 0 100000 65536\nlxc.idmap = g 0 100000 65536\n");
     }
     if protection {
-        cfg.push_str("# cero-protection: 1\n");
+        cfg.push_str("# timely-protection: 1\n");
     }
     if !tags_hint.is_empty() {
-        cfg.push_str(&format!("# cero-tags: {tags_hint}\n"));
+        cfg.push_str(&format!("# timely-tags: {tags_hint}\n"));
     }
     if let Some(cid) = ctid_hint {
-        cfg.push_str(&format!("# cero-ctid: {cid}\nlxc.net.0.veth.pair = veth{cid}i0\n"));
+        cfg.push_str(&format!("# timely-ctid: {cid}\nlxc.net.0.veth.pair = veth{cid}i0\n"));
     }
     if !dns_hint.is_empty() {
-        cfg.push_str(&format!("# cero-dns: {dns_hint}\n"));
+        cfg.push_str(&format!("# timely-dns: {dns_hint}\n"));
     }
     if !searchdomain_hint.is_empty() {
-        cfg.push_str(&format!("# cero-searchdomain: {searchdomain_hint}\n"));
+        cfg.push_str(&format!("# timely-searchdomain: {searchdomain_hint}\n"));
     }
     if let Some(ord) = startup_order {
-        cfg.push_str(&format!("# cero-order: {ord}\n"));
+        cfg.push_str(&format!("# timely-order: {ord}\n"));
     }
     if nesting {
         cfg.push_str("lxc.apparmor.allow_nesting = 1\n");
     }
     if keyctl {
-        cfg.push_str("# cero-features-keyctl: 1\n");
+        cfg.push_str("# timely-features-keyctl: 1\n");
     }
     if fuse {
         cfg.push_str("lxc.cgroup2.devices.allow = c 10:229 rwm\nlxc.mount.entry = /dev/fuse dev/fuse none bind,optional,create=file\n");
@@ -2618,7 +2687,7 @@ pub fn list_schedules() -> Vec<BackupSchedule> {
 }
 
 fn save_schedules(list: &[BackupSchedule]) -> Result<(), String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     fs::write(SCHEDULES_FILE, json).map_err(|e| e.to_string())
 }
@@ -2803,7 +2872,7 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                             sched,
                             &[
                                 format!("vzdump-lxc-{ct}-"),
-                                format!("cero-backup-ct-{ct}-"),
+                                format!("timely-backup-ct-{ct}-"),
                             ],
                             &mut outcome,
                         );
@@ -2841,7 +2910,7 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                         outcome.created.push(fname);
                         prune_guest_backups(
                             sched,
-                            &[format!("cero-backup-vm-{vmid}-")],
+                            &[format!("timely-backup-vm-{vmid}-")],
                             &mut outcome,
                         );
                     }
@@ -3009,7 +3078,7 @@ pub async fn restore_proxmox_vma(
     target_id: Option<u32>,
 ) -> Result<(String, u32), String> {
     ensure_dirs()?;
-    let work_dir = WorkDir::new("cero-vma")?;
+    let work_dir = WorkDir::new("timely-vma")?;
     let work = work_dir.path().to_path_buf();
     let vma_file = if filename.ends_with(".zst") {
         let p = work.join("image.vma");
@@ -3324,11 +3393,13 @@ fn parse_vma_qemu_conf(vmid: u32, filename: &str, conf: &str, disk_bytes: u64) -
         localtime: false,
         extra_disk_meta: Vec::new(),
         hookscript: String::new(),
+        share_tag: None,
+        hibernate_snapshot: None,
         pending_orig: None,
     }
 }
 
-const REMOTE_BACKUP_FILE: &str = "/etc/cero-ve/remote-backup.json";
+const REMOTE_BACKUP_FILE: &str = "/etc/timely/remote-backup.json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RemoteBackupConfig {
@@ -3382,12 +3453,12 @@ pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<Stri
     let enc_name = format!("{clean}.enc");
     let dst = dir.join(&enc_name);
     let out = tokio::process::Command::new("openssl")
-        .env("CERO_BAK_KEY", cfg.encryption_key.trim())
+        .env("TIMELY_BAK_KEY", cfg.encryption_key.trim())
         .args([
             "enc", "-aes-256-cbc", "-pbkdf2", "-salt",
             "-in", &src.to_string_lossy(),
             "-out", &dst.to_string_lossy(),
-            "-pass", "env:CERO_BAK_KEY",
+            "-pass", "env:TIMELY_BAK_KEY",
         ])
         .output()
         .await
@@ -3568,7 +3639,7 @@ pub async fn list_pbs_snapshots() -> serde_json::Value {
     }
 }
 
-const PBS_JOBS_FILE: &str = "/etc/cero-ve/pbs-jobs.json";
+const PBS_JOBS_FILE: &str = "/etc/timely/pbs-jobs.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PbsJob {
@@ -3693,7 +3764,7 @@ pub fn list_pbs_jobs() -> Vec<PbsJob> {
 }
 
 fn save_pbs_jobs(jobs: &[PbsJob]) -> Result<(), String> {
-    let dir = Path::new(PBS_JOBS_FILE).parent().unwrap_or_else(|| Path::new("/etc/cero-ve"));
+    let dir = Path::new(PBS_JOBS_FILE).parent().unwrap_or_else(|| Path::new("/etc/timely"));
     let _ = fs::create_dir_all(dir);
     let data = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
     fs::write(PBS_JOBS_FILE, data).map_err(|e| e.to_string())
@@ -3899,11 +3970,11 @@ mod tests {
     use super::*;
 
     /// Needs root, QEMU and a running VM that ignores the power button:
-    /// `CERO_TEST_VMID=<id> cargo test -- --ignored unresponsive_guest`.
+    /// `TIMELY_TEST_VMID=<id> cargo test -- --ignored unresponsive_guest`.
     #[tokio::test]
     #[ignore]
     async fn unresponsive_guest_is_not_killed() {
-        let id: u32 = std::env::var("CERO_TEST_VMID").unwrap().parse().unwrap();
+        let id: u32 = std::env::var("TIMELY_TEST_VMID").unwrap().parse().unwrap();
         let pid = crate::kvm::read_running_pid(id);
         assert!(pid.is_some());
         let res = shutdown_guest_for_backup(id, std::time::Duration::from_secs(4)).await;
@@ -3941,7 +4012,7 @@ mod tests {
 
     #[test]
     fn extracts_minimal_proxmox_vma_header_and_extent() {
-        let dir = std::env::temp_dir().join("cero_vma_unit_test");
+        let dir = std::env::temp_dir().join("timely_vma_unit_test");
         let _ = fs::create_dir_all(&dir);
         let vma = dir.join("test.vma");
         let raw = dir.join("disk.raw");
@@ -3969,7 +4040,7 @@ mod tests {
         ext[6..8].copy_from_slice(&1u16.to_be_bytes());
         ext[40..42].copy_from_slice(&1u16.to_be_bytes()); // mask bit 0 at blockinfo[0]
         ext[43] = 1; // dev_id = 1
-        ext[512..516].copy_from_slice(b"CERO");
+        ext[512..516].copy_from_slice(b"DATA");
 
         let mut bytes = hdr;
         bytes.extend_from_slice(&ext);
@@ -3979,7 +4050,7 @@ mod tests {
         assert!(conf.contains("name: migrated-win"));
         assert!(sz >= 4096);
         let disk_head = fs::read(&raw).unwrap();
-        assert_eq!(&disk_head[0..4], b"CERO");
+        assert_eq!(&disk_head[0..4], b"DATA");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3987,17 +4058,17 @@ mod tests {
     fn preserves_pct_protection_tags_and_enforces_backup_lock() {
         let cfg = build_lxc_config_from_pct(
             "app1",
-            "arch: amd64\ncores: 2\nmemory: 1024\nunprivileged: 1\nprotection: 1\ntags: prod;web\n# cero-ctid: 105\nnet0: name=eth0,bridge=vmbr0,ip=10.0.0.5/24,ip6=fd00::5/64,tag=20,rate=50\n",
+            "arch: amd64\ncores: 2\nmemory: 1024\nunprivileged: 1\nprotection: 1\ntags: prod;web\n# timely-ctid: 105\nnet0: name=eth0,bridge=vmbr0,ip=10.0.0.5/24,ip6=fd00::5/64,tag=20,rate=50\n",
         );
         assert!(cfg.contains("lxc.idmap = u 0 100000 65536"));
-        assert!(cfg.contains("# cero-protection: 1"));
-        assert!(cfg.contains("# cero-tags: prod,web"));
-        assert!(cfg.contains("# cero-ctid: 105"));
+        assert!(cfg.contains("# timely-protection: 1"));
+        assert!(cfg.contains("# timely-tags: prod,web"));
+        assert!(cfg.contains("# timely-ctid: 105"));
         assert!(cfg.contains("lxc.net.0.ipv6.address = fd00::5/64"));
-        assert!(cfg.contains("# cero-vlan: 20"));
-        assert!(cfg.contains("# cero-rate: 50"));
+        assert!(cfg.contains("# timely-vlan: 20"));
+        assert!(cfg.contains("# timely-rate: 50"));
 
-        let dir = std::env::temp_dir().join("cero_bak_protect_test");
+        let dir = std::env::temp_dir().join("timely_bak_protect_test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("test-bak.tar.zst"), b"dummy").unwrap();
@@ -4040,6 +4111,15 @@ mod tests {
     }
 
     #[test]
+    fn archives_are_recognised_by_content() {
+        assert_eq!(archive_kind("vms/100.json\nimages/vm-100.qcow2\n"), ArchiveKind::Vm);
+        assert_eq!(archive_kind("./etc/vzdump/pct.conf\n./\n./bin\n"), ArchiveKind::Container);
+        assert_eq!(archive_kind("web/\nweb/config\nweb/rootfs/\n"), ArchiveKind::RawContainer);
+        assert_eq!(archive_kind("web/\nweb/rootfs/\nweb/rootfs/etc/\n"), ArchiveKind::RawContainer);
+        assert_eq!(archive_kind("./\n./bin/\n./etc/\n./etc/config/\n"), ArchiveKind::Container);
+    }
+
+    #[test]
     fn legacy_container_archive_holds_one_container() {
         assert_eq!(legacy_ct_archive_name("web/\nweb/config\n./web/rootfs/etc/\n").as_deref(), Ok("web"));
         for bad in ["", "web/config\ndb/config\n", "../x/config\n", ".hidden/config\n"] {
@@ -4050,7 +4130,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn links_in_an_archive_do_not_leave_it() {
-        let dir = std::env::temp_dir().join(format!("cero-links-{}", crate::auth::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("timely-links-{}", crate::auth::random_hex(6)));
         fs::create_dir_all(dir.join("data")).unwrap();
         assert!(reject_special_files(&dir).is_ok());
         assert!(dir_inside(&dir, "data").is_some());
@@ -4148,7 +4228,7 @@ mod tests {
 
     #[test]
     fn verify_detects_corruption_and_persists_report() {
-        let dir = std::env::temp_dir().join(format!("cero_verify_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("timely_verify_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         // Real tar.gz archive so the integrity pass has something to read.

@@ -1,0 +1,22 @@
+#!/bin/sh
+# The settings file of cero-ve-native is not a conffile, so removing that
+# package deletes it. Keep a copy, or read it back from the running services
+# when apt removed the package before this script runs.
+set -e
+[ "$1" = install ] || [ "$1" = upgrade ] || exit 0
+KEEP=/var/lib/timely-cloud/old-default
+if [ ! -e /etc/default/timely ] && [ ! -s "$KEEP" ]; then
+  if [ -s /etc/default/cero-ve ]; then
+    mkdir -p /var/lib/timely-cloud && chmod 0700 /var/lib/timely-cloud
+    cp /etc/default/cero-ve "$KEEP"
+  else
+    vars="$(for p in $(pgrep -x cero-proxy) $(pgrep -x cero-daemon); do
+      tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep '^CERO_[A-Z_]*='
+    done | sort -u)"
+    if [ -n "$vars" ]; then
+      mkdir -p /var/lib/timely-cloud && chmod 0700 /var/lib/timely-cloud
+      printf '%s\n' "$vars" > "$KEEP"
+    fi
+  fi
+fi
+exit 0

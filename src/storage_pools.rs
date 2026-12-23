@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::kvm::{sanitize_tag, DATA_ROOT};
 
-const POOLS_FILE: &str = "/etc/cero-ve/storage.json";
+const POOLS_FILE: &str = "/etc/timely/storage.json";
 
 fn default_pool_true() -> bool {
     true
@@ -148,7 +148,7 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 .map(|s| s.success())
                 .unwrap_or(false);
             if st {
-                persist_fstab_pool(&p.id, &format!("{} {} nfs defaults,_netdev 0 0 # cero-pool:{}", p.target, p.mountpoint, p.id));
+                persist_fstab_pool(&p.id, &format!("{} {} nfs defaults,_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id));
             }
             st
         } else if p.kind == "cephfs" {
@@ -169,11 +169,11 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 false
             };
             if st {
-                persist_fstab_pool(&p.id, &format!(":/ {} ceph name=admin,secretfile=/etc/ceph/admin.secret,fs={fs_name},_netdev 0 0 # cero-pool:{}", p.mountpoint, p.id));
+                persist_fstab_pool(&p.id, &format!(":/ {} ceph name=admin,secretfile=/etc/ceph/admin.secret,fs={fs_name},_netdev 0 0 # timely-pool:{}", p.mountpoint, p.id));
             }
             st
         } else {
-            let cf = format!("/etc/cero-ve/cifs-{}.cred", p.id);
+            let cf = format!("/etc/timely/cifs-{}.cred", p.id);
             let opts = if Path::new(&cf).exists() {
                 format!("credentials={cf}")
             } else {
@@ -185,7 +185,7 @@ pub fn ensure_remote_pools_mounted() -> usize {
                 .map(|s| s.success())
                 .unwrap_or(false);
             if st {
-                persist_fstab_pool(&p.id, &format!("{} {} cifs {opts},_netdev 0 0 # cero-pool:{}", p.target, p.mountpoint, p.id));
+                persist_fstab_pool(&p.id, &format!("{} {} cifs {opts},_netdev 0 0 # timely-pool:{}", p.target, p.mountpoint, p.id));
             }
             st
         };
@@ -275,7 +275,7 @@ pub fn list_pools() -> Vec<StoragePool> {
 
 fn persist_fstab_pool(id: &str, fstab_line: &str) {
     let raw = fs::read_to_string("/etc/fstab").unwrap_or_default();
-    let tag = format!("# cero-pool:{id}");
+    let tag = format!("# timely-pool:{id}");
     let mut lines: Vec<&str> = raw.lines().filter(|l| !l.contains(&tag)).collect();
     lines.push(fstab_line);
     let _ = fs::write("/etc/fstab", format!("{}\n", lines.join("\n")));
@@ -283,7 +283,7 @@ fn persist_fstab_pool(id: &str, fstab_line: &str) {
 
 fn remove_fstab_pool(id: &str) {
     let Ok(raw) = fs::read_to_string("/etc/fstab") else { return };
-    let tag = format!("# cero-pool:{id}");
+    let tag = format!("# timely-pool:{id}");
     let lines: Vec<&str> = raw.lines().filter(|l| !l.contains(&tag)).collect();
     let _ = fs::write("/etc/fstab", format!("{}\n", lines.join("\n")));
 }
@@ -312,7 +312,7 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
             target.clone()
         }
         "nfs" => {
-            let mp = format!("/mnt/cero-storage/{id}");
+            let mp = format!("/mnt/timely-storage/{id}");
             fs::create_dir_all(&mp).map_err(|e| e.to_string())?;
             let out = Command::new("timeout")
                 .args(["15", "mount", "-t", "nfs", "-o", "soft,timeo=50,retrans=2", &target, &mp])
@@ -321,11 +321,11 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            persist_fstab_pool(&id, &format!("{target} {mp} nfs defaults,_netdev 0 0 # cero-pool:{id}"));
+            persist_fstab_pool(&id, &format!("{target} {mp} nfs defaults,_netdev 0 0 # timely-pool:{id}"));
             mp
         }
         "cifs" => {
-            let mp = format!("/mnt/cero-storage/{id}");
+            let mp = format!("/mnt/timely-storage/{id}");
             fs::create_dir_all(&mp).map_err(|e| e.to_string())?;
             let mut cred_file: Option<String> = None;
             let opts = match (
@@ -338,7 +338,7 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
                     {
                         return Err("CIFS credentials cannot contain newlines, commas in username, or whitespace in username".into());
                     }
-                    let cf = format!("/etc/cero-ve/cifs-{id}.cred");
+                    let cf = format!("/etc/timely/cifs-{id}.cred");
                     crate::auth::write_secret_file(Path::new(&cf), &format!("username={u}\npassword={p}\n"))
                         .map_err(|e| e.to_string())?;
                     cred_file = Some(cf.clone());
@@ -356,7 +356,7 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
                 }
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            persist_fstab_pool(&id, &format!("{target} {mp} cifs {opts},_netdev 0 0 # cero-pool:{id}"));
+            persist_fstab_pool(&id, &format!("{target} {mp} cifs {opts},_netdev 0 0 # timely-pool:{id}"));
             mp
         }
         "zfs" => {
@@ -429,7 +429,7 @@ pub fn delete_pool(id: &str) -> Result<(), String> {
             let _ = Command::new("umount").arg(&pool.mountpoint).status();
             remove_fstab_pool(id);
         }
-        let _ = fs::remove_file(format!("/etc/cero-ve/cifs-{id}.cred"));
+        let _ = fs::remove_file(format!("/etc/timely/cifs-{id}.cred"));
     }
     list.retain(|p| p.id != id);
     save_custom_pools(&list)
@@ -946,7 +946,7 @@ mod tests {
                 id: "e2e-nfs".into(),
                 kind: "nfs".into(),
                 target: "192.168.56.13:/srv/shared".into(),
-                mountpoint: "/mnt/cero-storage/e2e-nfs".into(),
+                mountpoint: "/mnt/timely-storage/e2e-nfs".into(),
                 content: "images".into(),
                 enabled: true,
                 used_bytes: 0,
@@ -955,8 +955,8 @@ mod tests {
             StoragePool {
                 id: "nfs-local".into(),
                 kind: "dir".into(),
-                target: "/mnt/cero-storage/e2e-nfs-local".into(),
-                mountpoint: "/mnt/cero-storage/e2e-nfs-local".into(),
+                target: "/mnt/timely-storage/e2e-nfs-local".into(),
+                mountpoint: "/mnt/timely-storage/e2e-nfs-local".into(),
                 content: "images".into(),
                 enabled: true,
                 used_bytes: 0,
@@ -969,9 +969,9 @@ mod tests {
         assert!(is_shared_storage_kind("cephfs"));
         assert!(!is_shared_storage_kind("dir"));
         assert!(!is_shared_storage_kind("zfs"));
-        assert!(is_shared_volume_path_in_pools("/mnt/cero-storage/e2e-nfs/images/vm-120.qcow2", &pools));
+        assert!(is_shared_volume_path_in_pools("/mnt/timely-storage/e2e-nfs/images/vm-120.qcow2", &pools));
         assert!(is_shared_volume_path_in_pools("rbd:ceph-vm/vm-100-disk-0", &pools));
-        assert!(!is_shared_volume_path_in_pools("/mnt/cero-storage/e2e-nfs-local/images/vm-121.qcow2", &pools));
-        assert!(!is_shared_volume_path_in_pools("/var/lib/cero-ve/images/vm-100.qcow2", &pools));
+        assert!(!is_shared_volume_path_in_pools("/mnt/timely-storage/e2e-nfs-local/images/vm-121.qcow2", &pools));
+        assert!(!is_shared_volume_path_in_pools("/var/lib/timely/images/vm-100.qcow2", &pools));
     }
 }

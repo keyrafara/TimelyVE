@@ -152,7 +152,9 @@ pub fn images_dir_for(storage: Option<&str>) -> std::path::PathBuf {
 pub fn list_pool_volumes_in(storage: Option<&str>) -> Vec<PoolVolumeEntry> {
     let mut owners: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let pool_id = storage.unwrap_or("local");
-    let images_dir = crate::storage_pools::pool_root(storage).join("images");
+    // Compared resolved: a config may name the same directory through a link.
+    let resolve = |p: &std::path::Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let images_dir = resolve(&crate::storage_pools::pool_root(storage).join("images"));
     for v in crate::kvm::list_vms().unwrap_or_default() {
         let vm_lbl = format!("VM {} ({})", v.config.id, v.config.name);
         if v.config.storage == pool_id {
@@ -175,7 +177,7 @@ pub fn list_pool_volumes_in(storage: Option<&str>) -> Vec<PoolVolumeEntry> {
     for c in crate::lxc::list_containers().unwrap_or_default() {
         let ct_lbl = format!("CT {} ({})", c.ctid, c.name);
         let rp = std::path::Path::new(&c.rootfs_path);
-        if rp.parent() == Some(images_dir.as_path()) {
+        if rp.parent().map(resolve) == Some(images_dir.clone()) {
             if let Some(fnm) = rp.file_name().and_then(|s| s.to_str()) {
                 owners.insert(fnm.to_string(), ct_lbl.clone());
             }
@@ -183,7 +185,7 @@ pub fn list_pool_volumes_in(storage: Option<&str>) -> Vec<PoolVolumeEntry> {
         for row in c.mp_volumes {
             if let Some(p) = row.split('|').nth(1) {
                 let mp_p = std::path::Path::new(p);
-                if mp_p.parent() == Some(images_dir.as_path()) {
+                if mp_p.parent().map(resolve) == Some(images_dir.clone()) {
                     if let Some(fnm) = mp_p.file_name().and_then(|s| s.to_str()) {
                         owners.insert(fnm.to_string(), ct_lbl.clone());
                     }

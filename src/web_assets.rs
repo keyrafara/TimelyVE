@@ -1,4 +1,4 @@
-/// Embedded static web UI assets shared by `cero-proxy` and `cero-daemon`.
+/// Embedded static web UI assets shared by `timely-proxy` and `timely-daemon`.
 /// Returns `(content_type, bytes, immutable_cache)`.
 pub fn lookup(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
     match path {

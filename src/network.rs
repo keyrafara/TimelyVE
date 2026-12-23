@@ -6,7 +6,21 @@ use std::process::{Command, Stdio};
 
 use crate::kvm::sanitize_tag;
 
-pub const NAT_BRIDGE: &str = "ceronat0";
+pub const NAT_BRIDGE: &str = "timelynat0";
+const NAT_BRIDGE_FILE: &str = "/run/timely/nat-bridge";
+
+/// Bridge of the NAT guests. A bridge that already has guests attached cannot
+/// be renamed under them, so an upgrade records its name until the next boot.
+pub fn nat_bridge() -> String {
+    fs::read_to_string(NAT_BRIDGE_FILE)
+        .ok()
+        .and_then(|s| sanitize_tag(&s).ok())
+        .unwrap_or_else(|| NAT_BRIDGE.into())
+}
+
+pub fn is_nat_bridge(name: &str) -> bool {
+    name == NAT_BRIDGE || name == nat_bridge()
+}
 
 pub fn normalize_net_mode(mode: Option<&str>) -> Result<String, String> {
     match mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -78,56 +92,58 @@ fn dns_servers_csv(resolv_conf: &str) -> String {
     if ips.is_empty() { "1.1.1.1,8.8.8.8".into() } else { ips.join(",") }
 }
 
-/// Ensure host NAT bridge `ceronat0` (10.10.200.1/24), MASQUERADE nftables rule,
+/// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
 /// and DHCP-only dnsmasq (`--port=0`) are active for NAT containers.
 pub fn ensure_nat_bridge() -> Result<(), String> {
-    if !Path::new(&format!("/sys/class/net/{NAT_BRIDGE}")).exists() {
+    let bridge = nat_bridge();
+    let bridge = bridge.as_str();
+    if !Path::new(&format!("/sys/class/net/{bridge}")).exists() {
         let out = Command::new("ip")
-            .args(["link", "add", "name", NAT_BRIDGE, "type", "bridge"])
+            .args(["link", "add", "name", bridge, "type", "bridge"])
             .output()
-            .map_err(|e| format!("Failed creating NAT bridge {NAT_BRIDGE}: {e}"))?;
-        if !out.status.success() && !Path::new(&format!("/sys/class/net/{NAT_BRIDGE}")).exists() {
+            .map_err(|e| format!("Failed creating NAT bridge {bridge}: {e}"))?;
+        if !out.status.success() && !Path::new(&format!("/sys/class/net/{bridge}")).exists() {
             return Err(format!(
-                "Failed creating NAT bridge {NAT_BRIDGE}: {}",
+                "Failed creating NAT bridge {bridge}: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
     }
     let has_ip = Command::new("ip")
-        .args(["-4", "addr", "show", "dev", NAT_BRIDGE])
+        .args(["-4", "addr", "show", "dev", bridge])
         .output()
         .ok()
         .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("10.10.200.1/24"));
     if !has_ip {
         let out = Command::new("ip")
-            .args(["addr", "replace", "10.10.200.1/24", "dev", NAT_BRIDGE])
+            .args(["addr", "replace", "10.10.200.1/24", "dev", bridge])
             .output()
-            .map_err(|e| format!("Failed assigning NAT IP on {NAT_BRIDGE}: {e}"))?;
+            .map_err(|e| format!("Failed assigning NAT IP on {bridge}: {e}"))?;
         if !out.status.success() {
             return Err(format!(
-                "Failed assigning NAT IP on {NAT_BRIDGE}: {}",
+                "Failed assigning NAT IP on {bridge}: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
     }
     let up = Command::new("ip")
-        .args(["link", "set", NAT_BRIDGE, "up"])
+        .args(["link", "set", bridge, "up"])
         .output()
-        .map_err(|e| format!("Failed bringing up {NAT_BRIDGE}: {e}"))?;
+        .map_err(|e| format!("Failed bringing up {bridge}: {e}"))?;
     if !up.status.success() {
         return Err(format!(
-            "Failed bringing up {NAT_BRIDGE}: {}",
+            "Failed bringing up {bridge}: {}",
             String::from_utf8_lossy(&up.stderr).trim()
         ));
     }
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
-    let pid_file = "/run/cero-nat-dnsmasq.pid";
+    let pid_file = "/run/timely-nat-dnsmasq.pid";
     let running_dhcp = dhcp_server_cmdline(pid_file);
     let dns = allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv());
     let nft_rules = format!(
-        "table ip cero_nat\ndelete table ip cero_nat\ntable ip cero_nat {{\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{}    iifname \"{NAT_BRIDGE}\" accept\n    oifname \"{NAT_BRIDGE}\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.200.0/24 oifname != \"{NAT_BRIDGE}\" masquerade\n  }}\n}}\n",
-        guest_isolation_rules(NAT_BRIDGE, "10.10.200.0/24", BLOCKED_FOR_NAT, &dns)
+        "table ip timely_nat\ndelete table ip timely_nat\ntable ip timely_nat {{\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{}    iifname \"{bridge}\" accept\n    oifname \"{bridge}\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.200.0/24 oifname != \"{bridge}\" masquerade\n  }}\n}}\n",
+        guest_isolation_rules(bridge, "10.10.200.0/24", BLOCKED_FOR_NAT, &dns)
     );
     let mut child = Command::new("nft")
         .arg("-f")
@@ -153,13 +169,13 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
             .args([
                 "--conf-file=/dev/null",
                 "--port=0",
-                &format!("--interface={NAT_BRIDGE}"),
+                &format!("--interface={bridge}"),
                 "--bind-interfaces",
                 "--except-interface=lo",
                 "--dhcp-range=10.10.200.50,10.10.200.250,255.255.255.0,12h",
                 "--dhcp-option=option:router,10.10.200.1",
                 &dns_opt,
-                "--dhcp-leasefile=/run/cero-nat-dnsmasq.leases",
+                "--dhcp-leasefile=/run/timely-nat-dnsmasq.leases",
                 &format!("--pid-file={pid_file}"),
                 "--dhcp-authoritative",
             ])
@@ -179,7 +195,7 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
 fn guest_nat_ruleset(dns_csv: &str) -> String {
     let isolation = guest_isolation_rules("vmbr1", "10.10.10.0/24", BLOCKED_FOR_ISOLATED, dns_csv);
     format!(
-        "table ip cero_guest_nat\ndelete table ip cero_guest_nat\ntable ip cero_guest_nat {{\n  chain input {{\n    type filter hook input priority filter - 5; policy accept;\n    iifname \"vmbr1\" udp dport {{ 53, 67 }} accept\n    iifname \"vmbr1\" tcp dport 53 accept\n    iifname \"vmbr1\" icmp type echo-request accept\n    iifname \"vmbr1\" ct state related,established accept\n    iifname \"vmbr1\" drop\n  }}\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{isolation}    iifname \"vmbr1\" accept\n    oifname \"vmbr1\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.10.0/24 oifname != \"vmbr1\" masquerade\n  }}\n}}\n"
+        "table ip timely_guest_nat\ndelete table ip timely_guest_nat\ntable ip timely_guest_nat {{\n  chain input {{\n    type filter hook input priority filter - 5; policy accept;\n    iifname \"vmbr1\" udp dport {{ 53, 67 }} accept\n    iifname \"vmbr1\" tcp dport 53 accept\n    iifname \"vmbr1\" icmp type echo-request accept\n    iifname \"vmbr1\" ct state related,established accept\n    iifname \"vmbr1\" drop\n  }}\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{isolation}    iifname \"vmbr1\" accept\n    oifname \"vmbr1\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.10.0/24 oifname != \"vmbr1\" masquerade\n  }}\n}}\n"
     )
 }
 
@@ -212,7 +228,7 @@ pub fn ensure_guest_nat() -> Result<(), String> {
     let _ = Command::new("ip").args(["link", "set", "vmbr1", "up"]).output();
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
-    let pid_file = "/run/cero-guest-dnsmasq.pid";
+    let pid_file = "/run/timely-guest-dnsmasq.pid";
     let running_dhcp = dhcp_server_cmdline(pid_file);
     let nft_rules = guest_nat_ruleset(&allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv()));
     let mut child = Command::new("nft")
@@ -243,7 +259,7 @@ pub fn ensure_guest_nat() -> Result<(), String> {
                 "--dhcp-range=10.10.10.100,10.10.10.200,255.255.255.0,12h",
                 "--dhcp-option=option:router,10.10.10.1",
                 &dns_opt,
-                "--dhcp-leasefile=/run/cero-guest-dnsmasq.leases",
+                "--dhcp-leasefile=/run/timely-guest-dnsmasq.leases",
                 &format!("--pid-file={pid_file}"),
                 "--dhcp-authoritative",
             ])
@@ -829,7 +845,7 @@ pub fn delete_interface(name: &str) -> Result<(), String> {
 }
 
 pub fn apply_network() -> Result<(), String> {
-    let bak_path = "/etc/network/interfaces.cero.bak";
+    let bak_path = "/etc/network/interfaces.timely.bak";
     let had_bak = if std::path::Path::new(NET_STAGED).exists() {
         let backed = std::path::Path::new(NET_ACTIVE).exists() && fs::copy(NET_ACTIVE, bak_path).is_ok();
         fs::copy(NET_STAGED, NET_ACTIVE).map_err(|e| format!("Failed promoting {NET_STAGED}: {e}"))?;
@@ -851,7 +867,7 @@ pub fn apply_network() -> Result<(), String> {
         return Err(err);
     }
     let _ = fs::remove_file(bak_path);
-    let _ = Command::new("/usr/sbin/cero-banner").status();
+    let _ = Command::new("/usr/sbin/timely-banner").status();
     Ok(())
 }
 

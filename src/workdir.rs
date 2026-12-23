@@ -100,7 +100,7 @@ pub struct MountedVolume {
 impl MountedVolume {
     pub fn mount(source: &str, rel: &str, options: &str) -> Result<Self, String> {
         let mut vol = Self {
-            base: create_private_dir(Path::new("/var/tmp"), "cero-mnt")?,
+            base: create_private_dir(Path::new("/var/tmp"), "timely-mnt")?,
             rel: rel.to_string(),
             mount: None,
         };
@@ -147,10 +147,10 @@ mod tests {
     #[test]
     fn work_files_disappear_unless_kept() {
         let tmp = std::env::temp_dir();
-        let dir = WorkDir::new_in(&tmp, "cero-wd").unwrap();
+        let dir = WorkDir::new_in(&tmp, "timely-wd").unwrap();
         let path = dir.path().to_path_buf();
         fs::write(path.join("x"), "1").unwrap();
-        let (gone, kept) = (path.join("gone"), tmp.join(format!("cero-kept-{}", crate::auth::random_hex(4))));
+        let (gone, kept) = (path.join("gone"), tmp.join(format!("timely-kept-{}", crate::auth::random_hex(4))));
         fs::write(&gone, "").unwrap();
         fs::write(&kept, "").unwrap();
         drop(RemoveOnDrop::new(&gone));
