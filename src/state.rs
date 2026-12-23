@@ -19,6 +19,44 @@ pub fn save_secret_json<T: Serialize + DeserializeOwned>(path: impl AsRef<Path>,
     save(path.as_ref(), value, true)
 }
 
+/// Held from reading a settings file to saving it, by requests, the HA service
+/// and the command line alike. Without it, one of two changes at the same time
+/// is lost. Not for anything that takes long.
+pub struct Lock {
+    /// Belongs to the thread that took it.
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<(u32, Option<fs::File>)> = const { std::cell::RefCell::new((0, None)) };
+}
+
+pub fn lock() -> Lock {
+    HELD.with_borrow_mut(|(depth, file)| {
+        // A function that holds it may call another that needs it.
+        if *depth == 0 {
+            let _ = fs::create_dir_all("/run/timely");
+            *file = fs::OpenOptions::new().create(true).append(true).open("/run/timely/state.lock").ok();
+            if file.as_ref().is_none_or(|f| f.lock().is_err()) {
+                eprintln!("/run/timely/state.lock cannot be locked");
+            }
+        }
+        *depth += 1;
+    });
+    Lock { _thread: std::marker::PhantomData }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        HELD.with_borrow_mut(|(depth, file)| {
+            *depth -= 1;
+            if *depth == 0 {
+                *file = None;
+            }
+        });
+    }
+}
+
 /// For places that cannot pass an error on.
 pub fn save_json_or_log<T: Serialize + DeserializeOwned>(path: impl AsRef<Path>, value: &T) {
     if let Err(e) = save_json(path, value) {

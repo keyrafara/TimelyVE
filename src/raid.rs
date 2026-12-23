@@ -249,6 +249,7 @@ pub fn get_disk_detail(device: &str) -> Result<DiskDetailView, String> {
 }
 
 pub fn set_disk_spindown(device: &str, timeout_mins: u32) -> Result<String, String> {
+    let _lock = crate::state::lock();
     let dev = validate_dev_path(device)?;
     let code = minutes_to_hdparm_code(timeout_mins);
     let out = Command::new("hdparm")

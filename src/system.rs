@@ -297,6 +297,7 @@ pub fn list_notes() -> HashMap<String, String> {
 
 /// Remove the notes of a guest, e.g. `vm:100`.
 pub fn forget_note(guest: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     for key in [guest.to_string(), format!("timely-notes:{guest}")] {
         if list_notes().contains_key(&key) {
             save_note(&key, String::new())?;
@@ -306,6 +307,7 @@ pub fn forget_note(guest: &str) -> Result<(), String> {
 }
 
 pub fn save_note(key: &str, text: String) -> Result<(), String> {
+    let _lock = crate::state::lock();
     if key.len() > 120 {
         return Err("Invalid note key".into());
     }
@@ -470,6 +472,7 @@ pub fn get_notification_config() -> NotificationConfig {
 }
 
 pub fn save_notification_config(cfg: NotificationConfig) -> Result<NotificationConfig, String> {
+    let _lock = crate::state::lock();
     if !cfg.webhook_url.is_empty()
         && !cfg.webhook_url.starts_with("http://")
         && !cfg.webhook_url.starts_with("https://")
@@ -1116,6 +1119,7 @@ pub fn get_metric_server_config() -> MetricServerConfig {
 }
 
 pub fn save_metric_server_config(mut cfg: MetricServerConfig) -> Result<MetricServerConfig, String> {
+    let _lock = crate::state::lock();
     cfg.kind = match cfg.kind.trim().to_lowercase().as_str() {
         "influxdb" => "influxdb".into(),
         "graphite" => "graphite".into(),
@@ -1643,6 +1647,7 @@ pub fn get_datacenter_options() -> DatacenterOptions {
 }
 
 pub fn save_datacenter_options(opts: DatacenterOptions) -> Result<DatacenterOptions, String> {
+    let _lock = crate::state::lock();
     let valid = validate_datacenter_options(opts)?;
     let _ = fs::create_dir_all("/var/lib/timely");
     crate::state::save_json(DC_OPTIONS_FILE, &valid)?;

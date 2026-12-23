@@ -496,12 +496,19 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
         needs_mount,
         problem: String::new(),
     };
+    // Mounting took a while; the list may have changed.
+    let _lock = crate::state::lock();
+    list = load_custom_pools();
+    if list.iter().any(|p| p.id == pool.id) {
+        return Err(format!("Storage '{}' already exists", pool.id));
+    }
     list.push(pool.clone());
     save_custom_pools(&list)?;
     Ok(pool)
 }
 
 pub fn update_pool(id: &str, req: UpdatePoolRequest) -> Result<StoragePool, String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_tag(id)?;
     if clean == "local" {
         return Err("Built-in 'local' pool cannot be modified here".into());
@@ -528,6 +535,13 @@ pub fn delete_pool(id: &str) -> Result<(), String> {
     if id == "local" {
         return Err("Cannot delete built-in 'local' pool".into());
     }
+    if let Some(pool) = load_custom_pools().iter().find(|p| p.id == id) {
+        let users = users_of_pool(pool);
+        if !users.is_empty() {
+            return Err(format!("Storage '{id}' is still used by {}", users.join(", ")));
+        }
+    }
+    let _lock = crate::state::lock();
     let mut list = load_custom_pools();
     if let Some(pool) = list.iter().find(|p| p.id == id) {
         if (pool.kind == "nfs" || pool.kind == "cifs" || pool.kind == "cephfs") && Path::new(&pool.mountpoint).exists() {

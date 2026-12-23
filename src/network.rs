@@ -557,6 +557,7 @@ pub fn revert_network_pending() -> Result<(), String> {
 }
 
 pub fn add_bridge(req: CreateBridgeRequest) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     if !name.starts_with("vmbr") && !name.starts_with("br") {
         return Err("Bridge name must start with 'vmbr' or 'br' (e.g. vmbr1)".into());
@@ -611,6 +612,7 @@ pub fn add_bridge(req: CreateBridgeRequest) -> Result<(), String> {
 }
 
 pub fn add_bond(req: CreateBondRequest) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     if !name.starts_with("bond") {
         return Err("Bond name must start with 'bond' (e.g. bond0)".into());
@@ -665,6 +667,7 @@ pub fn add_bond(req: CreateBondRequest) -> Result<(), String> {
 }
 
 pub fn add_vlan(req: CreateVlanRequest) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let name = req.name.trim();
     if name.is_empty() || !name.contains('.') || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
         return Err("VLAN interface must look like vmbr0.10 or enp0s3.20".into());
@@ -704,6 +707,7 @@ pub fn add_vlan(req: CreateVlanRequest) -> Result<(), String> {
 }
 
 pub fn update_interface(name: &str, req: UpdateInterfaceRequest) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let clean = name.trim();
     if clean.is_empty() || clean == "lo" || !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
         return Err("Invalid interface name".into());
@@ -863,6 +867,7 @@ pub fn update_interface(name: &str, req: UpdateInterfaceRequest) -> Result<(), S
 }
 
 pub fn delete_interface(name: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let clean = name.trim();
     if clean.is_empty() || clean == "lo" || clean == "vmbr0" {
         return Err("Refusing to delete primary management interface (lo/vmbr0)".into());

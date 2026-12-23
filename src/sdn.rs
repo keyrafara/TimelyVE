@@ -154,6 +154,7 @@ pub(crate) fn ip_matches_cidr(ip_str: &str, cidr_str: &str) -> bool {
 }
 
 pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     let zone_kind = match req.zone_kind.as_deref().unwrap_or("vxlan") {
         "simple" => "simple".into(),
@@ -220,6 +221,7 @@ pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
 }
 
 pub fn delete_vnet(name: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_tag(name)?;
     let mut list = list_vnets();
     if let Some(v) = list.iter().find(|x| x.name == clean) {
@@ -725,6 +727,7 @@ fn valid_dataset(s: &str) -> bool {
 }
 
 pub fn add_replication_job(req: AddReplicationRequest) -> Result<ReplicationJob, String> {
+    let _lock = crate::state::lock();
     if !valid_dataset(req.dataset.trim()) || !valid_dataset(req.target_dataset.trim()) {
         return Err("Invalid ZFS dataset name".into());
     }
@@ -753,6 +756,7 @@ pub fn add_replication_job(req: AddReplicationRequest) -> Result<ReplicationJob,
 }
 
 pub fn delete_replication_job(id: u64) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut list = list_replication_jobs();
     list.retain(|j| j.id != id);
     save_replication_jobs(&list)
@@ -820,7 +824,16 @@ pub async fn run_due_replications() {
         changed = true;
     }
     if changed {
-        let _ = save_replication_jobs(&list);
+        // Sending takes long; jobs may have been added or removed since.
+        let _lock = crate::state::lock();
+        let mut now_listed = list_replication_jobs();
+        for job in &mut now_listed {
+            if let Some(done) = list.iter().find(|j| j.id == job.id) {
+                job.last_run = done.last_run;
+                job.last_status = done.last_status.clone();
+            }
+        }
+        let _ = save_replication_jobs(&now_listed);
     }
 }
 

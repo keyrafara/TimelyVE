@@ -188,6 +188,7 @@ fn is_forbidden_smb_path(raw: &str) -> bool {
 }
 
 pub fn add_share(req: AddShareRequest) -> Result<SmbShare, String> {
+    let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     let path = req.path.trim().to_string();
     if !path.starts_with('/')
@@ -221,6 +222,7 @@ pub fn add_share(req: AddShareRequest) -> Result<SmbShare, String> {
 }
 
 pub fn delete_share(name: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let mut list = list_shares();
     list.retain(|s| s.name != name);
     save_shares(&list)?;
@@ -228,6 +230,7 @@ pub fn delete_share(name: &str) -> Result<(), String> {
 }
 
 pub fn set_smb_user(username: &str, password: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let user = sanitize_tag(username)?;
     if password.len() < 4 || password.contains('\n') {
         return Err("Password must be at least 4 characters".into());
@@ -261,6 +264,7 @@ pub fn set_smb_user(username: &str, password: &str) -> Result<(), String> {
 }
 
 pub fn delete_smb_user(username: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let user = sanitize_tag(username)?;
     let _ = Command::new("smbpasswd").args(["-x", &user]).status();
     let mut users = list_smb_users();
