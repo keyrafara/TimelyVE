@@ -78,7 +78,7 @@ use timely_core::firewall::{
 use timely_core::kvm::{
     add_vm_disk_opts, change_vm_cdrom, clone_vm_full_opts, convert_to_template, create_snapshot,
     create_vm, delete_custom_cpu_model, delete_mapping, delete_snapshot, delete_vm, dump_cloudinit_config,
-    generate_cloudinit_iso, get_vm_config, import_vm_disk, list_custom_cpu_models, list_mappings, list_mdev_devices, list_pci_devices, list_qemu_machine_types, list_sriov_devices,
+    hide_cloudinit_password, update_cloudinit, get_vm_config, import_vm_disk, list_custom_cpu_models, list_mappings, list_mdev_devices, list_pci_devices, list_qemu_machine_types, list_sriov_devices,
     list_snapshots, list_usb_devices, list_vms, move_vm_disk_live_opts, qga_exec,
     qmp_hotplug_disk, qmp_hotplug_memory, qmp_hotplug_nic, qmp_hotplug_vcpu,
     qmp_live_delete_snapshot, qmp_live_rollback, qmp_live_snapshot_opts, qmp_monitor_command,
@@ -1147,10 +1147,11 @@ fn can_see_schedule(info: &SessionInfo, s: &timely_core::backup::BackupSchedule)
 
 /// Other nodes with what the user may see of them.
 fn peers_for(info: &SessionInfo, mut peers: Vec<ClusterPeerOverview>) -> Vec<ClusterPeerOverview> {
-    if can_audit_host(info) {
-        return peers;
-    }
     for p in &mut peers {
+        p.vms.iter_mut().for_each(hide_cloudinit_password);
+        if can_audit_host(info) {
+            continue;
+        }
         p.endpoint.clear();
         p.telemetry = None;
         p.vms.retain(|v| v.get("id").and_then(|i| i.as_u64()).is_some_and(|id| can_access_object(info, &format!("/vms/{id}"), false)));
@@ -1802,6 +1803,13 @@ async fn api_list_nodes(State(state): State<AppState>, headers: HeaderMap) -> im
 
 /// Cluster state as this user may see it. The join token grants full
 /// cluster access, so only a real Administrator gets it.
+/// VM settings for an answer.
+fn vm_json(value: impl serde::Serialize) -> serde_json::Value {
+    let mut v = serde_json::to_value(value).unwrap_or_default();
+    hide_cloudinit_password(&mut v);
+    v
+}
+
 fn cluster_view_for(info: &SessionInfo, cluster: Option<ClusterState>) -> Option<ClusterState> {
     cluster.map(|mut c| {
         if !info.is_admin() || info.username == "@cluster" {
@@ -2003,7 +2011,7 @@ async fn api_get_vm_config(State(state): State<AppState>, headers: HeaderMap, Pa
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response();
     }
     match tokio::task::spawn_blocking(move || get_vm_config(id)).await {
-        Ok(Ok(cfg)) => Json(json!({ "data": cfg })).into_response(),
+        Ok(Ok(cfg)) => Json(json!({ "data": vm_json(cfg) })).into_response(),
         Ok(Err(e)) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("get_vm_config task failed: {e}") }))).into_response(),
     }
@@ -2016,7 +2024,7 @@ async fn api_get_vm_status(State(state): State<AppState>, headers: HeaderMap, Pa
     }
     match tokio::task::spawn_blocking(list_vms).await {
         Ok(Ok(vms)) => match vms.into_iter().find(|v| v.config.id == id) {
-            Some(vm) => Json(json!({ "data": vm })).into_response(),
+            Some(vm) => Json(json!({ "data": vm_json(vm) })).into_response(),
             None => (StatusCode::NOT_FOUND, Json(json!({ "error": format!("VM {id} not found") }))).into_response(),
         },
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
@@ -3145,7 +3153,7 @@ async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl
             } else {
                 vms.into_iter().filter(|v| can_access_object(&info, &format!("/vms/{}", v.config.id), false)).collect()
             };
-            Json(json!({ "data": filtered })).into_response()
+            Json(json!({ "data": vm_json(filtered) })).into_response()
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("list_vms task failed: {e}") }))).into_response(),
@@ -3229,7 +3237,7 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
         return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
     }
     match create_vm(req) {
-        Ok(vm) => { state.tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await; (StatusCode::CREATED, Json(json!({ "data": vm }))).into_response() }
+        Ok(vm) => { state.tasks.record_instant("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(())).await; (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response() }
         Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
     }
 }
@@ -3252,7 +3260,7 @@ async fn api_update_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
         }
     }
     match update_vm(id, req) {
-        Ok(cfg) => { state.tasks.record_instant("vm-config", &format!("vm-{id}"), &Ok(())).await; Json(json!({ "data": cfg })).into_response() }
+        Ok(cfg) => { state.tasks.record_instant("vm-config", &format!("vm-{id}"), &Ok(())).await; Json(json!({ "data": vm_json(cfg) })).into_response() }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -4115,16 +4123,24 @@ async fn api_apply_network(State(state): State<AppState>, headers: HeaderMap) ->
     }
 }
 
+#[derive(Deserialize)]
+struct CloudInitRequest {
+    #[serde(flatten)]
+    settings: CloudInitConfig,
+    #[serde(default)]
+    remove_password: bool,
+}
+
 async fn api_vm_cloudinit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<u32>,
-    Json(req): Json<CloudInitConfig>,
+    Json(req): Json<CloudInitRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
         return e.into_response();
     }
-    let res = generate_cloudinit_iso(id, req);
+    let res = update_cloudinit(id, req.settings, req.remove_password);
     let mut live_reloaded = false;
     if let Ok(ref path) = res {
         if let Ok(hmp) = qmp_monitor_command(id, &format!("change cloudinit0 \"{path}\"")).await {
@@ -4374,7 +4390,7 @@ async fn api_clone_vm(
         .record_instant("vm-clone", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(vm) => (StatusCode::CREATED, Json(json!({ "data": vm }))).into_response(),
+        Ok(vm) => (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -4393,7 +4409,7 @@ async fn api_template_vm(
         .record_instant("vm-template", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(cfg) => Json(json!({ "data": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "data": vm_json(cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -4413,7 +4429,7 @@ async fn api_add_vm_disk(
         .record_instant("vm-add-disk", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(cfg) => (StatusCode::CREATED, Json(json!({ "data": cfg }))).into_response(),
+        Ok(cfg) => (StatusCode::CREATED, Json(json!({ "data": vm_json(cfg) }))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -4432,7 +4448,7 @@ async fn api_remove_vm_disk(
         .record_instant("vm-del-disk", &format!("vm/{id}/disk{}", idx + 1), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(cfg) => Json(json!({ "data": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "data": vm_json(cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -5102,7 +5118,7 @@ async fn api_resize_vm_disk(
         .record_instant("vm-disk-resize", &format!("vm/{id} +{}G", req.size_gb), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(cfg) => Json(json!({ "data": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "data": vm_json(cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -5461,7 +5477,7 @@ async fn api_import_vm_disk(
         .record_instant("vm-import-disk", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
         .await;
     match res {
-        Ok(cfg) => Json(json!({ "data": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "data": vm_json(cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -5871,7 +5887,8 @@ async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Js
         }
     }
     match res {
-        Ok(val) => Json(val).into_response(),
+        // Nodes that are not upgraded yet still send it.
+        Ok(val) => Json(vm_json(val)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -6049,7 +6066,7 @@ async fn api_inspect_backup_config(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     match inspect_backup_config(q.storage.as_deref(), &name) {
-        Ok(cfg) => Json(json!({ "config": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "config": timely_core::kvm::hide_password_in_text(&cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -7097,7 +7114,7 @@ async fn api_revert_vm_pending(
         return e.into_response();
     }
     match revert_vm_pending(id) {
-        Ok(cfg) => Json(json!({ "ok": true, "data": cfg })).into_response(),
+        Ok(cfg) => Json(json!({ "ok": true, "data": vm_json(cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
