@@ -47,7 +47,7 @@ const TIMELY_LOGO: &[&str] = &[
     "     ██║   ██║██║╚██╔╝██║██╔══╝  ██║    ╚██╔╝  ",
     "     ██║   ██║██║ ╚═╝ ██║███████╗███████╗██║   ",
     "     ╚═╝   ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝╚═╝   ",
-    "        C L O U D   H Y P E R V I S O R",
+    "             H Y P E R V I S O R",
 ];
 
 #[derive(Debug, Clone, Serialize)]
