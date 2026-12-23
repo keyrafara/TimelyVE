@@ -6,7 +6,7 @@ use std::process::Command;
 use crate::kvm::sanitize_tag;
 use crate::storage_pools::{add_pool, list_zfs_pools, AddPoolRequest, StoragePool};
 
-const SPINDOWN_FILE: &str = "/etc/cero-ve/spindown.json";
+const SPINDOWN_FILE: &str = "/etc/timely/spindown.json";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PhysicalDiskView {
@@ -151,7 +151,7 @@ fn load_spindown_map() -> HashMap<String, u32> {
 }
 
 fn save_spindown_map(map: &HashMap<String, u32>) {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     if let Ok(json) = serde_json::to_string_pretty(map) {
         let _ = fs::write(SPINDOWN_FILE, json);
     }
@@ -306,6 +306,15 @@ pub fn sleep_disk_now(device: &str) -> Result<String, String> {
     Ok(format!("Drive {dev} put into standby/sleep"))
 }
 
+/// Mount point an fstab already gives to one of these sources.
+fn fstab_mountpoint(fstab: &str, sources: &[&str]) -> Option<String> {
+    fstab.lines().map(str::split_whitespace).find_map(|mut cols| {
+        let source = cols.next().filter(|s| sources.contains(s))?;
+        debug_assert!(!source.starts_with('#'));
+        cols.next().filter(|mp| mp.starts_with("/mnt/")).map(str::to_string)
+    })
+}
+
 pub fn mount_physical_disk(
     device: &str,
     label: &str,
@@ -313,17 +322,7 @@ pub fn mount_physical_disk(
 ) -> Result<Option<StoragePool>, String> {
     let dev = validate_dev_path(device)?;
     let id = sanitize_tag(label)?;
-    let mp = format!("/mnt/cero-disks/{id}");
-    fs::create_dir_all(&mp).map_err(|e| e.to_string())?;
-
-    let out = Command::new("mount")
-        .args([&dev, &mp])
-        .output()
-        .map_err(|e| format!("mount failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-
+    let fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
     let uuid = Command::new("blkid")
         .args(["-s", "UUID", "-o", "value", &dev])
         .output()
@@ -335,7 +334,17 @@ pub fn mount_physical_disk(
     } else {
         dev.clone()
     };
-    let fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+    // A disk that was set up before keeps its mount point: shares, pools and
+    // guests refer to it.
+    let mp = fstab_mountpoint(&fstab, &[&fstab_src, &dev]).unwrap_or_else(|| format!("/mnt/timely-disks/{id}"));
+    fs::create_dir_all(&mp).map_err(|e| e.to_string())?;
+    let out = Command::new("mount")
+        .args([&dev, &mp])
+        .output()
+        .map_err(|e| format!("mount failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
     if !fstab.contains(&mp) {
         let _ = fs::write(
             "/etc/fstab",
@@ -695,6 +704,14 @@ pub fn init_gpt_disk(device: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_disk_keeps_its_mount_point() {
+        let fstab = "UUID=1 / ext4 x 0 1\nUUID=ab /mnt/old-disks/media auto defaults 0 2\n";
+        assert_eq!(fstab_mountpoint(fstab, &["UUID=ab", "/dev/sdb1"]).as_deref(), Some("/mnt/old-disks/media"));
+        assert_eq!(fstab_mountpoint(fstab, &["UUID=1"]), None);
+        assert_eq!(fstab_mountpoint(fstab, &["UUID=zz"]), None);
+    }
 
     #[test]
     fn encodes_hdparm_spindown_timeouts() {

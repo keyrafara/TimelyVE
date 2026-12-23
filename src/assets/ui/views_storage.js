@@ -6,7 +6,7 @@ export function renderStorageView(t, host, toolbar) {
   if (state.scopeType === "peerstorage") {
     const [pNode, poolId = "local"] = String(state.scopeId).split("::");
     const peer = (state.clusterPeers || []).find((p) => p.name === pNode);
-    const pool = (peer?.pools || []).find((p) => p.id === poolId) || { id: poolId, kind: "dir", target: "/var/lib/cero-ve", mountpoint: "/var/lib/cero-ve", content: "images, isos, backups, templates", used_bytes: 0, total_bytes: 0 };
+    const pool = (peer?.pools || []).find((p) => p.id === poolId) || { id: poolId, kind: "dir", target: "/var/lib/timely", mountpoint: "/var/lib/timely", content: "images, isos, backups, templates", used_bytes: 0, total_bytes: 0 };
     const pd = state.peerDetail;
     const pSt = `?storage=${encodeURIComponent(pool.id)}`;
     heading = `Storage '${pool.id}' (${pNode}) - ${formatTabTitle(state.tab)}`;
@@ -71,7 +71,7 @@ export function renderStorageView(t, host, toolbar) {
         <div class="bar"><div class="bar-fill" style="width:${diskPct}%"></div></div></section>`;
     }
   } else {
-    const pool = state.pools.find((p) => p.id === state.scopeId) || { id: state.scopeId || "local", kind: "dir", target: "/var/lib/cero-ve", mountpoint: "/var/lib/cero-ve", content: "images, isos, backups, templates" };
+    const pool = state.pools.find((p) => p.id === state.scopeId) || { id: state.scopeId || "local", kind: "dir", target: "/var/lib/timely", mountpoint: "/var/lib/timely", content: "images, isos, backups, templates" };
     heading = `Storage '${pool.id}' - ${formatTabTitle(state.tab)}`;
     if (state.tab === "vmdisks") {
       const diskRows = [];

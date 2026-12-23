@@ -55,7 +55,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Releasing Timely Cloud ${VERSION} (tag ${TAG})"
           # Keep package metadata in sync with the tag being released.
-          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/cero-ve-native/DEBIAN/control
+          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/timely-cloud/DEBIAN/control
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -88,7 +88,7 @@ jobs:
           VERSION="${{ steps.ver.outputs.version }}"
           sudo bash installer/build-timely-iso.sh "$VERSION" \
             "build/timely-cloud_${VERSION}_amd64.deb" \
-            target/release/cero-installer build
+            target/release/timely-installer build
           sudo chown -R "$(id -u):$(id -g)" build
           ls -lh build/*.iso
 

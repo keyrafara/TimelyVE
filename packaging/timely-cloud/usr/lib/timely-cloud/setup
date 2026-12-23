@@ -1,0 +1,186 @@
+#!/bin/bash
+# Creates what the panel needs on this host and starts the services. Run by
+# postinst on every installation and upgrade; existing data is kept.
+set -euo pipefail
+
+mkdir -p /var/lib/timely/vms /var/lib/timely/images /var/lib/timely/isos /var/lib/timely/backups /var/lib/timely/template/cache /etc/timely/tls /etc/qemu /run/timely /var/lib/timely-cloud
+chmod 0700 /var/lib/timely-cloud
+
+# Distro detection: Ubuntu hosts use netplan/systemd-networkd, not ifupdown.
+# Debian-only bits (Debian sources seed, if-up.d banner)
+# are skipped there; everything else is distro-neutral.
+DISTRO_ID=""
+if [ -r /etc/os-release ]; then
+  DISTRO_ID=$(. /etc/os-release && printf '%s' "${ID:-}")
+fi
+IS_UBUNTU=0
+[ "$DISTRO_ID" = "ubuntu" ] && IS_UBUNTU=1
+
+[ -e /etc/default/timely ] || install -m 0644 /usr/share/timely-cloud/default /etc/default/timely
+
+# Create dedicated unprivileged user for timely-proxy (1:1 isolation like Proxmox www-data)
+if ! id -u timely-proxy >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin timely-proxy || true
+fi
+
+# Generate self-signed TLS certificate for native HTTPS on :8006
+if [ ! -f /etc/timely/tls/cert.pem ] && command -v openssl >/dev/null 2>&1; then
+  HOST_SAN="DNS:timelycloud,DNS:localhost,IP:127.0.0.1"
+  HN=$(hostname -s 2>/dev/null || true)
+  [ -n "$HN" ] && [ "$HN" != "timelycloud" ] && HOST_SAN="${HOST_SAN},DNS:${HN}"
+  PRIMARY_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$PRIMARY_IP" ] && HOST_SAN="${HOST_SAN},IP:${PRIMARY_IP}"
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout /etc/timely/tls/key.pem \
+    -out /etc/timely/tls/cert.pem \
+    -days 3650 -subj "/CN=timelycloud/O=Timely Cloud/OU=Timely Cloud" \
+    -addext "subjectAltName=${HOST_SAN}" >/dev/null 2>&1 || true
+  chown -R timely-proxy:timely-proxy /etc/timely/tls || true
+  chmod 0600 /etc/timely/tls/key.pem || true
+  chmod 0644 /etc/timely/tls/cert.pem || true
+fi
+
+if ! grep -q '^allow all' /etc/qemu/bridge.conf 2>/dev/null; then
+  echo "allow all" > /etc/qemu/bridge.conf
+fi
+chmod 0644 /etc/qemu/bridge.conf
+
+# The proxy reads the key as its own user.
+[ ! -d /etc/timely/tls ] || chown -R timely-proxy:timely-proxy /etc/timely/tls || true
+
+# TimelyVE updates ship as Timely Cloud releases; no third-party APT repo.
+# Never overwrite an existing sources.list on a running system; only seed
+# Debian defaults when the file is missing or empty (fresh ISO installs).
+if [ "$IS_UBUNTU" -eq 0 ] && [ ! -s /etc/apt/sources.list ] && [ ! -e /etc/apt/sources.list.d/debian.sources ]; then
+  cat <<'APT_EOF' > /etc/apt/sources.list
+deb https://deb.debian.org/debian trixie main contrib non-free-firmware
+deb https://deb.debian.org/debian trixie-updates main contrib non-free-firmware
+deb https://security.debian.org/debian-security trixie-security main contrib non-free-firmware
+APT_EOF
+fi
+
+# Panel login: without admin.conf nobody can log in after a .deb install on
+# an existing Debian system. Generate a one-time root password, store it
+# mode 0600, and print it once so the admin can change it after first login.
+if [ ! -f /etc/timely/admin.conf ]; then
+  ADMIN_PW=$(openssl rand -base64 24 2>/dev/null | tr -d '/+=' | head -c 20)
+  [ -n "$ADMIN_PW" ] || ADMIN_PW=$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+  ( umask 077; printf 'user=root\npass=%s\n' "$ADMIN_PW" > /etc/timely/admin.conf )
+  chmod 0600 /etc/timely/admin.conf
+  echo "============================================================"
+  echo "Timely Cloud panel login created: user 'root', password: $ADMIN_PW"
+  echo "Change it after first login (Datacenter > Permissions > Users)."
+  echo "============================================================"
+fi
+
+# Guest Host identity: every CT shows "Host: Timely Cloud" (fastfetch/DMI).
+# The daemon also self-heals this on CT create/start; installing it here
+# covers fresh .deb/.iso installs before the first guest exists.
+mkdir -p /var/lib/timely/dmi
+printf 'Timely Cloud\n' > /var/lib/timely/dmi/product_name
+printf 'Timely\n' > /var/lib/timely/dmi/sys_vendor
+printf '\n' > /var/lib/timely/dmi/product_version
+if [ -f /usr/share/lxc/config/common.conf ] && ! grep -q 'timely/dmi/product_name' /usr/share/lxc/config/common.conf; then
+  cat >> /usr/share/lxc/config/common.conf <<'DMI_EOF'
+
+# Timely Cloud guest Host identity (managed by Timely Cloud)
+lxc.mount.entry = /var/lib/timely/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0
+lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0
+lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0
+DMI_EOF
+fi
+
+# Guest networking on a host bridge: bridged frames must not be pushed
+# through iptables FORWARD DROP, and multicast snooping must not eat
+# DHCP/Router Advertisements destined for guests.
+mkdir -p /etc/sysctl.d 2>/dev/null || true
+cat > /etc/sysctl.d/99-timely-bridge.conf <<'SYSCTL_EOF' || true
+net.bridge.bridge-nf-call-iptables=0
+net.bridge.bridge-nf-call-ip6tables=0
+SYSCTL_EOF
+sysctl -p /etc/sysctl.d/99-timely-bridge.conf >/dev/null 2>&1 || true
+if [ -d /etc/NetworkManager/dispatcher.d ]; then
+  cat > /etc/NetworkManager/dispatcher.d/99-timely-bridge <<'DISP_EOF' || true
+#!/bin/sh
+if [ "$1" = "vmbr0" ]; then
+  echo 0 > /sys/class/net/vmbr0/bridge/multicast_snooping 2>/dev/null
+fi
+DISP_EOF
+  chmod 0755 /etc/NetworkManager/dispatcher.d/99-timely-bridge
+fi
+[ -e /sys/class/net/vmbr0/bridge/multicast_snooping ] && echo 0 > /sys/class/net/vmbr0/bridge/multicast_snooping 2>/dev/null || true
+
+chmod 0755 /usr/sbin/timely-banner /usr/sbin/timely-dhcp 2>/dev/null || true
+sysctl -p /etc/sysctl.d/99-timely-console.conf >/dev/null 2>&1 || true
+if [ "$IS_UBUNTU" -eq 0 ]; then
+  chmod 0755 /etc/network/if-up.d/timely-banner 2>/dev/null || true
+  /usr/sbin/timely-banner >/dev/null 2>&1 || true
+fi
+
+# Isolated guest NAT bridge vmbr1 (10.10.10.1/24): guests default to it
+# and get DHCP+NAT from the host, so NAT Gateway forwards always have a
+# private guest IP even when the upstream switch (Hyper-V) drops guest
+# MACs on vmbr0. Only added when vmbr1 is not already configured
+# (home/Batam custom vmbr1 setups are left untouched).
+if [ "$IS_UBUNTU" -eq 0 ] && [ -f /etc/network/interfaces ] && ! grep -Eq '^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+vmbr1([[:space:]]|$)' /etc/network/interfaces; then
+  cat >> /etc/network/interfaces <<'VMR1_EOF'
+
+# Timely guest NAT (vmbr1)
+auto vmbr1
+allow-hotplug vmbr1
+iface vmbr1 inet static
+    address 10.10.10.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+VMR1_EOF
+  if [ -d /run/systemd/system ]; then
+    ifup vmbr1 >/dev/null 2>&1 || true
+  fi
+fi
+
+# Guests that run already must not be started or stopped by an upgrade. The
+# guest service only has to be active, so that it shuts them down with the host.
+start_guest_service() {
+  systemctl is-active -q timely-guests.service && return 0
+  mkdir -p /run/timely
+  touch /run/timely/guests.started
+  # The migration service runs before this one, so waiting would block it.
+  systemctl start --no-block timely-guests.service || true
+}
+
+if command -v systemctl >/dev/null 2>&1; then
+  mkdir -p /etc/default
+  printf 'USE_LXC_BRIDGE="false"\n' > /etc/default/lxc-net
+  systemctl disable lxc-net.service 2>/dev/null || true
+  systemctl enable lxcfs.service 2>/dev/null || true
+  for unit in timely-daemon timely-proxy timely-statd timely-ha timely-guests timely-dhcp; do
+    systemctl enable "$unit.service" || true
+  done
+  [ "$IS_UBUNTU" -eq 1 ] || systemctl enable timely-banner.service || true
+  if [ ! -s /var/lib/timely/cluster.json ]; then
+    systemctl disable corosync.service 2>/dev/null || true
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl stop lxc-net.service 2>/dev/null || true
+    ip link delete lxcbr0 2>/dev/null || true
+    if [ ! -s /var/lib/timely/cluster.json ]; then
+      systemctl stop corosync.service 2>/dev/null || true
+    fi
+    systemctl daemon-reload || true
+    [ "$IS_UBUNTU" -eq 1 ] || /usr/sbin/timely-banner >/dev/null 2>&1 || true
+    if [ "${TIMELY_GUESTS_LIVE:-1}" = 1 ]; then
+      systemctl start lxcfs.service 2>/dev/null || true
+      start_guest_service
+    else
+      # Finishing an upgrade while the host boots: start the guests as usual.
+      systemctl start --no-block lxcfs.service timely-guests.service || true
+    fi
+    # --no-block lets dpkg finish before the daemon restarts, which ends a
+    # panel shell that the upgrade may run in.
+    systemctl restart --no-block timely-daemon.service timely-statd.service timely-ha.service timely-proxy.service || true
+  fi
+fi
+# Links to scripts that an earlier version had.
+find /usr/bin -maxdepth 1 -xtype l -lname '/usr/lib/timely-cloud/*' -delete || true
+touch /var/lib/timely-cloud/installed

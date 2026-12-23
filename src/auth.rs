@@ -13,15 +13,15 @@ use tokio::sync::RwLock;
 
 use crate::kvm::sanitize_tag;
 
-const AUTH_FILE: &str = "/etc/cero-ve/admin.conf";
-const USERS_FILE: &str = "/etc/cero-ve/users.json";
-const TOKENS_FILE: &str = "/etc/cero-ve/tokens.json";
-const ACL_FILE: &str = "/etc/cero-ve/acl.json";
-const GROUPS_FILE: &str = "/etc/cero-ve/groups.json";
-const RPOOLS_FILE: &str = "/etc/cero-ve/resource-pools.json";
-const SECURITY_FILE: &str = "/etc/cero-ve/security.json";
-const WEBAUTHN_FILE: &str = "/etc/cero-ve/webauthn.json";
-const AUDIT_LOG_FILE: &str = "/var/log/cero-ve/audit.jsonl";
+const AUTH_FILE: &str = "/etc/timely/admin.conf";
+const USERS_FILE: &str = "/etc/timely/users.json";
+const TOKENS_FILE: &str = "/etc/timely/tokens.json";
+const ACL_FILE: &str = "/etc/timely/acl.json";
+const GROUPS_FILE: &str = "/etc/timely/groups.json";
+const RPOOLS_FILE: &str = "/etc/timely/resource-pools.json";
+const SECURITY_FILE: &str = "/etc/timely/security.json";
+const WEBAUTHN_FILE: &str = "/etc/timely/webauthn.json";
+const AUDIT_LOG_FILE: &str = "/var/log/timely/audit.jsonl";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SecurityPolicy {
@@ -47,14 +47,14 @@ pub fn get_security_policy() -> SecurityPolicy {
 }
 
 pub fn save_security_policy(p: SecurityPolicy) -> Result<SecurityPolicy, String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(SECURITY_FILE, serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(p)
 }
 
 pub fn record_audit(user: &str, action: &str, target: &str, ok: bool, detail: &str) {
-    let _ = fs::create_dir_all("/var/log/cero-ve");
+    let _ = fs::create_dir_all("/var/log/timely");
     let ev = AuditEvent {
         ts: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         user: user.into(),
@@ -134,7 +134,7 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
     } else {
         list.push(entry);
     }
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -143,7 +143,7 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
 pub fn delete_resource_pool(id: &str) -> Result<Vec<ResourcePool>, String> {
     let mut list = list_resource_pools();
     list.retain(|p| p.id != id);
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -327,8 +327,8 @@ pub fn verify_external_realm(username: &str, password: &str, realm_filter: Optio
             } else {
                 format!("uid={clean_user},{}", realm.base_dn_or_client)
             };
-            let pw_path = format!("/run/cero-ve/ldap-pw-{}-{}.tmp", std::process::id(), random_hex(6));
-            let _ = fs::create_dir_all("/run/cero-ve");
+            let pw_path = format!("/run/timely/ldap-pw-{}-{}.tmp", std::process::id(), random_hex(6));
+            let _ = fs::create_dir_all("/run/timely");
             if write_secret_new_file(&pw_path, password.as_bytes()).is_err() {
                 continue;
             }
@@ -460,8 +460,8 @@ pub fn sync_realm(
             if bpw.contains('\0') {
                 return Err("Invalid bind password".into());
             }
-            let tmp = format!("/run/cero-ve/ldap-sync-{}-{}.tmp", std::process::id(), random_hex(6));
-            let _ = fs::create_dir_all("/run/cero-ve");
+            let tmp = format!("/run/timely/ldap-sync-{}-{}.tmp", std::process::id(), random_hex(6));
+            let _ = fs::create_dir_all("/run/timely");
             write_secret_new_file(&tmp, bpw.as_bytes())?;
             cmd.args(["-y", &tmp]);
             pw_path = Some(tmp);
@@ -636,7 +636,7 @@ pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
         members,
         comment: req.comment.unwrap_or_default(),
     });
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(
         GROUPS_FILE,
         serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
@@ -648,7 +648,7 @@ pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
 pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
     let mut list = list_groups();
     list.retain(|g| g.name != name);
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(
         GROUPS_FILE,
         serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
@@ -676,7 +676,7 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
     let id = list.iter().map(|a| a.id).max().unwrap_or(0) + 1;
     let propagate = req.propagate.unwrap_or(true);
     list.push(AclEntry { id, path, user, role, propagate });
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(ACL_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -685,7 +685,7 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
 pub fn delete_acl(id: u64) -> Result<Vec<AclEntry>, String> {
     let mut list = list_acls();
     list.retain(|a| a.id != id);
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(ACL_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -964,7 +964,7 @@ pub struct CreateTokenRequest {
     pub privsep: Option<bool>,
 }
 
-const SESSIONS_FILE: &str = "/run/cero-ve/sessions.json";
+const SESSIONS_FILE: &str = "/run/timely/sessions.json";
 
 fn load_persisted_sessions() -> HashMap<String, SessionInfo> {
     fs::read_to_string(SESSIONS_FILE)
@@ -1250,7 +1250,7 @@ impl AuthStore {
         if r.is_none() || r == Some("pam") {
             let (expected_user, expected_pass) = load_admin_credentials();
             if user == expected_user && verify_password(pass, &expected_pass) {
-                if !expected_pass.starts_with("$argon2") && env::var("CERO_ADMIN_PASS").is_err() {
+                if !expected_pass.starts_with("$argon2") && env::var("TIMELY_ADMIN_PASS").is_err() {
                     if let Ok(hashed) = hash_password(pass) {
                         let _ = write_secret_file(
                             std::path::Path::new(AUTH_FILE),
@@ -1457,7 +1457,7 @@ impl AuthStore {
     }
 
     pub async fn create_session_with_realm(&self, username: &str, role: &str, realm: &str, external: bool) -> String {
-        let token = format!("cero_{}", random_hex(16));
+        let token = format!("timely_{}", random_hex(16));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut guard = self.sessions.write().await;
         guard.retain(|_, v| v.expires_at == 0 || v.expires_at > now);
@@ -1606,8 +1606,8 @@ fn normalize_role(raw: &str) -> Result<String, String> {
 }
 
 fn load_admin_credentials() -> (String, String) {
-    if let Ok(pass) = env::var("CERO_ADMIN_PASS") {
-        let user = env::var("CERO_ADMIN_USER").unwrap_or_else(|_| "root".into());
+    if let Ok(pass) = env::var("TIMELY_ADMIN_PASS") {
+        let user = env::var("TIMELY_ADMIN_USER").unwrap_or_else(|_| "root".into());
         return (user, pass);
     }
     if let Ok(raw) = fs::read_to_string(AUTH_FILE) {
@@ -1978,7 +1978,7 @@ pub fn delete_token(id: &str) -> Result<(), String> {
 pub fn extract_cookie_token(cookie_header: Option<&str>) -> Option<String> {
     let raw = cookie_header?;
     for part in raw.split(';') {
-        if let Some(val) = part.trim().strip_prefix("TimelySession=").or_else(|| part.trim().strip_prefix("CeroSession=")) {
+        if let Some(val) = part.trim().strip_prefix("TimelySession=") {
             return Some(val.to_string());
         }
     }
@@ -1987,7 +1987,13 @@ pub fn extract_cookie_token(cookie_header: Option<&str>) -> Option<String> {
 
 pub fn extract_api_token(auth_header: Option<&str>) -> Option<(String, String)> {
     let raw = auth_header?.trim();
-    let rest = raw.strip_prefix("TimelyAPIToken=").or_else(|| raw.strip_prefix("CeroAPIToken="))?;
+    // "TimelyAPIToken=id=secret". The word in front of "APIToken" is not
+    // checked: clients set up for an earlier name of the panel keep working,
+    // and only the id and secret decide.
+    let (scheme, rest) = raw.split_once("APIToken=")?;
+    if !scheme.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
     let (id, secret) = rest.split_once('=')?;
     if id.is_empty() || secret.is_empty() {
         return None;
@@ -2241,8 +2247,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_cero_api_token_header() {
-        let parsed = extract_api_token(Some("CeroAPIToken=root!ci-bot=deadbeef1234"));
+    fn parses_timely_api_token_header() {
+        let parsed = extract_api_token(Some("TimelyAPIToken=root!ci-bot=deadbeef1234"));
         assert_eq!(parsed, Some(("root!ci-bot".into(), "deadbeef1234".into())));
         assert_eq!(extract_api_token(Some("Bearer xyz")), None);
     }
@@ -2377,7 +2383,7 @@ mod tests {
 
     #[test]
     fn hardens_secret_files_and_oidc_state() {
-        let dir = std::env::temp_dir().join(format!("cero-sec-{}", random_hex(4)));
+        let dir = std::env::temp_dir().join(format!("timely-sec-{}", random_hex(4)));
         let path = dir.join("nested/secret.json");
         write_secret_file(&path, "{\"ok\":true}").expect("write_secret_file");
         assert_eq!(fs::read_to_string(&path).unwrap(), "{\"ok\":true}");

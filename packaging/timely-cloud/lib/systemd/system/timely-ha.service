@@ -1,0 +1,15 @@
+[Unit]
+Description=Timely Cloud High Availability Watchdog (Proxmox pve-ha equivalent)
+After=network-online.target timely-daemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# VMs started by the watchdog or after a backup must survive a restart.
+KillMode=process
+ExecStart=/usr/bin/timely-ha
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

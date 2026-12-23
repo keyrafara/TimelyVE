@@ -1,0 +1,14 @@
+[Unit]
+Description=Timely Cloud management bridge DHCP (retry until vmbr0 has IPv4)
+After=networking.service network-pre.target
+Wants=networking.service
+Before=timely-banner.service timely-firstboot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/timely-dhcp
+RemainAfterExit=yes
+TimeoutStartSec=360
+
+[Install]
+WantedBy=multi-user.target

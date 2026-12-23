@@ -10,7 +10,7 @@ use tokio::process::Command;
 use crate::auth::{random_hex, write_secret_file};
 use crate::kvm::{create_vm, delete_vm, get_vm_config, guest_id_in_use, list_vms, next_vm_id, vm_disk_path_for, CreateVmRequest};
 
-const ESXI_SOURCES_FILE: &str = "/etc/cero-ve/esxi-sources.json";
+const ESXI_SOURCES_FILE: &str = "/etc/timely/esxi-sources.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EsxiSource {
@@ -394,7 +394,7 @@ pub async fn list_esxi_vms(source_name: &str) -> Result<Vec<EsxiVmSummary>, Stri
     if src.username.is_empty() || src.password.is_empty() {
         return Err("ESXi username and password are required for SOAP discovery (or set local datastore_path)".into());
     }
-    let jar = PathBuf::from(format!("/run/cero-esxi-{}.cookie", random_hex(8)));
+    let jar = PathBuf::from(format!("/run/timely-esxi-{}.cookie", random_hex(8)));
     let _ = fs::write(&jar, "");
     #[cfg(unix)]
     {

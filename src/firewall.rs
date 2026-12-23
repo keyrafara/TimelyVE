@@ -447,7 +447,7 @@ pub fn expand_macro(name: &str) -> Option<&'static [(&'static str, &'static str)
         "HTTP_HTTPS" => Some(&[("tcp", "80,443")]),
         "PING" => Some(&[("icmp", "any"), ("icmpv6", "any")]),
         "DNS" => Some(&[("tcp", "53"), ("udp", "53")]),
-        "TIMELYVE" | "CEROVE" => Some(&[("tcp", "8006")]),
+        "TIMELYVE" => Some(&[("tcp", "8006")]),
         "SMB" => Some(&[("tcp", "445")]),
         "NFS" => Some(&[("tcp", "2049")]),
         "NTP" => Some(&[("udp", "123")]),
@@ -465,7 +465,7 @@ pub fn render_nftables_ruleset_v3(
     guest_opts: &std::collections::BTreeMap<String, GuestFwOptions>,
 ) -> String {
     if !opts.enabled {
-        return "table inet cero_fw\ndelete table inet cero_fw\ntable bridge cero_fw_bridge\ndelete table bridge cero_fw_bridge\n".into();
+        return "table inet timely_fw\ndelete table inet timely_fw\ntable bridge timely_fw_bridge\ndelete table bridge timely_fw_bridge\n".into();
     }
 
     let scope_iface_pattern = |scope: &str| -> Option<String> {
@@ -477,7 +477,7 @@ pub fn render_nftables_ruleset_v3(
             if !ct_ref.is_empty() && ct_ref.chars().all(|c| c.is_ascii_digit()) {
                 return Some(format!("veth{ct_ref}i*"));
             } else if let Ok(cfg) = fs::read_to_string(format!("/var/lib/lxc/{ct_ref}/config")) {
-                if let Some(cid) = cfg.lines().find_map(|l| l.trim().strip_prefix("# cero-ctid:").map(|s| s.trim().to_string())) {
+                if let Some(cid) = cfg.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:").map(|s| s.trim().to_string())) {
                     if cid.chars().all(|c| c.is_ascii_digit()) {
                         return Some(format!("veth{cid}i*"));
                     }
@@ -546,8 +546,9 @@ pub fn render_nftables_ruleset_v3(
     // Key: (is_wildcard, if_match_pattern, chain_iface_id, dir_tag) - exact NICs jump before wildcards
     let mut guest_chains: std::collections::BTreeMap<(bool, String, String, String), Vec<String>> = std::collections::BTreeMap::new();
 
+    let nat_bridge = crate::network::nat_bridge();
     let mut out = format!(
-        "table inet cero_fw\ndelete table inet cero_fw\ntable bridge cero_fw_bridge\ndelete table bridge cero_fw_bridge\ntable inet cero_fw {{\n  chain input {{\n    type filter hook input priority 0; policy {policy_in_base};\n    iif \"lo\" accept\n    iifname \"ceronat0\" udp dport {{ 53, 67 }} accept\n    ct state established,related accept\n"
+        "table inet timely_fw\ndelete table inet timely_fw\ntable bridge timely_fw_bridge\ndelete table bridge timely_fw_bridge\ntable inet timely_fw {{\n  chain input {{\n    type filter hook input priority 0; policy {policy_in_base};\n    iif \"lo\" accept\n    iifname \"{nat_bridge}\" udp dport {{ 53, 67 }} accept\n    ct state established,related accept\n"
     );
     let mut blocks_mgmt_22 = false;
     let mut blocks_mgmt_8006 = false;
@@ -576,7 +577,7 @@ pub fn render_nftables_ruleset_v3(
     }
     if opts.policy_in == "REJECT" {
         if log_drop {
-            out.push_str("    limit rate 5/second log prefix \"cero_fw DROP: \"\n");
+            out.push_str("    limit rate 5/second log prefix \"timely_fw DROP: \"\n");
         }
         out.push_str("    reject\n");
     }
@@ -633,7 +634,7 @@ pub fn render_nftables_ruleset_v3(
             }
         } else if let Some(ct_ref) = scope.strip_prefix("ct:") {
             if let Ok(cfg) = fs::read_to_string(format!("/var/lib/lxc/{ct_ref}/config")) {
-                if let Some(cid) = cfg.lines().find_map(|l| l.trim().strip_prefix("# cero-ctid:").map(|s| s.trim().to_string())).filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                if let Some(cid) = cfg.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:").map(|s| s.trim().to_string())).filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
                     for nic_idx in 0..8usize {
                         let key = format!("lxc.net.{nic_idx}.hwaddr");
                         if let Some(mac) = cfg.lines().find_map(|l| l.trim().split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string())) {
@@ -668,7 +669,7 @@ pub fn render_nftables_ruleset_v3(
                     entry.push("    udp dport 68 accept\n".into());
                 }
                 if log_drop {
-                    entry.push("    limit rate 5/second log prefix \"cero_fw DROP: \"\n".into());
+                    entry.push("    limit rate 5/second log prefix \"timely_fw DROP: \"\n".into());
                 }
                 entry.push(if gopt.policy_in == "REJECT" { "    reject\n".into() } else { "    drop\n".into() });
             }
@@ -678,7 +679,7 @@ pub fn render_nftables_ruleset_v3(
                     entry.push("    udp dport 67 accept\n".into());
                 }
                 if log_drop {
-                    entry.push("    limit rate 5/second log prefix \"cero_fw DROP: \"\n".into());
+                    entry.push("    limit rate 5/second log prefix \"timely_fw DROP: \"\n".into());
                 }
                 entry.push(if gopt.policy_out == "REJECT" { "    reject\n".into() } else { "    drop\n".into() });
             }
@@ -721,7 +722,7 @@ pub fn render_nftables_ruleset_v3(
         }
         out.push_str("  }\n");
     }
-    out.push_str("}\ntable bridge cero_fw_bridge {\n  chain forward {\n    type filter hook forward priority 0; policy accept;\n    ct state established,related accept\n");
+    out.push_str("}\ntable bridge timely_fw_bridge {\n  chain forward {\n    type filter hook forward priority 0; policy accept;\n    ct state established,related accept\n");
     for ((_, match_if, chain_if, dir_tag), _) in &guest_chains {
         let hook_if = if dir_tag == "in" { "oifname" } else { "iifname" };
         out.push_str(&format!("    {hook_if} \"{match_if}\" jump guest_{chain_if}_{dir_tag}\n"));
@@ -746,7 +747,7 @@ fn format_nft_rule(r: &FirewallRule, prefix: &str, any_addr: bool, is_v6: bool, 
     let rule_log = r.log_level.trim();
     let log_active = if !rule_log.is_empty() { rule_log != "nolog" } else { log_drop && matches!(verdict.as_str(), "drop" | "reject") };
     let log_prefix = if log_active {
-        format!("limit rate 5/second log prefix \"cero_fw {}: \" ", verdict.to_uppercase())
+        format!("limit rate 5/second log prefix \"timely_fw {}: \" ", verdict.to_uppercase())
     } else {
         String::new()
     };
@@ -796,8 +797,8 @@ pub fn apply_nftables() -> Result<(), String> {
     let opts = get_fw_options();
     let gopts = list_all_guest_fw_options();
     let nft_text = render_nftables_ruleset_v3(&rules, &aliases, &groups, &ipsets, &opts, &gopts);
-    let nft_file = "/etc/cero-ve/firewall.nft";
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let nft_file = "/etc/timely/firewall.nft";
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(nft_file, nft_text).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("nft")
         .args(["-f", nft_file])
@@ -1155,7 +1156,7 @@ pub fn delete_security_group(name: &str) -> Result<Vec<FwSecurityGroup>, String>
 
 pub fn read_firewall_log() -> Vec<String> {
     std::process::Command::new("journalctl")
-        .args(["-k", "-n", "40", "--no-pager", "-g", "nft|cero_fw|DROP|REJECT"])
+        .args(["-k", "-n", "40", "--no-pager", "-g", "nft|timely_fw|DROP|REJECT"])
         .output()
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -1301,7 +1302,7 @@ mod tests {
                 log_level: "info".into(),
             },
         );
-        assert!(logged.contains("log prefix \"cero_fw DROP: \""));
+        assert!(logged.contains("log prefix \"timely_fw DROP: \""));
 
         // Node scope + Macro DNS + Multi-rule Security Group expansion
         let node_macro_txt = render_nftables_ruleset_v2(
@@ -1374,8 +1375,8 @@ mod tests {
                 log_level: "nolog".into(),
             },
         );
-        assert!(disabled.contains("delete table inet cero_fw"));
-        assert!(disabled.contains("delete table bridge cero_fw_bridge"));
+        assert!(disabled.contains("delete table inet timely_fw"));
+        assert!(disabled.contains("delete table bridge timely_fw_bridge"));
     }
 
     #[test]

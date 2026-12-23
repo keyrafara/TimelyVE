@@ -1,41 +1,41 @@
 [package]
-name = "cero-ve"
-version = "1.0.5"
+name = "timelyve"
+version = "1.0.6"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "TimelyVE: Timely Cloud multi-daemon 100% Rust hypervisor panel on Debian 13 / Ubuntu"
 
 [lib]
-name = "cero_core"
+name = "timely_core"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cero-proxy"
-path = "src/bin/cero_proxy.rs"
+name = "timely-proxy"
+path = "src/bin/timely_proxy.rs"
 
 [[bin]]
-name = "cero-daemon"
-path = "src/bin/cero_daemon.rs"
+name = "timely-daemon"
+path = "src/bin/timely_daemon.rs"
 
 [[bin]]
-name = "cero-statd"
-path = "src/bin/cero_statd.rs"
+name = "timely-statd"
+path = "src/bin/timely_statd.rs"
 
 [[bin]]
-name = "cero-ha"
-path = "src/bin/cero_ha.rs"
+name = "timely-ha"
+path = "src/bin/timely_ha.rs"
 
 [[bin]]
-name = "cero-guests"
-path = "src/bin/cero_guests.rs"
+name = "timely-guests"
+path = "src/bin/timely_guests.rs"
 
 [[bin]]
-name = "cero"
-path = "src/bin/cero.rs"
+name = "timely"
+path = "src/bin/timely.rs"
 
 [[bin]]
-name = "cero-installer"
-path = "src/bin/cero_installer.rs"
+name = "timely-installer"
+path = "src/bin/timely_installer.rs"
 
 [dependencies]
 argon2 = "0.5"

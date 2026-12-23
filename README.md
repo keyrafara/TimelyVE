@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.0.5%2Btimely-informational.svg" alt="Version 1.0.5+timely">
+  <img src="https://img.shields.io/badge/version-1.0.6%2Btimely-informational.svg" alt="Version 1.0.6+timely">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -155,29 +155,25 @@ is embedded in the binary and served directly — there is no separate web
 server to configure.
 
 ```text
-Browser ──HTTPS :8006──▶ cero-proxy ──▶ cero-daemon ──▶ KVM/QEMU · LXC
+Browser ──HTTPS :8006──▶ timely-proxy ──▶ timely-daemon ──▶ KVM/QEMU · LXC
                             │               │
                             │               ├─▶ storage pools · NAS/SMB
                             │               ├─▶ NAT gateway (nftables/iptables)
                             │               └─▶ backups · notifications
-                            ├─▶ cero-statd   (metrics & status)
-                            ├─▶ cero-ha      (watchdogs & failure alarms)
-                            └─▶ cero-guests  (guest lifecycle)
+                            ├─▶ timely-statd   (metrics & status)
+                            ├─▶ timely-ha      (watchdogs & failure alarms)
+                            └─▶ timely-guests  (guest lifecycle)
 ```
 
 | Component | Role |
 | --- | --- |
-| `cero-proxy` | HTTPS entry point on port 8006, serves the embedded panel UI, proxies API and console traffic |
-| `cero-daemon` | Core API and orchestration: guests, storage, networking, backups, users |
-| `cero-statd` | Host and guest metrics collection |
-| `cero-ha` | Watchdogs: overdue backups, disk pressure, service and guest health, login-failure alarms |
-| `cero-guests` | Guest lifecycle management |
-| `cero` | Administration CLI |
-| `cero-installer` | Offline TUI installer used by the ISO |
-
-> Internal package, binary, and service names intentionally keep their
-> legacy naming so upgrades remain drop-in; all user-facing branding is
-> Timely Cloud / TimelyVE.
+| `timely-proxy` | HTTPS entry point on port 8006, serves the embedded panel UI, proxies API and console traffic |
+| `timely-daemon` | Core API and orchestration: guests, storage, networking, backups, users |
+| `timely-statd` | Host and guest metrics collection |
+| `timely-ha` | Watchdogs: overdue backups, disk pressure, service and guest health, login-failure alarms |
+| `timely-guests` | Guest lifecycle management |
+| `timely` | Administration CLI |
+| `timely-installer` | Offline TUI installer used by the ISO |
 
 ## Building from source
 
@@ -197,7 +193,7 @@ bash packaging/build-deb.sh build
 
 sudo bash installer/build-timely-iso.sh <version> \
   build/timely-cloud_<version>_amd64.deb \
-  target/release/cero-installer build
+  target/release/timely-installer build
 # → build/timely-cloud-<version>-amd64.iso
 ```
 
@@ -215,6 +211,32 @@ sudo apt install ./timely-cloud_<new-version>_amd64.deb
 
 Panel data, guests, credentials, certificates, and NAT rules are
 preserved across upgrades.
+
+### From 1.0.5 or older to 1.0.6
+
+Up to 1.0.5 the package, commands, services and paths still had the name of
+the project TimelyVE is based on. The upgrade to 1.0.6 moves a server to the
+name `timely`; running guests keep running and nothing has to be set up
+again.
+
+| | Before | Now |
+|---|---|---|
+| Command | `cero` | `timely` |
+| Services | `cero-daemon`, `cero-proxy`, … | `timely-daemon`, `timely-proxy`, … |
+| Settings | `/etc/default/cero-ve`, `CERO_…` | `/etc/default/timely`, `TIMELY_…` |
+| Data | `/etc/cero-ve`, `/var/lib/cero-ve` | `/etc/timely`, `/var/lib/timely` |
+| Metrics | `cero_…` | `timely_…` |
+| Token header | `CeroAPIToken=` | `TimelyAPIToken=` (the old one still works) |
+
+- Links under the old paths stay, so scripts that use them keep working.
+  Monitoring that reads the metrics by name has to be changed.
+- Do not start the upgrade during a backup. If one runs, the upgrade waits.
+- Started from the panel's own shell, the upgrade finishes in the background
+  and the shell closes. The log is in `journalctl -u timely-migrate`.
+- Upgrade all nodes of a cluster together. Until then guests cannot be
+  migrated between old and new nodes, and failover waits.
+- After an interruption, `systemctl start timely-migrate` or a reboot
+  continues where it stopped.
 
 ## Security notes
 

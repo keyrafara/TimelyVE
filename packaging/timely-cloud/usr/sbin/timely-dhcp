@@ -1,0 +1,133 @@
+#!/bin/sh
+# Timely Cloud management-bridge network self-heal (ISO + .deb installs).
+#
+# Two failure modes this fixes, both seen on Hyper-V Default Switch:
+#  1. vmbr0 gets a random locally-administered MAC instead of the NIC
+#     MAC. Hyper-V with MAC spoofing off silently drops frames from
+#     any MAC other than the one assigned to the VM NIC, so DHCP
+#     DISCOVER goes out and no OFFER ever returns (static IPs are
+#     equally unreachable). Fix: pin vmbr0 MAC = physical port MAC.
+#     The ISO installer also writes hwaddress into interfaces(5);
+#     this heals existing installs at every boot.
+#  2. One-shot ifupdown DHCP fires before the synthetic NIC forwards,
+#     times out, never retries: vmbr0 up, no IPv4, banner says
+#     "network not ready yet". Fix: retry DHCP until vmbr0 has a
+#     global IPv4, then refresh the banner with the real panel URL.
+#
+# Safety: static-IP configs are never rewritten and DHCP is never
+# started on them — only the bridge MAC pin applies (runtime only,
+# and a no-op when the MAC already matches, as on home/Batam).
+# DHCP retry runs only when vmbr0 is configured for DHCP, via
+# ifupdown (/etc/network/interfaces, Debian/ISO) or netplan
+# (dhcp4: true under vmbr0, Ubuntu).
+set -u
+
+IFACE="vmbr0"
+INTERFACES="${TIMELY_DHCP_INTERFACES:-/etc/network/interfaces}"
+NETPLAN_DIR="${TIMELY_DHCP_NETPLAN_DIR:-/etc/netplan}"
+DEADLINE_SECS="${TIMELY_DHCP_DEADLINE:-300}"
+SYSNET="${TIMELY_DHCP_SYSNET:-/sys/class/net}"
+
+has_ipv4() {
+  ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | grep -q 'inet '
+}
+
+refresh_banner() {
+  [ -x /usr/sbin/timely-banner ] && /usr/sbin/timely-banner >/dev/null 2>&1 || true
+}
+
+# --- detect vmbr0 mode: dhcp | static | none -------------------------
+MODE="none"
+if grep -Eq "^[[:space:]]*iface[[:space:]]+${IFACE}[[:space:]]+inet[[:space:]]+dhcp([[:space:]]|$)" "$INTERFACES" 2>/dev/null; then
+  MODE="dhcp"
+elif grep -Eq "^[[:space:]]*iface[[:space:]]+${IFACE}[[:space:]]+inet[[:space:]]+static([[:space:]]|$)" "$INTERFACES" 2>/dev/null; then
+  MODE="static"
+elif [ -d "$NETPLAN_DIR" ]; then
+  # crude but safe netplan check: vmbr0 stanza with dhcp4 true nearby
+  if grep -rqsE "^[[:space:]]*${IFACE}:" "$NETPLAN_DIR" 2>/dev/null; then
+    if grep -rqsE 'dhcp4:[[:space:]]*(true|yes)' "$NETPLAN_DIR" 2>/dev/null; then
+      MODE="dhcp"
+    else
+      MODE="static"
+    fi
+  fi
+fi
+
+[ "$MODE" = "none" ] && exit 0
+if [ ! -d "${SYSNET}/${IFACE}" ]; then
+  # networking.service may not have created the bridge yet / failed
+  ifup "$IFACE" >/dev/null 2>&1 || true
+fi
+[ -d "${SYSNET}/${IFACE}" ] || exit 0
+
+# --- pin bridge MAC to physical port MAC -----------------------------
+pin_bridge_mac() {
+  port=$(sed -n "s/^[[:space:]]*bridge-ports[[:space:]]\+\([^[:space:]]\+\).*/\1/p" "$INTERFACES" 2>/dev/null | head -n1)
+  if [ -z "$port" ] || [ "$port" = "none" ]; then
+    # fall back: first bridge member backed by a real device
+    for m in "${SYSNET}/${IFACE}/brif/"*; do
+      [ -e "$m" ] || continue
+      name=$(basename "$m")
+      if [ -e "${SYSNET}/${name}/device" ]; then port="$name"; break; fi
+    done
+  fi
+  [ -n "${port:-}" ] && [ "$port" != "none" ] || return 0
+  [ -r "${SYSNET}/${port}/address" ] && [ -r "${SYSNET}/${IFACE}/address" ] || return 0
+  port_mac=$(cat "${SYSNET}/${port}/address")
+  bridge_mac=$(cat "${SYSNET}/${IFACE}/address")
+  if [ "$port_mac" != "$bridge_mac" ]; then
+    echo "timely-dhcp: pinning ${IFACE} MAC ${bridge_mac} -> ${port_mac} (port ${port})"
+    ip link set "$IFACE" down 2>/dev/null || true
+    ip link set "$IFACE" address "$port_mac" 2>/dev/null || true
+    ip link set "$IFACE" up 2>/dev/null || true
+  fi
+}
+
+pin_bridge_mac
+
+# Static: MAC pin is the whole fix; never touch addressing.
+if [ "$MODE" = "static" ]; then
+  refresh_banner
+  exit 0
+fi
+
+# --- DHCP retry loop ---------------------------------------------------
+elapsed=0
+while [ "$elapsed" -lt "$DEADLINE_SECS" ]; do
+  if has_ipv4; then
+    refresh_banner
+    exit 0
+  fi
+  ip link set "$IFACE" up 2>/dev/null || true
+  pin_bridge_mac
+
+  if pgrep -f "dhclient.*[[:space:]]${IFACE}([[:space:]]|$)" >/dev/null 2>&1; then
+    sleep 5
+    elapsed=$((elapsed + 5))
+    continue
+  fi
+
+  echo "timely-dhcp: requesting DHCP lease on ${IFACE} (attempt at ${elapsed}s)"
+  if command -v dhclient >/dev/null 2>&1; then
+    # -1: one attempt; this loop controls retry timing. On success
+    # dhclient daemonizes and renews the lease itself.
+    dhclient -4 -1 -v "$IFACE" 2>&1 | sed 's/^/timely-dhcp: /' || true
+  elif command -v networkctl >/dev/null 2>&1; then
+    # Ubuntu/netplan + systemd-networkd without dhclient installed.
+    networkctl reconfigure "$IFACE" >/dev/null 2>&1 || true
+    sleep 5
+    elapsed=$((elapsed + 5))
+  fi
+
+  if has_ipv4; then
+    echo "timely-dhcp: ${IFACE} has an IPv4 address"
+    refresh_banner
+    exit 0
+  fi
+  sleep 5
+  elapsed=$((elapsed + 5))
+done
+
+echo "timely-dhcp: no DHCP lease on ${IFACE} after ${DEADLINE_SECS}s; giving up" >&2
+refresh_banner
+exit 0

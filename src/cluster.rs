@@ -135,7 +135,7 @@ pub struct UpsertHaRequest {
     pub enabled: Option<bool>,
 }
 
-const HA_MAINTENANCE_FILE: &str = "/etc/cero-ve/ha-maintenance.json";
+const HA_MAINTENANCE_FILE: &str = "/etc/timely/ha-maintenance.json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HaMaintenanceState {
@@ -157,7 +157,7 @@ pub fn set_ha_maintenance(node: &str, enabled: bool) -> Result<HaMaintenanceStat
     if enabled {
         st.maintenance_nodes.push(clean);
     }
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(HA_MAINTENANCE_FILE, serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(st)
@@ -207,6 +207,28 @@ pub async fn evacuate_node_ha_guests(node: &str) -> Vec<String> {
         }
     }
     log
+}
+
+/// Whether a node runs a version that uses this directory layout and command.
+/// Guests and state must not go to a node that would not find them.
+async fn require_current_node(host: &str, name: &str) -> Result<(), String> {
+    let ok = tokio::process::Command::new("ssh")
+        .args([
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=5",
+            "-o", "StrictHostKeyChecking=accept-new",
+            &format!("root@{host}"),
+            "command -v timely >/dev/null && test -d /var/lib/timely",
+        ])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("Node '{name}' ({host}) cannot be reached over SSH as root, or runs an older version of the panel. Upgrade it to the same version first"))
+    }
 }
 
 fn cluster_path() -> PathBuf {
@@ -304,9 +326,9 @@ fn valid_tls_pin(pin: &str) -> bool {
     })
 }
 
-/// Prints the pin of the certificate cero-proxy serves on that node.
-const TLS_PIN_SCRIPT: &str = "[ -r /etc/default/cero-ve ] && . /etc/default/cero-ve; \
-    printf 'sha256//'; openssl x509 -in \"${CERO_TLS_CERT:-/etc/cero-ve/tls/cert.pem}\" -pubkey -noout \
+/// Prints the pin of the certificate timely-proxy serves on that node.
+const TLS_PIN_SCRIPT: &str = "[ -r /etc/default/timely ] && . /etc/default/timely; \
+    printf 'sha256//'; openssl x509 -in \"${TIMELY_TLS_CERT:-/etc/timely/tls/cert.pem}\" -pubkey -noout \
     | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A";
 
 fn parse_pin_output(out: &std::process::Output) -> Option<String> {
@@ -471,7 +493,7 @@ pub fn create_cluster(req: CreateClusterRequest) -> Result<ClusterState, String>
     ensure_dirs()?;
     let name = sanitize_tag(&req.cluster_name)?;
     let now = now_secs();
-    let token = format!("cero-join-{}", crate::auth::random_hex(24));
+    let token = format!("timely-join-{}", crate::auth::random_hex(24));
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "timelyve".into());
@@ -637,7 +659,7 @@ pub fn delete_ha_affinity(name: &str) -> Result<Vec<HaAffinityRule>, String> {
 }
 
 fn load_watchdog_cfg() -> HaWatchdogConfig {
-    fs::read_to_string("/etc/cero-ve/ha-watchdog.json")
+    fs::read_to_string("/etc/timely/ha-watchdog.json")
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
@@ -648,17 +670,17 @@ pub fn get_watchdog_cfg() -> HaWatchdogConfig {
 }
 
 pub fn save_watchdog_cfg(cfg: HaWatchdogConfig) -> Result<HaWatchdogConfig, String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    crate::auth::write_secret_file(Path::new("/etc/cero-ve/ha-watchdog.json"), &json)?;
+    crate::auth::write_secret_file(Path::new("/etc/timely/ha-watchdog.json"), &json)?;
     let _ = fs::create_dir_all("/etc/modules-load.d");
     if cfg.softdog_enabled {
-        let _ = fs::write("/etc/modules-load.d/cero-softdog.conf", "softdog\n");
+        let _ = fs::write("/etc/modules-load.d/timely-softdog.conf", "softdog\n");
         let _ = std::process::Command::new("modprobe")
             .args(["softdog", "soft_margin=30"])
             .status();
     } else {
-        let _ = fs::remove_file("/etc/modules-load.d/cero-softdog.conf");
+        let _ = fs::remove_file("/etc/modules-load.d/timely-softdog.conf");
     }
     Ok(cfg)
 }
@@ -682,7 +704,7 @@ async fn push_ha_state_to_alive_peers(peers: &[ClusterNode], local_host: &str, f
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &hp.to_string_lossy(),
-                &format!("root@{host}:/var/lib/cero-ve/ha.json"),
+                &format!("root@{host}:/var/lib/timely/ha.json"),
             ])
             .status()
             .await;
@@ -1209,7 +1231,7 @@ pub struct ClusterPeerOverview {
 }
 
 /// Header telling the peer on whose behalf a proxied request is made.
-pub const CLUSTER_ROLE_HEADER: &str = "X-Cero-Cluster-Role";
+pub const CLUSTER_ROLE_HEADER: &str = "X-Timely-Cluster-Role";
 
 /// Credentials attached to one peer request.
 #[derive(Clone, Copy, Default)]
@@ -1246,7 +1268,7 @@ fn peer_request(peer: &ClusterNode, path: &str, token: &str, creds: PeerCreds<'_
         ));
     }
     let mut headers = String::new();
-    for (name, value) in [("Cookie", creds.cookie), ("Authorization", creds.auth), ("X-Cero-Cluster-Token", Some(token))] {
+    for (name, value) in [("Cookie", creds.cookie), ("Authorization", creds.auth), ("X-Timely-Cluster-Token", Some(token))] {
         if let Some(h) = value.filter(|v| !v.is_empty()).and_then(|v| curl_cfg_header(name, v)) {
             headers.push_str(&h);
         }
@@ -1457,7 +1479,7 @@ pub async fn proxy_peer_upload(
         .collect();
     let fname = if safe_name.is_empty() { "upload.bin".to_string() } else { safe_name };
     let req = peer_request(peer, api_path, &cl.join_token, creds)?;
-    let tmp_path = format!("/run/cero-ve/proxy-up-{}.tmp", crate::auth::random_hex(8));
+    let tmp_path = format!("/run/timely/proxy-up-{}.tmp", crate::auth::random_hex(8));
     crate::auth::write_secret_file(Path::new(&tmp_path), "")?;
     if let Err(e) = fs::write(&tmp_path, bytes) {
         let _ = fs::remove_file(&tmp_path);
@@ -1487,8 +1509,8 @@ pub async fn proxy_peer_download_bytes(
         .ok_or_else(|| format!("Cluster node '{node_name}' not found"))?;
     validate_peer_proxy_path(api_path)?;
     let req = peer_request(peer, api_path, &cl.join_token, creds)?;
-    let hdr_file = format!("/run/cero-ve/proxy-dl-{}.hdr", crate::auth::random_hex(8));
-    let _ = fs::create_dir_all("/run/cero-ve");
+    let hdr_file = format!("/run/timely/proxy-dl-{}.hdr", crate::auth::random_hex(8));
+    let _ = fs::create_dir_all("/run/timely");
     let out = run_peer_curl(&req, &["-sS", "--max-time", "300", "-D", &hdr_file])
         .await
         .map_err(|e| format!("peer download failed: {e}"))?;
@@ -1521,6 +1543,8 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
     if host.is_empty() || peer.name == local_host || is_loopback_host(&host) {
         return Err(format!("Refusing CT migration to local/loopback endpoint '{host}': sync cluster or fix node endpoint first"));
     }
+    require_current_node(&host, target_node).await?;
+    crate::foreign::ensure_ct(&clean)?;
     let ct_dir = format!("/var/lib/lxc/{clean}/");
     if !Path::new(&ct_dir).exists() {
         return Err(format!("Container '{clean}' not found"));
@@ -1553,7 +1577,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                "cero storage sync-mounts >/dev/null 2>&1 || true",
+                "timely storage sync-mounts >/dev/null 2>&1 || true",
             ])
             .status()
             .await;
@@ -1605,7 +1629,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
         if *is_shared {
             continue;
         }
-        let parent = Path::new(rv).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/cero-ve/images".into());
+        let parent = Path::new(rv).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/timely/images".into());
         let _ = tokio::process::Command::new("ssh")
             .args([
                 "-o", "BatchMode=yes",
@@ -1634,14 +1658,14 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
             return Err(String::from_utf8_lossy(&rs_raw.stderr).trim().to_string());
         }
     }
-    let ct_snap_dir = format!("/var/lib/cero-ve/snapshots/ct-{clean}/");
+    let ct_snap_dir = format!("/var/lib/timely/snapshots/ct-{clean}/");
     if Path::new(&ct_snap_dir).exists() {
         let _ = tokio::process::Command::new("ssh")
             .args([
                 "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("mkdir -p /var/lib/cero-ve/snapshots/ct-{clean}"),
+                &format!("mkdir -p /var/lib/timely/snapshots/ct-{clean}"),
             ])
             .status()
             .await;
@@ -1650,7 +1674,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
                 "-a",
                 "-e", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
                 &ct_snap_dir,
-                &format!("root@{host}:/var/lib/cero-ve/snapshots/ct-{clean}/"),
+                &format!("root@{host}:/var/lib/timely/snapshots/ct-{clean}/"),
             ])
             .status()
             .await;
@@ -1670,7 +1694,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
                 "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("cero ct start {clean}"),
+                &format!("timely ct start {clean}"),
             ])
             .output()
             .await
@@ -1683,7 +1707,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
     if has_shared_vol {
         // Keep shared .raw volume intact; remove only source node container config and local volumes
         let _ = fs::remove_dir_all(format!("/var/lib/lxc/{clean}"));
-        let _ = fs::remove_dir_all(format!("/var/lib/cero-ve/snapshots/ct-{clean}"));
+        let _ = fs::remove_dir_all(format!("/var/lib/timely/snapshots/ct-{clean}"));
         for (rv, is_shared) in &raw_vols {
             if !*is_shared {
                 let _ = fs::remove_file(rv);
@@ -1729,6 +1753,8 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     if host.is_empty() || peer.name == local_host || is_loopback_host(&host) {
         return Err(format!("Refusing VM migration to local/loopback endpoint '{host}': sync cluster or fix node endpoint first"));
     }
+    require_current_node(&host, target_node).await?;
+    crate::foreign::ensure_vm_file(&format!("The configuration of VM {vmid}"), &vm_config_path(vmid))?;
 
     let cfg = vm_config_path(vmid);
     let vm_cfg = crate::kvm::get_vm_config(vmid).ok();
@@ -1808,7 +1834,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                "cero storage sync-mounts >/dev/null 2>&1 || true",
+                "timely storage sync-mounts >/dev/null 2>&1 || true",
             ])
             .status()
             .await;
@@ -1841,7 +1867,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             "-o", "ConnectTimeout=5",
             "-o", "StrictHostKeyChecking=accept-new",
             &cfg.to_string_lossy(),
-            &format!("root@{host}:/var/lib/cero-ve/vms/{vmid}.json"),
+            &format!("root@{host}:/var/lib/timely/vms/{vmid}.json"),
         ])
         .output()
         .await
@@ -1865,7 +1891,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &efi_src.to_string_lossy(),
-                &format!("root@{host}:/var/lib/cero-ve/vms/{fname}"),
+                &format!("root@{host}:/var/lib/timely/vms/{fname}"),
             ])
             .status()
             .await;
@@ -1878,7 +1904,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &snaps_meta.to_string_lossy(),
-                &format!("root@{host}:/var/lib/cero-ve/vms/{vmid}.snaps.json"),
+                &format!("root@{host}:/var/lib/timely/vms/{vmid}.snaps.json"),
             ])
             .status()
             .await;
@@ -1890,7 +1916,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 "-a",
                 "-e", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
                 &format!("{}/", tpm_dir.to_string_lossy()),
-                &format!("root@{host}:/var/lib/cero-ve/tpm/vm-{vmid}/"),
+                &format!("root@{host}:/var/lib/timely/tpm/vm-{vmid}/"),
             ])
             .status()
             .await;
@@ -1908,7 +1934,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 continue;
             }
             local_drive_ids.push(drv_id.clone());
-            let parent = Path::new(dst_p).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/cero-ve/images".into());
+            let parent = Path::new(dst_p).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/timely/images".into());
             let virt_size = std::process::Command::new("qemu-img")
                 .args(["info", "--output=json", &src_p.to_string_lossy()])
                 .output()
@@ -2009,7 +2035,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("cero vm start-incoming {vmid} {mig_port}"),
+                &format!("timely vm start-incoming {vmid} {mig_port}"),
             ])
             .output()
             .await
@@ -2038,7 +2064,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                     "-o", "ConnectTimeout=5",
                     "-o", "StrictHostKeyChecking=accept-new",
                     &format!("root@{host}"),
-                    &format!("cero vm nbd-export {vmid} {nbd_port} {}", local_drive_ids.join(" ")),
+                    &format!("timely vm nbd-export {vmid} {nbd_port} {}", local_drive_ids.join(" ")),
                 ])
                 .output()
                 .await
@@ -2146,7 +2172,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                     "-o", "ConnectTimeout=5",
                     "-o", "StrictHostKeyChecking=accept-new",
                     &format!("root@{host}"),
-                    &format!("cero vm nbd-stop {vmid} >/dev/null 2>&1 || true"),
+                    &format!("timely vm nbd-stop {vmid} >/dev/null 2>&1 || true"),
                 ])
                 .status()
                 .await;
@@ -2189,7 +2215,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         }
         if dst_p.starts_with("/dev/zvol/") {
             let ds = dst_p.trim_start_matches("/dev/zvol/");
-            let snap = format!("{ds}@ceromig");
+            let snap = format!("{ds}@timelymig");
             let snap_out = tokio::process::Command::new("zfs")
                 .args(["snapshot", &snap])
                 .output()
@@ -2275,7 +2301,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             }
             continue;
         }
-        let parent = Path::new(dst_p).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/cero-ve/images".into());
+        let parent = Path::new(dst_p).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "/var/lib/timely/images".into());
         let _ = tokio::process::Command::new("ssh")
             .args([
                 "-o", "BatchMode=yes",
@@ -2335,9 +2361,9 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
 
 async fn cleanup_remote_vm_migration(host: &str, vmid: u32, remote_disks: &[String]) {
     let mut rm_parts = vec![
-        format!("'/var/lib/cero-ve/vms/{vmid}.json'"),
-        format!("'/var/lib/cero-ve/vms/vm-{vmid}-efivars.qcow2'"),
-        format!("'/var/lib/cero-ve/vms/{vmid}.snaps.json'"),
+        format!("'/var/lib/timely/vms/{vmid}.json'"),
+        format!("'/var/lib/timely/vms/vm-{vmid}-efivars.qcow2'"),
+        format!("'/var/lib/timely/vms/{vmid}.snaps.json'"),
     ];
     for p in remote_disks {
         rm_parts.push(format!("'{}'", p.replace('\'', "'\\''")));
@@ -2349,7 +2375,7 @@ async fn cleanup_remote_vm_migration(host: &str, vmid: u32, remote_disks: &[Stri
             "-o", "StrictHostKeyChecking=accept-new",
             &format!("root@{host}"),
             &format!(
-                "cero vm stop {vmid} >/dev/null 2>&1 || true; rm -f {} && rm -rf '/var/lib/cero-ve/tpm/vm-{vmid}'",
+                "timely vm stop {vmid} >/dev/null 2>&1 || true; rm -f {} && rm -rf '/var/lib/timely/tpm/vm-{vmid}'",
                 rm_parts.join(" ")
             ),
         ])
@@ -2393,7 +2419,7 @@ fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension(format!("cero-tmp.{}", std::process::id()));
+    let tmp = path.with_extension(format!("timely-tmp.{}", std::process::id()));
     fs::write(&tmp, contents).map_err(|e| format!("write temp {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -2406,7 +2432,7 @@ pub fn should_push_cluster_version(local_ver: u64, peer_ver: u64) -> bool {
 }
 
 pub async fn sync_cluster_configs() -> Result<usize, String> {
-    let _lock = SyncLockGuard::acquire(Path::new("/run/cero-ve/cluster-sync.lock"))?;
+    let _lock = SyncLockGuard::acquire(Path::new("/run/timely/cluster-sync.lock"))?;
     let mut state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
@@ -2486,49 +2512,49 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     let mut guest_ids: Vec<u32> = by_node.values().flatten().copied().collect();
     guest_ids.sort_unstable();
     guest_ids.dedup();
-    let _ = atomic_write_file(Path::new("/var/lib/cero-ve/cluster-guests.json"), serde_json::to_string(&guest_ids).unwrap_or_default().as_bytes());
+    let _ = atomic_write_file(Path::new("/var/lib/timely/cluster-guests.json"), serde_json::to_string(&guest_ids).unwrap_or_default().as_bytes());
 
-    let prev_ver: u64 = fs::read_to_string("/etc/cero-ve/cluster.version")
+    let prev_ver: u64 = fs::read_to_string("/etc/timely/cluster.version")
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     let local_ver = prev_ver + 1;
-    let _ = atomic_write_file(Path::new("/etc/cero-ve/cluster.version"), local_ver.to_string().as_bytes());
+    let _ = atomic_write_file(Path::new("/etc/timely/cluster.version"), local_ver.to_string().as_bytes());
 
     let sync_files = [
-        ("/var/lib/cero-ve/cluster.json", "/var/lib/cero-ve/cluster.json"),
-        ("/var/lib/cero-ve/cluster-guests.json", "/var/lib/cero-ve/cluster-guests.json"),
-        ("/var/lib/cero-ve/cluster-guests-by-node.json", "/var/lib/cero-ve/cluster-guests-by-node.json"),
-        ("/var/lib/cero-ve/ha.json", "/var/lib/cero-ve/ha.json"),
-        ("/var/lib/cero-ve/ha-groups.json", "/var/lib/cero-ve/ha-groups.json"),
-        ("/var/lib/cero-ve/ha-affinity.json", "/var/lib/cero-ve/ha-affinity.json"),
-        ("/var/lib/cero-ve/firewall.json", "/var/lib/cero-ve/firewall.json"),
-        ("/var/lib/cero-ve/fw-aliases.json", "/var/lib/cero-ve/fw-aliases.json"),
-        ("/var/lib/cero-ve/fw-groups.json", "/var/lib/cero-ve/fw-groups.json"),
-        ("/var/lib/cero-ve/fw-ipsets.json", "/var/lib/cero-ve/fw-ipsets.json"),
-        ("/var/lib/cero-ve/fw-options.json", "/var/lib/cero-ve/fw-options.json"),
-        ("/var/lib/cero-ve/fw-guest-options.json", "/var/lib/cero-ve/fw-guest-options.json"),
-        ("/etc/cero-ve/acl.json", "/etc/cero-ve/acl.json"),
-        ("/etc/cero-ve/groups.json", "/etc/cero-ve/groups.json"),
-        ("/etc/cero-ve/users.json", "/etc/cero-ve/users.json"),
-        ("/etc/cero-ve/realms.json", "/etc/cero-ve/realms.json"),
-        ("/etc/cero-ve/sdn.json", "/etc/cero-ve/sdn.json"),
-        ("/etc/cero-ve/backup-schedules.json", "/etc/cero-ve/backup-schedules.json"),
-        ("/etc/cero-ve/pbs-jobs.json", "/etc/cero-ve/pbs-jobs.json"),
-        ("/etc/cero-ve/esxi-sources.json", "/etc/cero-ve/esxi-sources.json"),
-        ("/etc/cero-ve/webauthn.json", "/etc/cero-ve/webauthn.json"),
-        ("/etc/cero-ve/mappings.json", "/etc/cero-ve/mappings.json"),
-        ("/etc/cero-ve/cpu-models.json", "/etc/cero-ve/cpu-models.json"),
-        ("/etc/cero-ve/resource-pools.json", "/etc/cero-ve/resource-pools.json"),
-        ("/etc/cero-ve/ha-watchdog.json", "/etc/cero-ve/ha-watchdog.json"),
-        ("/etc/cero-ve/ha-maintenance.json", "/etc/cero-ve/ha-maintenance.json"),
-        ("/etc/cero-ve/security.json", "/etc/cero-ve/security.json"),
-        ("/etc/cero-ve/tokens.json", "/etc/cero-ve/tokens.json"),
-        ("/etc/cero-ve/notifications.json", "/etc/cero-ve/notifications.json"),
-        ("/etc/cero-ve/metric-server.json", "/etc/cero-ve/metric-server.json"),
-        ("/etc/cero-ve/replication.json", "/etc/cero-ve/replication.json"),
-        ("/var/lib/cero-ve/datacenter.json", "/var/lib/cero-ve/datacenter.json"),
-        ("/etc/cero-ve/cluster.version", "/etc/cero-ve/cluster.version"),
+        ("/var/lib/timely/cluster.json", "/var/lib/timely/cluster.json"),
+        ("/var/lib/timely/cluster-guests.json", "/var/lib/timely/cluster-guests.json"),
+        ("/var/lib/timely/cluster-guests-by-node.json", "/var/lib/timely/cluster-guests-by-node.json"),
+        ("/var/lib/timely/ha.json", "/var/lib/timely/ha.json"),
+        ("/var/lib/timely/ha-groups.json", "/var/lib/timely/ha-groups.json"),
+        ("/var/lib/timely/ha-affinity.json", "/var/lib/timely/ha-affinity.json"),
+        ("/var/lib/timely/firewall.json", "/var/lib/timely/firewall.json"),
+        ("/var/lib/timely/fw-aliases.json", "/var/lib/timely/fw-aliases.json"),
+        ("/var/lib/timely/fw-groups.json", "/var/lib/timely/fw-groups.json"),
+        ("/var/lib/timely/fw-ipsets.json", "/var/lib/timely/fw-ipsets.json"),
+        ("/var/lib/timely/fw-options.json", "/var/lib/timely/fw-options.json"),
+        ("/var/lib/timely/fw-guest-options.json", "/var/lib/timely/fw-guest-options.json"),
+        ("/etc/timely/acl.json", "/etc/timely/acl.json"),
+        ("/etc/timely/groups.json", "/etc/timely/groups.json"),
+        ("/etc/timely/users.json", "/etc/timely/users.json"),
+        ("/etc/timely/realms.json", "/etc/timely/realms.json"),
+        ("/etc/timely/sdn.json", "/etc/timely/sdn.json"),
+        ("/etc/timely/backup-schedules.json", "/etc/timely/backup-schedules.json"),
+        ("/etc/timely/pbs-jobs.json", "/etc/timely/pbs-jobs.json"),
+        ("/etc/timely/esxi-sources.json", "/etc/timely/esxi-sources.json"),
+        ("/etc/timely/webauthn.json", "/etc/timely/webauthn.json"),
+        ("/etc/timely/mappings.json", "/etc/timely/mappings.json"),
+        ("/etc/timely/cpu-models.json", "/etc/timely/cpu-models.json"),
+        ("/etc/timely/resource-pools.json", "/etc/timely/resource-pools.json"),
+        ("/etc/timely/ha-watchdog.json", "/etc/timely/ha-watchdog.json"),
+        ("/etc/timely/ha-maintenance.json", "/etc/timely/ha-maintenance.json"),
+        ("/etc/timely/security.json", "/etc/timely/security.json"),
+        ("/etc/timely/tokens.json", "/etc/timely/tokens.json"),
+        ("/etc/timely/notifications.json", "/etc/timely/notifications.json"),
+        ("/etc/timely/metric-server.json", "/etc/timely/metric-server.json"),
+        ("/etc/timely/replication.json", "/etc/timely/replication.json"),
+        ("/var/lib/timely/datacenter.json", "/var/lib/timely/datacenter.json"),
+        ("/etc/timely/cluster.version", "/etc/timely/cluster.version"),
         ("/etc/corosync/corosync.conf", "/etc/corosync/corosync.conf"),
         ("/etc/corosync/authkey", "/etc/corosync/authkey"),
     ];
@@ -2577,7 +2603,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                         "-o", "BatchMode=yes",
                         "-o", "ConnectTimeout=5",
                         "-o", "StrictHostKeyChecking=accept-new",
-                        &format!("root@{ohost}:/var/lib/cero-ve/vms/{}.json", ha.vmid),
+                        &format!("root@{ohost}:/var/lib/timely/vms/{}.json", ha.vmid),
                         &dst_cfg.to_string_lossy(),
                     ])
                     .status()
@@ -2587,7 +2613,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                         "-o", "BatchMode=yes",
                         "-o", "ConnectTimeout=5",
                         "-o", "StrictHostKeyChecking=accept-new",
-                        &format!("root@{ohost}:/var/lib/cero-ve/vms/vm-{}-efivars.qcow2", ha.vmid),
+                        &format!("root@{ohost}:/var/lib/timely/vms/vm-{}-efivars.qcow2", ha.vmid),
                         &dst_efi.to_string_lossy(),
                     ])
                     .status()
@@ -2596,7 +2622,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         }
     }
     let mut dynamic_sync: Vec<(String, String)> = Vec::new();
-    if let Ok(entries) = fs::read_dir("/etc/cero-ve") {
+    if let Ok(entries) = fs::read_dir("/etc/timely") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with("cifs-") && name.ends_with(".cred") && entry.path().is_file() {
@@ -2610,7 +2636,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
             if entry.path().is_file() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let src = entry.path().to_string_lossy().to_string();
-                dynamic_sync.push((src, format!("/var/lib/cero-ve/ha-configs/{name}")));
+                dynamic_sync.push((src, format!("/var/lib/timely/ha-configs/{name}")));
             }
         }
     }
@@ -2621,13 +2647,17 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         if is_loopback_host(&host) {
             continue;
         }
+        if let Err(e) = require_current_node(&host, &node.name).await {
+            eprintln!("Cluster sync skipped: {e}");
+            continue;
+        }
         let pre = tokio::process::Command::new("ssh")
             .args([
                 "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                "mkdir -p /etc/corosync /etc/cero-ve /var/lib/cero-ve/ha-configs && (cat /etc/cero-ve/cluster.version 2>/dev/null || echo 0)",
+                "mkdir -p /etc/corosync /etc/timely /var/lib/timely/ha-configs && (cat /etc/timely/cluster.version 2>/dev/null || echo 0)",
             ])
             .output()
             .await;
@@ -2643,7 +2673,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
             if !Path::new(src).exists() {
                 continue;
             }
-            let tmp_dst = format!("{dst}.cero-tmp");
+            let tmp_dst = format!("{dst}.timely-tmp");
             let ok = tokio::process::Command::new("scp")
                 .args([
                     "-p",
@@ -2675,7 +2705,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                     "-o", "ConnectTimeout=5",
                     "-o", "StrictHostKeyChecking=accept-new",
                     &format!("root@{host}"),
-                    &format!("{mv_line}; chmod 600 /etc/cero-ve/*.json /etc/cero-ve/admin.conf /etc/cero-ve/cifs-*.cred /etc/corosync/authkey 2>/dev/null || true; {reload_coro} cero cluster apply-synced >/dev/null 2>&1 || cero storage sync-mounts >/dev/null 2>&1 || true"),
+                    &format!("{mv_line}; chmod 600 /etc/timely/*.json /etc/timely/admin.conf /etc/timely/cifs-*.cred /etc/corosync/authkey 2>/dev/null || true; {reload_coro} timely cluster apply-synced >/dev/null 2>&1 || timely storage sync-mounts >/dev/null 2>&1 || true"),
                 ])
                 .status()
                 .await;
@@ -2694,7 +2724,7 @@ mod tests {
         assert!(should_push_cluster_version(5, 5));
         assert!(should_push_cluster_version(6, 5));
         assert!(!should_push_cluster_version(4, 5));
-        let lp = std::env::temp_dir().join(format!("cero-lock-test-{}.lock", std::process::id()));
+        let lp = std::env::temp_dir().join(format!("timely-lock-test-{}.lock", std::process::id()));
         let _ = fs::remove_file(&lp);
         {
             let _g1 = SyncLockGuard::acquire(&lp).expect("acquire 1");
@@ -2711,8 +2741,8 @@ mod tests {
         );
         assert_eq!(curl_cfg_header("Cookie", "bad\nurl = http://evil"), None);
         assert!(validate_peer_proxy_path("/api/v1/vms/101/start").is_ok());
-        assert!(validate_peer_proxy_path("/api/v1/tasks/cero2%3A101%3Abackup").is_ok());
-        assert!(validate_peer_proxy_path("/api/v1/node/services/systemd-journald@cero1/restart").is_ok());
+        assert!(validate_peer_proxy_path("/api/v1/tasks/node2%3A101%3Abackup").is_ok());
+        assert!(validate_peer_proxy_path("/api/v1/node/services/systemd-journald@node1/restart").is_ok());
         assert!(validate_peer_proxy_path("/api/v1/vms/101/%2e%2e/%2e%2e/users").is_err());
         assert!(validate_peer_proxy_path("/api/v1/vms/101/%2fetc%2fpasswd").is_err());
         assert!(validate_peer_proxy_path("/api/v1/vms/101/%00bad").is_err());
@@ -2769,7 +2799,7 @@ mod tests {
         let r = peer_request(&node("n", "http://10.0.0.2:8006", PIN), "/x", "tok", creds).unwrap();
         assert_eq!(r.url, "https://10.0.0.2:8006/x");
         assert!(r.tls_args.contains(&PIN.to_string()));
-        assert!(r.headers.contains("X-Cero-Cluster-Token: tok"));
+        assert!(r.headers.contains("X-Timely-Cluster-Token: tok"));
         assert!(!r.headers.contains(CLUSTER_ROLE_HEADER));
         // Loopback (local tunnel) may stay plain.
         assert!(peer_request(&node("n", "http://127.0.0.1:9", ""), "/x", "tok", creds).is_ok());
@@ -2779,7 +2809,7 @@ mod tests {
     fn proxied_requests_carry_the_callers_role() {
         let creds = PeerCreds { on_behalf_role: Some("PVEAdmin"), ..Default::default() };
         let r = peer_request(&node("n", "https://10.0.0.2:8006", PIN), "/x", "tok", creds).unwrap();
-        assert!(r.headers.contains("X-Cero-Cluster-Role: PVEAdmin"));
+        assert!(r.headers.contains("X-Timely-Cluster-Role: PVEAdmin"));
         let bad = PeerCreds { on_behalf_role: Some("a\nb"), ..Default::default() };
         assert!(peer_request(&node("n", "https://10.0.0.2:8006", PIN), "/x", "tok", bad).is_err());
     }
@@ -2808,7 +2838,7 @@ mod tests {
     fn seeds_cluster_peers_skipping_local_and_loopback() {
         let nodes = vec![
             ClusterNode {
-                name: "cero1".into(),
+                name: "node1".into(),
                 endpoint: "https://192.168.56.11:8006".into(),
                 role: "primary".into(),
                 status: "online".into(),
@@ -2824,7 +2854,7 @@ mod tests {
                 tls_pin: String::new(),
             },
             ClusterNode {
-                name: "cero2".into(),
+                name: "node2".into(),
                 endpoint: "https://192.168.56.12:8006".into(),
                 role: "node".into(),
                 status: "online".into(),
@@ -2832,7 +2862,7 @@ mod tests {
                 tls_pin: String::new(),
             },
             ClusterNode {
-                name: "cero3".into(),
+                name: "node3".into(),
                 endpoint: "https://192.168.56.13:8006".into(),
                 role: "node".into(),
                 status: "online".into(),
@@ -2840,10 +2870,10 @@ mod tests {
                 tls_pin: String::new(),
             },
         ];
-        let seeded = seed_peers_from_nodes(&nodes, "cero1");
+        let seeded = seed_peers_from_nodes(&nodes, "node1");
         assert_eq!(seeded.len(), 2);
-        assert_eq!(seeded[0].name, "cero2");
-        assert_eq!(seeded[1].name, "cero3");
+        assert_eq!(seeded[0].name, "node2");
+        assert_eq!(seeded[1].name, "node3");
         assert!(!seeded[0].online);
         assert!(seeded[0].vms.is_empty());
     }

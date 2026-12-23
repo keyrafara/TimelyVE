@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 
 use crate::kvm::sanitize_tag;
 
-const SHARES_FILE: &str = "/etc/cero-ve/smb-shares.json";
-const SMB_USERS_FILE: &str = "/etc/cero-ve/smb-users.json";
+const SHARES_FILE: &str = "/etc/timely/smb-shares.json";
+const SMB_USERS_FILE: &str = "/etc/timely/smb-users.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmbShare {
@@ -58,7 +58,7 @@ pub fn list_shares() -> Vec<SmbShare> {
 }
 
 fn save_shares(list: &[SmbShare]) -> Result<(), String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     fs::write(SHARES_FILE, json).map_err(|e| e.to_string())
 }
@@ -71,7 +71,7 @@ pub fn list_smb_users() -> Vec<String> {
 }
 
 fn save_smb_users(list: &[String]) -> Result<(), String> {
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     fs::write(SMB_USERS_FILE, json).map_err(|e| e.to_string())
 }
@@ -157,7 +157,7 @@ pub fn apply_smb_config() -> Result<(), String> {
 fn is_forbidden_smb_path(raw: &str) -> bool {
     let norm = raw.trim().trim_end_matches('/');
     let forbidden = [
-        "", "/etc", "/var/lib/cero-ve", "/var", "/usr", "/bin", "/sbin",
+        "", "/etc", "/var/lib/timely", "/var", "/usr", "/bin", "/sbin",
         "/boot", "/root", "/proc", "/sys", "/dev", "/lib", "/lib64",
     ];
     let check = |p: &str| {
@@ -165,8 +165,8 @@ fn is_forbidden_smb_path(raw: &str) -> bool {
         forbidden.contains(&t)
             || t == "/etc"
             || t.starts_with("/etc/")
-            || t == "/var/lib/cero-ve"
-            || t.starts_with("/var/lib/cero-ve/")
+            || t == "/var/lib/timely"
+            || t.starts_with("/var/lib/timely/")
             || t == "/root"
             || t.starts_with("/root/")
             || t == "/boot"
@@ -278,14 +278,14 @@ mod tests {
     fn renders_valid_smb_conf() {
         let conf = render_smb_conf(&[SmbShare {
             name: "media".into(),
-            path: "/mnt/cero-disks/media".into(),
+            path: "/mnt/timely-disks/media".into(),
             browseable: true,
             read_only: false,
             guest_ok: true,
             valid_users: String::new(),
         }]);
         assert!(conf.contains("[media]"));
-        assert!(conf.contains("path = /mnt/cero-disks/media"));
+        assert!(conf.contains("path = /mnt/timely-disks/media"));
         assert!(conf.contains("guest ok = yes"));
     }
 }

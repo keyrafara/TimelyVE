@@ -7,8 +7,8 @@ use tokio::io::AsyncWriteExt;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
-pub const DATA_ROOT: &str = "/var/lib/cero-ve";
-pub const RUN_ROOT: &str = "/run/cero-ve";
+pub const DATA_ROOT: &str = "/var/lib/timely";
+pub const RUN_ROOT: &str = "/run/timely";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CloudInitConfig {
@@ -352,7 +352,17 @@ pub struct VmConfig {
     pub extra_disk_meta: Vec<ExtraDiskMeta>,
     #[serde(default)]
     pub hookscript: String,
+    /// The guest mounts shared directory N by the tag `<share_tag>_N`. Kept
+    /// for life, because it is written in the guest's own fstab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_tag: Option<String>,
+    /// Saved state to resume from while `hibernated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hibernate_snapshot: Option<String>,
 }
+
+const DEFAULT_SHARE_TAG: &str = "timely_share";
+const HIBERNATE_SNAPSHOT: &str = "timely-hibernate";
 
 fn default_net_mode() -> String {
     "bridge".into()
@@ -1121,7 +1131,7 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
     #[cfg(unix)]
     {
     if action == "hibernate" {
-        let out = qmp_monitor_command(id, "savevm cero-hibernate").await?;
+        let out = qmp_monitor_command(id, &format!("savevm {HIBERNATE_SNAPSHOT}")).await?;
         check_hmp_snap_output(&out).map_err(|e| format!("Hibernate savevm failed: {e}"))?;
         let mut reader = qmp_connect_handshake(id).await?;
         reader
@@ -1145,6 +1155,7 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
         cleanup_vm_runtime(id);
         if let Ok(mut cfg) = get_vm_config(id) {
             cfg.hibernated = true;
+            cfg.hibernate_snapshot = Some(HIBERNATE_SNAPSHOT.into());
             let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
         return Ok(format!("VM {id} hibernate executed"));
@@ -1543,8 +1554,8 @@ pub struct CustomCpuModel {
     pub comment: String,
 }
 
-const MAPPINGS_FILE: &str = "/etc/cero-ve/mappings.json";
-const CPU_MODELS_FILE: &str = "/etc/cero-ve/cpu-models.json";
+const MAPPINGS_FILE: &str = "/etc/timely/mappings.json";
+const CPU_MODELS_FILE: &str = "/etc/timely/cpu-models.json";
 
 pub fn list_custom_cpu_models() -> Vec<CustomCpuModel> {
     fs::read_to_string(CPU_MODELS_FILE)
@@ -1566,7 +1577,7 @@ pub fn upsert_custom_cpu_model(mut m: CustomCpuModel) -> Result<Vec<CustomCpuMod
         .collect::<Vec<_>>()
         .join(",");
     m.phys_bits = m.phys_bits.trim().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let mut list = list_custom_cpu_models();
     list.retain(|x| x.id != m.id);
     list.push(m);
@@ -1579,7 +1590,7 @@ pub fn delete_custom_cpu_model(id: &str) -> Result<Vec<CustomCpuModel>, String> 
     let clean = sanitize_tag(id)?;
     let mut list = list_custom_cpu_models();
     list.retain(|x| x.id != clean);
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(CPU_MODELS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -1603,7 +1614,7 @@ pub fn upsert_mapping(mut m: ResourceMapping) -> Result<Vec<ResourceMapping>, St
     if m.kind == "dir" && !m.device_id.trim().starts_with('/') {
         return Err("Directory mapping path must start with '/'".into());
     }
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     let mut list = list_mappings();
     list.retain(|x| x.id != m.id);
     list.push(m);
@@ -1616,7 +1627,7 @@ pub fn delete_mapping(id: &str) -> Result<Vec<ResourceMapping>, String> {
     let clean = sanitize_tag(id)?;
     let mut list = list_mappings();
     list.retain(|x| x.id != clean);
-    let _ = fs::create_dir_all("/etc/cero-ve");
+    let _ = fs::create_dir_all("/etc/timely");
     fs::write(MAPPINGS_FILE, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(list)
@@ -2211,6 +2222,8 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         localtime: req.localtime.unwrap_or(false),
         extra_disk_meta: Vec::new(),
         hookscript: validate_hookscript(req.hookscript.as_deref().unwrap_or(""))?,
+        share_tag: None,
+        hibernate_snapshot: None,
     };
     normalize_config_strings(&mut cfg);
 
@@ -2295,6 +2308,10 @@ pub fn normalize_config_strings(cfg: &mut VmConfig) {
 /// Administrator restores.
 pub fn sanitize_restored_config(cfg: &mut VmConfig, trusted: bool) {
     normalize_config_strings(cfg);
+    // Copying the disks drops saved states, so there is nothing to resume.
+    cfg.hibernated = false;
+    cfg.hibernate_snapshot = None;
+    cfg.share_tag = cfg.share_tag.take().filter(|t| sanitize_tag(t).is_ok());
     // An edit that was pending on the source VM; Revert would bring back a
     // config that was never checked.
     cfg.pending.clear();
@@ -2430,6 +2447,9 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
         cfg.usb_devices = clean_usb_devices(usbs);
     }
     if let Some(shares) = req.virtiofs_shares {
+        if cfg.virtiofs_shares.is_empty() && cfg.share_tag.is_none() {
+            cfg.share_tag = Some(DEFAULT_SHARE_TAG.into());
+        }
         cfg.virtiofs_shares = clean_virtiofs_shares(shares);
     }
     if let Some(d) = req.discard {
@@ -2525,6 +2545,30 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     Ok(cfg)
 }
 
+/// Record names a guest already depends on, in a VM config file and in the
+/// earlier config stored inside it. Names that are recorded stay as they are.
+pub fn record_guest_names(path: &Path, share_tag: &str, hibernate_snapshot: &str) -> Result<(), String> {
+    let (share_tag, hibernate_snapshot) = (sanitize_tag(share_tag)?, sanitize_tag(hibernate_snapshot)?);
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut cfg: VmConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let record = |c: &mut VmConfig| {
+        if !c.virtiofs_shares.is_empty() && c.share_tag.is_none() {
+            c.share_tag = Some(share_tag.clone());
+        }
+        if c.hibernated && c.hibernate_snapshot.is_none() {
+            c.hibernate_snapshot = Some(hibernate_snapshot.clone());
+        }
+    };
+    record(&mut cfg);
+    if let Some(mut orig) = cfg.pending_orig.take().and_then(|v| serde_json::from_value::<VmConfig>(v).ok()) {
+        record(&mut orig);
+        cfg.pending_orig = serde_json::to_value(orig).ok();
+    }
+    let tmp = path.with_extension("timely-new");
+    fs::write(&tmp, serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
     let mut cfg = get_vm_config(id)?;
     if let Some(orig_val) = cfg.pending_orig.take() {
@@ -2551,6 +2595,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         return Ok(());
     }
     let _ = fs::remove_file(vm_paused_path(id));
+    crate::foreign::ensure_vm_file(&format!("The configuration of VM {id}"), &vm_config_path(id))?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     if cfg.is_template {
@@ -2686,7 +2731,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         cmd.args(["-numa", "node,nodeid=0"]);
     }
     if cfg.hibernated {
-        cmd.args(["-loadvm", "cero-hibernate"]);
+        let state = cfg.hibernate_snapshot.as_deref().map(sanitize_tag).transpose()?;
+        cmd.args(["-loadvm", &state.ok_or_else(|| format!("VM {id} is hibernated but its saved state is not recorded"))?]);
     }
 
     if cfg.os_type == "windows" || cfg.localtime {
@@ -3023,6 +3069,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
             }
         }
     }
+    let share_tag = sanitize_tag(cfg.share_tag.as_deref().unwrap_or(DEFAULT_SHARE_TAG))?;
     for (idx, path) in cfg.virtiofs_shares.iter().enumerate() {
         if Path::new(path).exists() {
             if let Some(vfs_bin) = virtiofsd_bin {
@@ -3056,13 +3103,13 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
                     "-chardev",
                     &format!("socket,id=vfs{idx},path={}", sock.display()),
                     "-device",
-                    &format!("vhost-user-fs-pci,chardev=vfs{idx},tag=cero_share_{idx}"),
+                    &format!("vhost-user-fs-pci,chardev=vfs{idx},tag={share_tag}_{idx}"),
                 ]);
             } else {
                 let clean_9p = path.replace([',', '\n', '\r'], "");
                 cmd.args([
                     "-virtfs",
-                    &format!("local,path={clean_9p},mount_tag=cero_share_{idx},security_model=mapped-xattr"),
+                    &format!("local,path={clean_9p},mount_tag={share_tag}_{idx},security_model=mapped-xattr"),
                 ]);
             }
         }
@@ -3081,6 +3128,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     let _ = run_guest_hookscript(&cfg.hookscript, &id.to_string(), "post-start");
     if cfg.hibernated {
         cfg.hibernated = false;
+        cfg.hibernate_snapshot = None;
         let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
     }
     Ok(())
@@ -3090,7 +3138,7 @@ fn apply_vm_cgroup_and_balloon(id: u32, cfg: &VmConfig) {
     if let Some(pid) = read_running_pid(id) {
         if Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
             let _ = fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+cpu");
-            let cg_dir = format!("/sys/fs/cgroup/cero-vm-{id}");
+            let cg_dir = format!("/sys/fs/cgroup/timely-vm-{id}");
             if fs::create_dir_all(&cg_dir).is_ok() {
                 if cfg.cpu_limit > 0.0 {
                     let quota = ((cfg.cpu_limit.clamp(0.05, 128.0) * 100_000.0).round() as u64).max(5_000);
@@ -3217,7 +3265,7 @@ pub(crate) fn cleanup_vm_runtime(id: u32) {
             }
         }
     }
-    let _ = fs::remove_dir(format!("/sys/fs/cgroup/cero-vm-{id}"));
+    let _ = fs::remove_dir(format!("/sys/fs/cgroup/timely-vm-{id}"));
     cleanup_vm_taps(id);
 }
 
@@ -3484,6 +3532,7 @@ pub fn rollback_snapshot(id: u32, name: &str) -> Result<(), String> {
     if let Ok(mut cfg) = get_vm_config(id) {
         if cfg.hibernated {
             cfg.hibernated = false;
+            cfg.hibernate_snapshot = None;
             let _ = fs::write(vm_config_path(id), serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -3605,8 +3654,8 @@ pub fn render_cloudinit_user_data(ci: &CloudInitConfig) -> String {
         out.push_str("package_upgrade: true\n");
     }
     if !ci.cicustom.trim().is_empty() {
-        if let Ok(snip) = resolve_cicustom_snippet_path(Path::new("/var/lib/cero-ve/snippets"), &ci.cicustom) {
-            if let Ok(canon_base) = fs::canonicalize("/var/lib/cero-ve/snippets") {
+        if let Ok(snip) = resolve_cicustom_snippet_path(Path::new("/var/lib/timely/snippets"), &ci.cicustom) {
+            if let Ok(canon_base) = fs::canonicalize("/var/lib/timely/snippets") {
                 if let Ok(canon_snip) = fs::canonicalize(&snip) {
                     if canon_snip.starts_with(&canon_base) && canon_snip.is_file() {
                         if let Ok(snippet_txt) = fs::read_to_string(&canon_snip) {
@@ -3632,7 +3681,7 @@ pub fn dump_cloudinit_config(id: u32) -> Result<serde_json::Value, String> {
     let ci = cfg.cloudinit.ok_or_else(|| format!("VM {id} has no Cloud-Init config yet"))?;
     let user_data = render_cloudinit_user_data(&ci);
     let safe_host = cfg.name.replace(['\n', '\r'], "");
-    let meta_data = format!("instance-id: cero-{id}\nlocal-hostname: {safe_host}\n");
+    let meta_data = format!("instance-id: timely-{id}\nlocal-hostname: {safe_host}\n");
     let mac0 = if cfg.mac_addr.is_empty() { default_mac_for_id(id, 0) } else { cfg.mac_addr.clone() };
     let has_v4 = !ci.ip_cidr.trim().is_empty();
     let has_v6 = !ci.ipv6_cidr.trim().is_empty();
@@ -3673,7 +3722,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let safe_host = cfg.name.replace(['\n', '\r'], "");
-    let meta = format!("instance-id: cero-{id}-{ts}\nlocal-hostname: {safe_host}\n");
+    let meta = format!("instance-id: timely-{id}-{ts}\nlocal-hostname: {safe_host}\n");
     fs::write(work.join("meta-data"), meta).map_err(|e| e.to_string())?;
     fs::write(work.join("user-data"), render_cloudinit_user_data(&ci)).map_err(|e| e.to_string())?;
 
@@ -3932,6 +3981,7 @@ pub fn clone_vm_full_opts(
     };
     cloned.is_template = false;
     cloned.hibernated = false;
+    cloned.hibernate_snapshot = None;
     cloned.vnc_port = allocate_vnc_port(new_id);
     cloned.mac_addr = default_mac_for_id(new_id, 0);
     cloned.extra_nics = cloned
@@ -4484,7 +4534,7 @@ mod tests {
 
     #[test]
     fn rejects_cicustom_traversal_and_enforces_is_cdrom_only() {
-        let dir = Path::new("/var/lib/cero-ve/snippets");
+        let dir = Path::new("/var/lib/timely/snippets");
         assert!(resolve_cicustom_snippet_path(dir, "/etc/shadow").is_err());
         assert!(resolve_cicustom_snippet_path(dir, "local:snippets//etc/shadow").is_err());
         assert!(resolve_cicustom_snippet_path(dir, "../secret.yaml").is_err());

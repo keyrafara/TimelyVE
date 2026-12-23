@@ -4,10 +4,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-pub const TELEMETRY_CACHE_PATH: &str = "/run/cero-ve/telemetry.json";
-pub const HISTORY_CACHE_PATH: &str = "/run/cero-ve/history.json";
-pub const PERSISTENT_HISTORY_PATH: &str = "/var/lib/cero-ve/metrics-history.json";
-pub const GUEST_RRD_PATH: &str = "/var/lib/cero-ve/rrd-guests.json";
+pub const TELEMETRY_CACHE_PATH: &str = "/run/timely/telemetry.json";
+pub const HISTORY_CACHE_PATH: &str = "/run/timely/history.json";
+pub const PERSISTENT_HISTORY_PATH: &str = "/var/lib/timely/metrics-history.json";
+pub const GUEST_RRD_PATH: &str = "/var/lib/timely/rrd-guests.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuestRrdSample {
@@ -527,7 +527,7 @@ struct PersistedPowerState {
     watts: Option<f64>,
 }
 
-const POWER_STATE_PATH: &str = "/run/cero-ve/power-state.json";
+const POWER_STATE_PATH: &str = "/run/timely/power-state.json";
 
 static PREV_POWER_SAMPLE: OnceLock<Mutex<Option<PowerSample>>> = OnceLock::new();
 
@@ -736,7 +736,7 @@ fn detect_bridges() -> Vec<String> {
             let path = entry.path();
             if path.join("bridge").is_dir() {
                 if let Some(name) = entry.file_name().to_str() {
-                    if name != crate::network::NAT_BRIDGE {
+                    if !crate::network::is_nat_bridge(name) {
                         bridges.push(name.to_string());
                     }
                 }
@@ -761,7 +761,7 @@ pub fn read_net_totals() -> (u64, u64) {
         let name = iface.trim();
         if name == "lo"
             || name.starts_with("lxcbr")
-            || name.starts_with("ceronat")
+            || crate::network::is_nat_bridge(name)
             || name.starts_with("vmbr")
             || name.starts_with("tap")
             || name.starts_with("veth")
@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn deserializes_legacy_telemetry_without_power_fields() {
         let json = r#"{
-            "hostname":"cero1","kernel":"6.12","kvm_available":true,"cpu_cores":4,
+            "hostname":"node1","kernel":"6.12","kvm_available":true,"cpu_cores":4,
             "cpu_usage_pct":12.5,"load_avg":[0.1,0.1,0.1],
             "mem_used_bytes":100,"mem_total_bytes":1000,
             "disk_used_bytes":200,"disk_total_bytes":2000,

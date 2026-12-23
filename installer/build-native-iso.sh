@@ -5,8 +5,8 @@ set -euo pipefail
 
 # TimelyVE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
 VERSION="${1:-0.2.0}"
-DEB_PATH="${2:-build/cero-ve-native.deb}"
-INSTALLER_BIN="${3:-build/cero-installer}"
+DEB_PATH="${2:-build/timely-cloud.deb}"
+INSTALLER_BIN="${3:-build/timely-installer}"
 OUT_DIR="${4:-build}"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -14,7 +14,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-WORK_DIR=$(mktemp -d /tmp/cero-native-iso-XXXXXX)
+WORK_DIR=$(mktemp -d /tmp/timely-native-iso-XXXXXX)
 ISO_ROOT="${WORK_DIR}/iso"
 BASE_ROOT="${WORK_DIR}/base-rootfs"
 LIVE_ROOT="${WORK_DIR}/live-rootfs"
@@ -75,10 +75,10 @@ deb http://deb.debian.org/debian trixie-updates main contrib non-free-firmware
 deb http://security.debian.org/debian-security trixie-security main contrib non-free-firmware
 EOF
 echo 'Acquire::ForceIPv4 "true";' > "${BASE_ROOT}/etc/apt/apt.conf.d/99force-ipv4"
-echo "cerove" > "${BASE_ROOT}/etc/hostname"
+echo "timelyve" > "${BASE_ROOT}/etc/hostname"
 cat <<'EOF' > "${BASE_ROOT}/etc/hosts"
 127.0.0.1 localhost
-127.0.1.1 cerove.local cerove
+127.0.1.1 timelyve.local timelyve
 EOF
 
 mount_chroot "$BASE_ROOT"
@@ -103,25 +103,25 @@ find "/lib/modules/${KVER}" -name 'zfs.ko*' | grep -q .
 update-initramfs -u -k "$KVER"
 
 mkdir -p /etc/ssh/sshd_config.d
-echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-cero-root.conf
+echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-timely-root.conf
 CHROOT_BASE
 
-cp "$DEB_PATH" "${BASE_ROOT}/tmp/cero-ve-native.deb"
-chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_CERO'
+cp "$DEB_PATH" "${BASE_ROOT}/tmp/timely-cloud.deb"
+chroot "$BASE_ROOT" /bin/bash -e <<'CHROOT_TIMELY'
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-apt-get install -y /tmp/cero-ve-native.deb
-rm -f /tmp/cero-ve-native.deb
+apt-get install -y /tmp/timely-cloud.deb
+rm -f /tmp/timely-cloud.deb
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-CHROOT_CERO
+CHROOT_TIMELY
 
 umount_chroot "$BASE_ROOT"
 
 echo "=== [2/4] Compressing Ultra-Lightweight Base Image ==="
 scrub_image_secrets "$BASE_ROOT"
-mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend
-assert_image_has_no_secrets "${ISO_ROOT}/live/cero-ve-base.squashfs"
+mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/timely-base.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_secrets "${ISO_ROOT}/live/timely-base.squashfs"
 rm -rf "$BASE_ROOT"
 
 echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI Installer) ==="
@@ -132,7 +132,7 @@ deb http://deb.debian.org/debian trixie-updates main contrib non-free-firmware
 deb http://security.debian.org/debian-security trixie-security main contrib non-free-firmware
 EOF
 echo 'Acquire::ForceIPv4 "true";' > "${LIVE_ROOT}/etc/apt/apt.conf.d/99force-ipv4"
-echo "cero-installer" > "${LIVE_ROOT}/etc/hostname"
+echo "timely-installer" > "${LIVE_ROOT}/etc/hostname"
 
 mount_chroot "$LIVE_ROOT"
 
@@ -160,30 +160,30 @@ CHROOT_LIVE
 
 umount_chroot "$LIVE_ROOT"
 
-install -m 0755 "$INSTALLER_BIN" "${LIVE_ROOT}/usr/bin/cero-installer"
+install -m 0755 "$INSTALLER_BIN" "${LIVE_ROOT}/usr/bin/timely-installer"
 
-cat <<'EOF' > "${LIVE_ROOT}/usr/local/bin/cero-kiosk"
+cat <<'EOF' > "${LIVE_ROOT}/usr/local/bin/timely-kiosk"
 #!/bin/sh
 openbox &
 sleep 1
 exec chromium --kiosk --no-sandbox --disable-gpu --noerrdialogs --disable-infobars \
   --disable-session-crashed-bubble --window-size=1280,800 http://127.0.0.1:8090
 EOF
-chmod 0755 "${LIVE_ROOT}/usr/local/bin/cero-kiosk"
+chmod 0755 "${LIVE_ROOT}/usr/local/bin/timely-kiosk"
 
-cat <<'EOF' > "${LIVE_ROOT}/usr/local/bin/cero-installer-launch"
+cat <<'EOF' > "${LIVE_ROOT}/usr/local/bin/timely-installer-launch"
 #!/bin/sh
-/usr/bin/cero-installer >/var/log/cero-installer-web.log 2>&1 &
+/usr/bin/timely-installer >/var/log/timely-installer-web.log 2>&1 &
 sleep 2
-exec xinit /usr/local/bin/cero-kiosk -- :0 vt1
+exec xinit /usr/local/bin/timely-kiosk -- :0 vt1
 EOF
-chmod 0755 "${LIVE_ROOT}/usr/local/bin/cero-installer-launch"
+chmod 0755 "${LIVE_ROOT}/usr/local/bin/timely-installer-launch"
 
 mkdir -p "${LIVE_ROOT}/etc/systemd/system/getty@tty1.service.d"
 cat <<'EOF' > "${LIVE_ROOT}/etc/systemd/system/getty@tty1.service.d/override.conf"
 [Service]
 ExecStart=
-ExecStart=-/usr/local/bin/cero-installer-launch
+ExecStart=-/usr/local/bin/timely-installer-launch
 Environment=TERM=xterm-256color
 StandardInput=tty
 StandardOutput=tty
@@ -215,8 +215,8 @@ menuentry "Install TimelyVE Native (Graphical GUI Installer)" {
 }
 EOF
 
-OUT_ISO="${OUT_DIR}/cero-ve-native-${VERSION}-amd64.iso"
-VOL_ID=$(echo "CERO_NATIVE_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
+OUT_ISO="${OUT_DIR}/timely-cloud-${VERSION}-amd64.iso"
+VOL_ID=$(echo "TIMELY_NATIVE_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
 
 grub-mkrescue -o "$OUT_ISO" "$ISO_ROOT" -- -volid "$VOL_ID"
 

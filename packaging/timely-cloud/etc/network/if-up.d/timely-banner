@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$IFACE" = "lo" ] && exit 0
+[ -x /usr/sbin/timely-banner ] && /usr/sbin/timely-banner || true
