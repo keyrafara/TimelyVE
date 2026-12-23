@@ -8,7 +8,7 @@ set -euo pipefail
 # shellcheck source=installer/image-secrets.sh
 . "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
 
-VERSION="${1:-1.0.7+timely}"
+VERSION="${1:-1.0.8+timely}"
 DEB_PATH="${2:-build/timely-cloud_${VERSION}_amd64.deb}"
 INSTALLER_BIN="${3:-target/release/timely-installer}"
 OUT_DIR="${4:-build}"

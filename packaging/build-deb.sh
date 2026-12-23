@@ -23,6 +23,8 @@ cat > "$STAGE/usr/share/doc/timely-cloud/changelog.Debian" <<EOF
 timely-cloud (${VERSION}) trixie; urgency=medium
 
   * TimelyVE release for Timely Cloud.
+  * Hosts without a hwaddress line for vmbr0 no longer lose their gateway
+    shortly after boot.
   * The migration from the names used up to 1.0.5 is removed. Servers with
     1.0.5 or older have to install 1.0.6 first; this version refuses them.
   * Container backups made before the upgrade to 1.0.6 are refused; only
