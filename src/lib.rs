@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod backup;
 pub mod cluster;
+mod ct_volumes;
 pub mod enterprise;
 pub mod esxi;
 pub mod firewall;
