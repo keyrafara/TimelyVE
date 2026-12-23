@@ -6,6 +6,8 @@ Before=timely-banner.service timely-firstboot.service
 
 [Service]
 Type=oneshot
+# The DHCP client it may start stays.
+KillMode=process
 ExecStart=/usr/sbin/timely-dhcp
 RemainAfterExit=yes
 TimeoutStartSec=360
