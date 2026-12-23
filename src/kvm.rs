@@ -2271,8 +2271,12 @@ pub fn vm_id_taken(id: u32) -> Option<String> {
 }
 
 pub fn next_vm_id(existing: &[VmView]) -> u32 {
+    next_vm_id_except(existing, &std::collections::HashSet::new())
+}
+
+pub fn next_vm_id_except(existing: &[VmView], taken: &std::collections::HashSet<u32>) -> u32 {
     let opts = crate::system::get_datacenter_options();
-    let mut used = std::collections::HashSet::new();
+    let mut used = taken.clone();
     let mut max_id = 99u32;
     for v in existing {
         used.insert(v.config.id);
@@ -2406,7 +2410,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         .map(str::trim)
         .filter(|m| valid_mac(m))
         .map(|m| m.to_uppercase())
-        .unwrap_or_else(|| default_mac_for_id(id, 0));
+        .unwrap_or_else(|| crate::new_guest::free_mac(id, 0, None));
     let mut cfg = VmConfig {
         id,
         name,
@@ -2749,6 +2753,9 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     if let Some(mac) = req.mac_addr {
         let m = mac.trim().to_uppercase();
         if m.len() == 17 && m.chars().all(|c| c.is_ascii_hexdigit() || c == ':') {
+            if m != cfg.mac_addr.to_uppercase() {
+                crate::new_guest::require_free_mac(&m, Some(&crate::forget::GuestRef::Vm(id)))?;
+            }
             cfg.mac_addr = m;
         }
     }
@@ -4141,6 +4148,46 @@ pub fn convert_to_template(id: u32) -> Result<VmConfig, String> {
     Ok(cfg)
 }
 
+/// Every MAC address the VM has or will get at its next start.
+pub fn macs_of(cfg: &VmConfig) -> Vec<String> {
+    let first = if cfg.mac_addr.is_empty() { default_mac_for_id(cfg.id, 0) } else { cfg.mac_addr.clone() };
+    let extra = cfg.extra_nics.iter().enumerate().filter_map(|(i, raw)| {
+        let spec = parse_nic_spec(raw, &cfg.nic_model)?;
+        Some(spec.mac.unwrap_or_else(|| default_mac_for_id(cfg.id, (i + 1) as u8)))
+    });
+    std::iter::once(first).chain(extra).collect()
+}
+
+fn nic_spec_with_mac(raw: &str, model: &str, mac: &str) -> Option<String> {
+    let spec = parse_nic_spec(raw, model)?;
+    let rest = sanitize_nic_spec_str(&format!("bridge={};model={}", spec.bridge, spec.model), model)?;
+    let vlan = spec.vlan.map(|v| format!(";tag={v}")).unwrap_or_default();
+    let rate = if spec.rate_mbps > 0 { format!(";rate={}", spec.rate_mbps) } else { String::new() };
+    Some(format!("{rest}{vlan};mac={mac}{rate}"))
+}
+
+/// A copy of a guest that can run beside the original: new MAC addresses, and
+/// no static IP address while the original has it.
+pub fn own_addresses(cfg: &mut VmConfig, original_exists: bool) {
+    let guest = crate::forget::GuestRef::Vm(cfg.id);
+    cfg.mac_addr = crate::new_guest::free_mac(cfg.id, 0, Some(&guest));
+    let model = cfg.nic_model.clone();
+    cfg.extra_nics = cfg
+        .extra_nics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, raw)| nic_spec_with_mac(raw, &model, &crate::new_guest::free_mac(cfg.id, (i + 1) as u8, Some(&guest))))
+        .collect();
+    let Some(ci) = cfg.cloudinit.as_mut().filter(|_| original_exists) else { return };
+    let had = [&ci.ip_cidr, &ci.ipv6_cidr].iter().filter(|a| !a.is_empty()).map(|a| a.to_string()).collect::<Vec<_>>();
+    if !had.is_empty() {
+        for field in [&mut ci.ip_cidr, &mut ci.gateway, &mut ci.ipv6_cidr, &mut ci.ipv6_gateway] {
+            field.clear();
+        }
+        crate::new_guest::note(&guest, format!("The static IP address {} stays with the original; this copy uses DHCP", had.join(", ")));
+    }
+}
+
 pub fn clone_vm(source_id: u32, new_name: &str, target_id: Option<u32>) -> Result<VmView, String> {
     clone_vm_opts(source_id, new_name, target_id, false)
 }
@@ -4291,29 +4338,7 @@ pub fn clone_vm_full_opts(
     cloned.hibernated = false;
     cloned.hibernate_snapshot = None;
     cloned.vnc_port = allocate_vnc_port(new_id);
-    cloned.mac_addr = default_mac_for_id(new_id, 0);
-    cloned.extra_nics = cloned
-        .extra_nics
-        .iter()
-        .enumerate()
-        .map(|(i, raw)| {
-            let new_mac = default_mac_for_id(new_id, (i + 1) as u8);
-            let parts: Vec<&str> = raw
-                .split(';')
-                .filter(|kv| {
-                    let t = kv.trim();
-                    !t.starts_with("mac=") && !t.starts_with("hwaddr=")
-                })
-                .collect();
-            if parts.len() == 1 && !parts[0].contains('=') {
-                format!("bridge={};mac={new_mac}", parts[0].trim())
-            } else if parts.is_empty() {
-                format!("bridge={};mac={new_mac}", cloned.bridge)
-            } else {
-                format!("{};mac={new_mac}", parts.join(";"))
-            }
-        })
-        .collect();
+    own_addresses(&mut cloned, true);
     cloned.protection = false;
     crate::state::save_secret_json(vm_config_path(new_id), &cloned)?;
     if let Some(ref ci) = cloned.cloudinit {

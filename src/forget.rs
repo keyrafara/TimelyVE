@@ -43,6 +43,35 @@ impl GuestRef {
     }
 }
 
+/// Settings that name the guest.
+pub fn leftovers(guest: &GuestRef) -> Vec<&'static str> {
+    let note = match guest {
+        GuestRef::Vm(id) => format!("vm:{id}"),
+        GuestRef::Ct(name, _) => format!("ct:{name}"),
+    };
+    [
+        ("HA", crate::cluster::list_ha_resources().iter().any(|r| match guest {
+            GuestRef::Vm(id) => r.resource_type != "ct" && r.vmid == *id,
+            GuestRef::Ct(name, id) => r.resource_type == "ct" && (r.ct_name == *name || Some(r.vmid) == *id),
+        })),
+        ("affinity rules", crate::cluster::list_ha_affinity().iter().any(|r| r.resources.iter().any(|s| guest.has_scope(s)))),
+        ("permissions", crate::auth::list_acls().iter().any(|a| guest.owns_path(&a.path))),
+        ("pool membership", crate::auth::list_resource_pools().iter().any(|p| match guest {
+            GuestRef::Vm(id) => p.vms.contains(id),
+            GuestRef::Ct(name, _) => p.cts.contains(name),
+        })),
+        ("backup schedules", crate::backup::list_schedules().iter().any(|s| s.selection_mode == "include" && match guest {
+            GuestRef::Vm(id) => s.target_type == "vm" && s.vmid == Some(*id),
+            GuestRef::Ct(name, _) => s.target_type == "ct" && s.ct_name.as_ref() == Some(name),
+        })),
+        ("firewall rules", crate::firewall::names_guest(guest)),
+        ("notes", crate::system::list_notes().keys().any(|k| k.strip_prefix("timely-notes:").unwrap_or(k) == note)),
+    ]
+    .into_iter()
+    .filter_map(|(what, there)| there.then_some(what))
+    .collect()
+}
+
 /// The guest is gone already, so a part that fails is reported and the others
 /// are done anyway.
 pub fn guest(guest: &GuestRef) {

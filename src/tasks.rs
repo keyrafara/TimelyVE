@@ -250,6 +250,16 @@ impl TaskStore {
         }
     }
 
+    /// Like `record_instant`, with something to say about a success.
+    pub async fn record_result(&self, action: &str, target: &str, res: &Result<String, String>) {
+        let id = self.start(action, target).await;
+        let (ok, text) = match res {
+            Ok(m) => (true, if m.is_empty() { "TASK OK".to_string() } else { m.clone() }),
+            Err(e) => (false, e.clone()),
+        };
+        self.finish(&id, ok, text).await;
+    }
+
     pub async fn list(&self) -> Vec<TaskEntry> {
         self.entries.read().await.iter().cloned().collect()
     }
