@@ -23,6 +23,8 @@ cat > "$STAGE/usr/share/doc/timely-cloud/changelog.Debian" <<EOF
 timely-cloud (${VERSION}) trixie; urgency=medium
 
   * TimelyVE release for Timely Cloud.
+  * Console: the terminal fills its view, full-screen programs work and are
+    still there after opening it again, special characters arrive intact.
   * Hosts without a hwaddress line for vmbr0 no longer lose their gateway
     shortly after boot.
   * The migration from the names used up to 1.0.5 is removed. Servers with

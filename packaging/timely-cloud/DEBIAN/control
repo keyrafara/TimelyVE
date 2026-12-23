@@ -1,5 +1,5 @@
 Package: timely-cloud
-Version: 1.0.8+timely
+Version: 1.0.9+timely
 Section: admin
 Priority: optional
 Architecture: amd64
