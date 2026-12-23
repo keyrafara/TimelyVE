@@ -239,16 +239,17 @@ fn incoming_lock_option(file: &str) -> &'static str {
     if is_on_smb(&mounts, file) { ",file.locking=off" } else { "" }
 }
 
+/// SMB that was not mounted with the option of the panel against this.
 fn is_on_smb(mounts: &str, file: &str) -> bool {
     mounts
         .lines()
         .filter_map(|line| {
             let mut fields = line.split(' ').skip(1);
-            Some((fields.next()?.replace("\\040", " "), fields.next()?))
+            Some((fields.next()?.replace("\\040", " "), fields.next()?, fields.next()?))
         })
-        .filter(|(dir, _)| Path::new(file).starts_with(dir))
-        .max_by_key(|(dir, _)| dir.len())
-        .is_some_and(|(_, kind)| matches!(kind, "cifs" | "smb3"))
+        .filter(|(dir, _, _)| Path::new(file).starts_with(dir))
+        .max_by_key(|(dir, _, _)| dir.len())
+        .is_some_and(|(_, kind, options)| matches!(kind, "cifs" | "smb3") && !options.split(',').any(|o| o == "nobrl"))
 }
 
 fn default_cpu_units() -> u32 {
@@ -4776,11 +4777,12 @@ mod tests {
 
     #[test]
     fn smb_is_told_by_the_innermost_mount() {
-        let mounts = "/dev/vda2 / ext4 rw 0 0\n//nas/vm /mnt/timely-storage/nas cifs rw 0 0\n/dev/vdb /mnt/timely-storage/nas/images/fast ext4 rw 0 0\n//nas/x /mnt/my\\040share cifs rw 0 0\n";
+        let mounts = "/dev/vda2 / ext4 rw 0 0\n//nas/vm /mnt/timely-storage/nas cifs rw 0 0\n/dev/vdb /mnt/timely-storage/nas/images/fast ext4 rw 0 0\n//nas/x /mnt/my\\040share cifs rw 0 0\n//nas/y /mnt/y cifs rw,nobrl,soft 0 0\n";
         assert!(is_on_smb(mounts, "/mnt/timely-storage/nas/images/vm-1.qcow2"));
         assert!(is_on_smb(mounts, "/mnt/my share/vm-1.qcow2"));
         assert!(!is_on_smb(mounts, "/mnt/timely-storage/nas/images/fast/vm-1.qcow2"));
         assert!(!is_on_smb(mounts, "/mnt/timely-storage/nas2/vm-1.qcow2"));
+        assert!(!is_on_smb(mounts, "/mnt/y/vm-1.qcow2"));
         assert!(!is_on_smb(mounts, "/var/lib/timely/images/vm-1.qcow2"));
     }
 

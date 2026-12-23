@@ -221,6 +221,10 @@ pub fn ensure_remote_pools_mounted() -> usize {
             .map(|s| s.success())
             .unwrap_or(false);
         if already {
+            if p.kind == "cifs" {
+                // Mounted with the options of an earlier version. From the next start on.
+                if let Err(e) = add_fstab_option(&p.id, SMB_NO_LOCKS) { eprintln!("{e}"); }
+            }
             continue;
         }
         let _ = fs::create_dir_all(&p.mountpoint);
@@ -258,9 +262,9 @@ pub fn ensure_remote_pools_mounted() -> usize {
         } else {
             let cf = format!("/etc/timely/cifs-{}.cred", p.id);
             let opts = if Path::new(&cf).exists() {
-                format!("credentials={cf}")
+                format!("credentials={cf},{SMB_NO_LOCKS}")
             } else {
-                "guest".to_string()
+                format!("guest,{SMB_NO_LOCKS}")
             };
             let st = Command::new("timeout")
                 .args(["8", "mount", "-t", "cifs", &p.target, &p.mountpoint, "-o", &opts])
@@ -372,6 +376,40 @@ fn persist_fstab_pool(id: &str, fstab_line: &str) -> Result<(), String> {
     })
 }
 
+/// Do not send file locks to an SMB server. It keeps those of a node that
+/// crashed for up to hours, and no node could start the VMs on it meanwhile.
+/// They also get in the way of their own holder while two nodes have a disk
+/// open. Programs of the same node still see the locks of each other.
+const SMB_NO_LOCKS: &str = "nobrl";
+
+fn add_fstab_option(id: &str, option: &str) -> Result<(), String> {
+    let tag = format!("# timely-pool:{id}");
+    let missing = |line: &str| line.trim_end().ends_with(&tag) && with_fstab_option(line, option).is_some_and(|new| new != line);
+    if !fs::read_to_string("/etc/fstab").unwrap_or_default().lines().any(missing) {
+        return Ok(());
+    }
+    crate::state::edit_fstab(|t| {
+        let mut lines: Vec<String> = t.lines().map(|l| if missing(l) { with_fstab_option(l, option).unwrap_or_else(|| l.into()) } else { l.into() }).collect();
+        if t.ends_with('\n') {
+            lines.push(String::new());
+        }
+        lines.join("\n")
+    })
+}
+
+/// The line with the option, if it is a line for a mount.
+fn with_fstab_option(line: &str, option: &str) -> Option<String> {
+    if line.trim_start().starts_with('#') {
+        return None;
+    }
+    let options = line.split_whitespace().nth(3)?;
+    if options.split(',').any(|o| o == option) {
+        return Some(line.to_string());
+    }
+    let at = line.find(" cifs ")? + 6 + line[line.find(" cifs ")? + 6..].find(options)?;
+    Some(format!("{}{options},{option}{}", &line[..at], &line[at + options.len()..]))
+}
+
 fn remove_fstab_pool(id: &str) -> Result<(), String> {
     let tag = format!("# timely-pool:{id}");
     crate::state::edit_fstab(|t| crate::state::edit_lines(t, |l| l.contains(&tag), None))
@@ -438,9 +476,9 @@ pub fn add_pool(req: AddPoolRequest) -> Result<StoragePool, String> {
                     crate::auth::write_secret_file(Path::new(&cf), &format!("username={u}\npassword={p}\n"))
                         .map_err(|e| e.to_string())?;
                     cred_file = Some(cf.clone());
-                    format!("credentials={cf}")
+                    format!("credentials={cf},{SMB_NO_LOCKS}")
                 }
-                _ => "guest".into(),
+                _ => format!("guest,{SMB_NO_LOCKS}"),
             };
             let out = Command::new("timeout")
                 .args(["15", "mount", "-t", "cifs", &target, &mp, "-o", &opts])
@@ -1114,6 +1152,11 @@ mod tests {
         ];
         assert!(is_shared_storage_kind("nfs"));
         assert!(is_shared_storage_kind("cifs"));
+        let old = "//nas/vm /mnt/timely-storage/nas cifs credentials=/etc/timely/cifs-nas.cred,vers=2.0,_netdev 0 0 # timely-pool:nas";
+        let new = with_fstab_option(old, SMB_NO_LOCKS).unwrap();
+        assert_eq!(new, "//nas/vm /mnt/timely-storage/nas cifs credentials=/etc/timely/cifs-nas.cred,vers=2.0,_netdev,nobrl 0 0 # timely-pool:nas");
+        assert_eq!(with_fstab_option(&new, SMB_NO_LOCKS).unwrap(), new);
+        assert_eq!(with_fstab_option("# //nas/vm /mnt cifs guest 0 0 # timely-pool:nas", SMB_NO_LOCKS), None);
         assert!(is_shared_storage_kind("rbd"));
         assert!(is_shared_storage_kind("cephfs"));
         assert!(!is_shared_storage_kind("dir"));
