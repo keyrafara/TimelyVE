@@ -14,7 +14,15 @@ const DIR: &str = "/run/timely/locks";
 /// Held while the operation runs.
 #[derive(Debug)]
 pub struct GuestLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for GuestLock {
+    /// Closing is not enough: a program that is being started at this moment
+    /// has a copy of the file, and the guest would look busy a bit longer.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 fn path(guest: &GuestRef) -> PathBuf {
@@ -51,7 +59,7 @@ pub fn running(guest: &GuestRef) -> Option<String> {
 pub fn claim_id(id: u32) -> Option<GuestLock> {
     let _ = fs::create_dir_all(DIR);
     let file = OpenOptions::new().create(true).append(true).open(PathBuf::from(DIR).join(format!("id-{id}"))).ok()?;
-    file.try_lock().is_ok().then_some(GuestLock { _file: file })
+    file.try_lock().is_ok().then_some(GuestLock { file })
 }
 
 fn refused(guest: &GuestRef, what: &str) -> String {
@@ -66,7 +74,7 @@ pub fn begin(guest: &GuestRef, operation: &str) -> Result<GuestLock, String> {
     }
     let _ = file.set_len(0);
     let _ = file.write_all(operation.as_bytes());
-    Ok(GuestLock { _file: file })
+    Ok(GuestLock { file })
 }
 
 /// Operations that are over in a moment. Others wait for them.
