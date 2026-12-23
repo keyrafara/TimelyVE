@@ -2905,7 +2905,7 @@ pub fn resize_ct_volume_opts(
     ))
 }
 
-fn find_loop_for_file(img_path: &str) -> Option<String> {
+pub(crate) fn find_loop_for_file(img_path: &str) -> Option<String> {
     Command::new("losetup")
         .args(["-j", img_path, "-O", "NAME", "--noheadings"])
         .output()
@@ -2919,7 +2919,7 @@ fn find_loop_for_file(img_path: &str) -> Option<String> {
         })
 }
 
-fn is_ct_running_live(clean: &str) -> bool {
+pub(crate) fn is_ct_running_live(clean: &str) -> bool {
     find_ct_pid(clean).is_some()
         || Command::new("lxc-info")
             .args(["-n", clean, "-sH"])
