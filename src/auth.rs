@@ -757,7 +757,7 @@ fn acl_matches_object_or_pool(a: &AclEntry, object_path: &str, pools: &[Resource
     false
 }
 
-fn session_acl_principal(info: &SessionInfo) -> String {
+pub fn session_acl_principal(info: &SessionInfo) -> String {
     if info.external {
         let r = if info.realm.trim().is_empty() { "external" } else { info.realm.trim() };
         format!("{}@{r}", info.username)
@@ -766,7 +766,7 @@ fn session_acl_principal(info: &SessionInfo) -> String {
     }
 }
 
-fn matching_user_acls(info: &SessionInfo) -> Vec<AclEntry> {
+pub fn matching_user_acls(info: &SessionInfo) -> Vec<AclEntry> {
     let principal = session_acl_principal(info);
     let member_groups: Vec<String> = if info.external {
         Vec::new()
@@ -815,6 +815,12 @@ pub fn can_access_object(info: &SessionInfo, object_path: &str, write: bool) -> 
             _ => false,
         }
     })
+}
+
+/// Whether the user may see what concerns the whole host. Other users see
+/// only their guests.
+pub fn can_audit_host(info: &SessionInfo) -> bool {
+    info.is_pve_admin() || info.role == "PVEAuditor" || has_privilege(info, "/nodes", "Sys.Audit")
 }
 
 pub fn has_privilege(info: &SessionInfo, object_path: &str, priv_name: &str) -> bool {

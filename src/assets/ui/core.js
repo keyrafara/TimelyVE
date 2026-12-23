@@ -97,6 +97,7 @@ export const state = {
   authChecked: false,
   currentUser: "root",
   currentRole: "Administrator",
+  hostAudit: true,
   tlsCert: null,
   aptRepos: [],
   guestFwOptions: {},

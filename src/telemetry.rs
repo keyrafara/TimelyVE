@@ -155,7 +155,7 @@ pub fn load_history_range(range: &str) -> Vec<HistoryPoint> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NodeTelemetry {
     pub hostname: String,
     pub kernel: String,
