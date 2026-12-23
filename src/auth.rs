@@ -543,6 +543,11 @@ pub fn sync_realm(
     })
 }
 
+/// Role of the enabled panel user behind a system account, if there is one.
+fn pam_panel_role(users: &[UserRecord], user: &str) -> Option<String> {
+    users.iter().find(|u| u.enabled && u.username == user).map(|u| u.role.clone())
+}
+
 fn verify_linux_pam_password(username: &str, password: &str) -> bool {
     use std::io::Write;
     let Ok(clean) = sanitize_tag(username) else {
@@ -552,7 +557,8 @@ fn verify_linux_pam_password(username: &str, password: &str) -> bool {
         return false;
     }
     let Ok(mut child) = std::process::Command::new("/sbin/unix_chkpwd")
-        .args([&clean, "nullok"])
+        // With "nullok" an account without a password accepts any input.
+        .args([clean.as_str(), "nonull"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1263,13 +1269,9 @@ impl AuthStore {
             }
         }
         if r == Some("pam") && user != "root" && verify_linux_pam_password(user, pass) {
-            if let Some(u) = load_users().into_iter().find(|u| u.username == user) {
-                if !u.enabled {
-                    return Err("invalid");
-                }
-                return Ok((u.role, None));
-            }
-            return Ok(("PVEAuditor".into(), None));
+            // The panel user decides role and access: a session without an
+            // enabled panel user is refused by validate_request anyway.
+            return pam_panel_role(&load_users(), user).map(|role| (role, None)).ok_or("invalid");
         }
         if r.is_none() {
             if let Some((role, rname)) = verify_external_realm(user, pass, None) {
