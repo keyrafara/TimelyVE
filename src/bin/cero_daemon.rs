@@ -94,6 +94,7 @@ use cero_core::lxc::{
     template_catalog_stale, templates_cache_dir_for, update_container, CreateContainerRequest,
     UpdateContainerRequest,
 };
+use cero_core::login_limit::{ClientKey, Factor, LoginLimiter, MAX_USERNAME_LEN};
 use cero_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use cero_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
@@ -145,7 +146,7 @@ use cero_core::telemetry::{
 struct AppState {
     auth: AuthStore,
     tasks: TaskStore,
-    login_failures: Arc<Mutex<HashMap<String, Vec<u64>>>>,
+    login_limiter: Arc<Mutex<LoginLimiter>>,
     peers_cache: Arc<RwLock<Vec<ClusterPeerOverview>>>,
     spice_tickets: Arc<Mutex<HashMap<String, (u32, u16, u64)>>>,
 }
@@ -544,7 +545,7 @@ async fn main() {
     let state = AppState {
         auth: AuthStore::new(),
         tasks: TaskStore::new(),
-        login_failures: Arc::new(Mutex::new(HashMap::new())),
+        login_limiter: Arc::new(Mutex::new(LoginLimiter::default())),
         peers_cache,
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
@@ -1127,29 +1128,22 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
         .to_string();
-    let rl_key = format!("{client_ip}:{}", req.username);
-    {
-        let mut guard = state.login_failures.lock().await;
-        if guard.len() > 4096 {
-            guard.retain(|_, v| {
-                v.retain(|ts| now.saturating_sub(*ts) < 60);
-                !v.is_empty()
-            });
-            if guard.len() >= 4096 {
-                return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" })));
-            }
-        }
-        let entry = guard.entry(rl_key.clone()).or_default();
-        entry.retain(|ts| now.saturating_sub(*ts) < 60);
-        if entry.len() >= 10 {
-            return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" })));
-        }
-        // Reserve the slot atomically before Argon2 verification so a
-        // parallel burst cannot all pass the check before any failure
-        // is recorded. Removed on success / totp_required below.
-        entry.push(now);
+    if req.username.len() > MAX_USERNAME_LEN {
+        return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
     }
+    let client = ClientKey::parse(&client_ip);
     let inline_totp = req.totp_code.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let fail_count = {
+        let mut guard = state.login_limiter.lock().await;
+        let first = guard.reserve(client, &req.username, Factor::Password, now);
+        // A code sent along with the password is also a second-factor guess.
+        let second = first.is_some()
+            && (inline_totp.is_none() || guard.reserve(client, &req.username, Factor::Second, now).is_some());
+        match first.filter(|_| second) {
+            Some(n) => n,
+            None => return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed login attempts; retry in 60s" }))),
+        }
+    };
     let auth_clone = state.auth.clone();
     let u_c = req.username.clone();
     let p_c = req.password.clone();
@@ -1164,7 +1158,6 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         match auth_res {
             Ok(res) => res,
             Err(_) => {
-                let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
                 tokio::spawn(alert_login_failures(req.username.clone(), client_ip.clone(), fail_count));
                 record_audit(&req.username, "login-failed", "auth", false, "invalid credentials or 2FA");
                 return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
@@ -1177,7 +1170,6 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         .await
         .unwrap_or(Err("invalid"));
         let Ok((role, ext_realm)) = first_res else {
-            let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
             tokio::spawn(alert_login_failures(req.username.clone(), client_ip.clone(), fail_count));
             record_audit(&req.username, "login-failed", "auth", false, "invalid credentials");
             return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
@@ -1185,6 +1177,7 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
         if ext_realm.is_none() {
             let (has_totp, recovery_count, has_webauthn) = tfa_factors_for(&req.username);
             if has_totp || has_webauthn {
+                state.login_limiter.lock().await.release(client, &req.username, Factor::Password);
                 let is_ext = false;
                 let tfa_ticket = state
                     .auth
@@ -1217,14 +1210,13 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
                 );
             }
             if get_security_policy().enforce_2fa {
-                state.login_failures.lock().await.entry(rl_key).or_default().push(now);
                 record_audit(&req.username, "login-failed", "auth", false, "2FA required by policy");
                 return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
             }
         }
         (role, ext_realm)
     };
-    state.login_failures.lock().await.remove(&rl_key);
+    state.login_limiter.lock().await.clear(client, &req.username);
     let is_external = ext_realm.is_some();
     let realm_name = ext_realm.unwrap_or_default();
     let token = state.auth.create_session_with_realm(&req.username, &role, &realm_name, is_external).await;
@@ -1413,16 +1405,10 @@ async fn api_tfa_finish(
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
         .to_string();
-    let rl_key = format!("{client_ip}:{}", pending.username);
-    {
-        let mut guard = state.login_failures.lock().await;
-        if let Some(entry) = guard.get_mut(&rl_key) {
-            entry.retain(|ts| now.saturating_sub(*ts) < 60);
-            if entry.len() >= 10 {
-                return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed verification attempts; retry in 60s" })));
-            }
-        }
-    }
+    let client = ClientKey::parse(&client_ip);
+    let Some(fail_count) = state.login_limiter.lock().await.reserve(client, &pending.username, Factor::Second, now) else {
+        return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed verification attempts; retry in 60s" })));
+    };
     let verified = match req.method.as_str() {
         "totp" | "recovery" => {
             let code = req.code.as_deref().map(str::trim).unwrap_or("");
@@ -1470,7 +1456,6 @@ async fn api_tfa_finish(
         _ => Err("Unsupported second factor method".to_string()),
     };
     if let Err(e) = verified {
-        let fail_count = { let mut g = state.login_failures.lock().await; let e = g.entry(rl_key.clone()).or_default(); e.push(now); e.len() };
         tokio::spawn(alert_login_failures(pending.username.clone(), client_ip.clone(), fail_count));
         record_audit(&pending.username, "tfa-failed", "auth", false, &format!("method={} err={e}", req.method));
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": e })));
@@ -1478,7 +1463,7 @@ async fn api_tfa_finish(
     let Some(consumed) = state.auth.consume_tfa_ticket(&req.tfa_ticket).await else {
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid or expired TFA session; log in again" })));
     };
-    state.login_failures.lock().await.remove(&rl_key);
+    state.login_limiter.lock().await.clear(client, &consumed.username);
     let token = state.auth.create_session_with_realm(&consumed.username, &consumed.role, &consumed.realm, consumed.is_external).await;
     record_audit(&consumed.username, "login", "auth", true, &format!("role={} tfa={}", consumed.role, req.method));
     let mut headers = HeaderMap::new();

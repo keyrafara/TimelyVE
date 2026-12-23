@@ -5,6 +5,7 @@ pub mod enterprise;
 pub mod esxi;
 pub mod firewall;
 pub mod kvm;
+pub mod login_limit;
 pub mod lxc;
 pub mod nat;
 pub mod network;
