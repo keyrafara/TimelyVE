@@ -1720,6 +1720,7 @@ pub fn list_custom_cpu_models() -> Vec<CustomCpuModel> {
 }
 
 pub fn upsert_custom_cpu_model(mut m: CustomCpuModel) -> Result<Vec<CustomCpuModel>, String> {
+    let _lock = crate::state::lock();
     m.id = sanitize_tag(&m.id)?;
     m.reported_model = sanitize_cpu_token(&m.reported_model);
     if m.reported_model.is_empty() {
@@ -1741,6 +1742,7 @@ pub fn upsert_custom_cpu_model(mut m: CustomCpuModel) -> Result<Vec<CustomCpuMod
 }
 
 pub fn delete_custom_cpu_model(id: &str) -> Result<Vec<CustomCpuModel>, String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_tag(id)?;
     let mut list = list_custom_cpu_models();
     list.retain(|x| x.id != clean);
@@ -1757,6 +1759,7 @@ pub fn list_mappings() -> Vec<ResourceMapping> {
 }
 
 pub fn upsert_mapping(mut m: ResourceMapping) -> Result<Vec<ResourceMapping>, String> {
+    let _lock = crate::state::lock();
     m.id = sanitize_tag(&m.id)?;
     if !matches!(m.kind.as_str(), "pci" | "usb" | "dir") {
         return Err("Mapping kind must be 'pci', 'usb', or 'dir'".into());
@@ -1776,6 +1779,7 @@ pub fn upsert_mapping(mut m: ResourceMapping) -> Result<Vec<ResourceMapping>, St
 }
 
 pub fn delete_mapping(id: &str) -> Result<Vec<ResourceMapping>, String> {
+    let _lock = crate::state::lock();
     let clean = sanitize_tag(id)?;
     let mut list = list_mappings();
     list.retain(|x| x.id != clean);
@@ -1851,13 +1855,6 @@ pub fn move_vm_disk_idx_offline(
         }
         String::new()
     };
-    if delete_source {
-        if !src_blk.is_empty() {
-            crate::storage_pools::destroy_block_volume(&src_blk);
-        } else {
-            let _ = fs::remove_file(&src_str);
-        }
-    }
     if disk_idx == 0 {
         cfg.storage = dst_pool.clone();
         cfg.volume_uri = new_vol_uri;
@@ -1873,6 +1870,14 @@ pub fn move_vm_disk_idx_offline(
         cfg.extra_disk_meta[disk_idx - 1].volume_uri = new_vol_uri;
     }
     crate::state::save_secret_json(vm_config_path(id), &cfg)?;
+    // Only now that the VM knows the new place.
+    if delete_source {
+        if !src_blk.is_empty() {
+            crate::storage_pools::destroy_block_volume(&src_blk);
+        } else {
+            let _ = fs::remove_file(&src_str);
+        }
+    }
     Ok(format!("Moved VM {id} disk {disk_idx} to '{dst_pool}'"))
 }
 
@@ -2011,9 +2016,6 @@ pub async fn move_vm_disk_live_opts(
     if !completed || !dst.exists() {
         return Err("block-job-complete did not confirm completion (source disk preserved)".into());
     }
-    if delete_source && src.exists() {
-        let _ = fs::remove_file(&src);
-    }
     if disk_idx == 0 {
         cfg.storage = dst_pool.clone();
     } else {
@@ -2027,6 +2029,9 @@ pub async fn move_vm_disk_live_opts(
         cfg.extra_disk_meta[disk_idx - 1].storage = dst_pool.clone();
     }
     crate::state::save_secret_json(vm_config_path(id), &cfg)?;
+    if delete_source && src.exists() {
+        let _ = fs::remove_file(&src);
+    }
     Ok(format!("Live-moved VM {id} disk {disk_idx} to '{dst_pool}'"))
     }
 }
@@ -2426,7 +2431,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         storage: storage_id,
         disk_bus: req.disk_bus.unwrap_or_else(default_disk_bus),
         iso: clean_iso,
-        bridge: sanitize_tag(req.bridge.as_deref().unwrap_or("vmbr0"))?,
+        bridge: sanitize_tag(req.bridge.as_deref().map(str::trim).filter(|b| !b.is_empty()).unwrap_or("vmbr0"))?,
         net_mode: crate::network::normalize_net_mode(req.net_mode.as_deref())?,
         vlan: req.vlan,
         net0_rate_mbps: req.net0_rate_mbps.unwrap_or(0).min(100_000),
@@ -2600,6 +2605,7 @@ fn clean_virtiofs_shares(list: Vec<String>) -> Vec<String> {
 }
 
 pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
+    let _lock = crate::state::lock();
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     if req.changes_hardware() {
@@ -2824,6 +2830,7 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
 }
 
 pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
+    let _lock = crate::state::lock();
     let mut cfg = get_vm_config(id)?;
     if let Some(orig_val) = cfg.pending_orig.take() {
         if let Ok(mut restored) = serde_json::from_value::<VmConfig>(orig_val) {
@@ -2855,9 +2862,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         return Ok(());
     }
     let _ = fs::remove_file(vm_paused_path(id));
-    crate::foreign::ensure_vm_file(&format!("The configuration of VM {id}"), &vm_config_path(id))?;
-    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    crate::foreign::ensure_vm_file(&format!("The configuration of VM {id}"), &vm_config_path(id))?;
     for st in std::iter::once(&cfg.storage).chain(cfg.extra_disk_meta.iter().map(|m| &m.storage)) {
         crate::storage_pools::require_mounted(Some(st))?;
     }
@@ -3375,9 +3381,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     apply_vm_cgroup_and_balloon(id, &cfg);
     let _ = run_guest_hookscript(&cfg.hookscript, &id.to_string(), "post-start");
     if cfg.hibernated {
-        cfg.hibernated = false;
-        cfg.hibernate_snapshot = None;
-        crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
+        // Read again: the start took a while.
+        discard_saved_state(id)?;
     }
     Ok(())
 }
@@ -3519,6 +3524,7 @@ pub(crate) fn cleanup_vm_runtime(id: u32) {
 
 /// Stopping a hibernated VM means that it is to start from its disks again.
 fn discard_saved_state(id: u32) -> Result<(), String> {
+    let _lock = crate::state::lock();
     let Ok(mut cfg) = get_vm_config(id) else { return Ok(()) };
     if cfg.hibernated {
         cfg.hibernated = false;
@@ -3632,6 +3638,7 @@ fn load_snaps_meta(id: u32) -> Vec<SnapshotInfo> {
 }
 
 pub fn record_snapshot_meta(id: u32, tag: &str, description: &str, include_ram: bool) {
+    let _lock = crate::state::lock();
     let mut meta = load_snaps_meta(id);
     let parent = meta.last().map(|s| s.tag.clone()).unwrap_or_default();
     meta.retain(|s| s.tag != tag);
@@ -4138,6 +4145,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
 }
 
 pub fn convert_to_template(id: u32) -> Result<VmConfig, String> {
+    let _lock = crate::state::lock();
     if read_running_pid(id).is_some() {
         return Err("Stop the VM before converting to template".into());
     }
@@ -4769,6 +4777,12 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_vm_is_still_listed() {
+        let vm = damaged_vm(4_000_000_031).unwrap();
+        assert_eq!((vm.config.id, vm.status.as_str()), (4_000_000_031, DAMAGED));
+    }
+
+    #[test]
     fn a_saved_state_needs_all_disks_and_the_same_hardware() {
         let mut cfg: VmConfig = serde_json::from_str(r#"{"id":7,"name":"a","cores":1,"memory_mb":64,"disk_gb":1,"iso":"","bridge":"b","bios":"seabios","machine":"q35","vnc_port":5907}"#).unwrap();
         cfg.extra_disks = vec![1, 1];
@@ -4835,12 +4849,6 @@ mod tests {
         assert_eq!(full.rate_mbps, 50);
         assert_eq!(resolve_qemu_cpu_model("Skylake-Client"), "Skylake-Client-IBRS");
         assert_eq!(resolve_qemu_cpu_model("x86-64-v2-AES"), "x86-64-v2-AES");
-    }
-
-    #[test]
-    fn a_damaged_vm_is_still_listed() {
-        let vm = damaged_vm(4_000_000_031).unwrap();
-        assert_eq!((vm.config.id, vm.status.as_str()), (4_000_000_031, DAMAGED));
     }
 
     #[test]
