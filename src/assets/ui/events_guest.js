@@ -297,6 +297,7 @@ export async function handleGuestClick(e, ctx) {
       if ($("#rm-name")) $("#rm-name").value = "";
       if ($("#rm-bridge")) $("#rm-bridge").value = "";
       if ($("#rm-disk")) $("#rm-disk").value = "";
+      if ($("#rm-force")) $("#rm-force").checked = false;
       $("#restore-modal")?.showModal();
       return true;
     }
@@ -625,6 +626,7 @@ export async function handleGuestSubmit(e, formId, ctx) {
           target_name: nameRaw || null,
           bridge: brRaw || null,
           disk_gb: diskRaw ? Number(diskRaw) : null,
+          force: fd.get("force") === "1",
         });
         flash(res.message || res.restored || "Backup restored.");
         await refreshAll();

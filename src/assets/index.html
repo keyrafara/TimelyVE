@@ -576,6 +576,7 @@
         <div class="field-row">
           <div class="field-group"><label for="rm-disk">CT Disk Size (GiB, optional)</label><input id="rm-disk" name="disk_gb" type="number" min="1" max="4096" placeholder="Auto (.raw isolated disk, min 8 GiB)" /></div>
         </div>
+        <label class="check-row"><input type="checkbox" id="rm-force" name="force" value="1" /> Overwrite the existing VM / container (it must be stopped)</label>
         <div class="modal-footer">
           <button type="button" class="btn-secondary" data-close-modal="restore-modal">Cancel</button>
           <div class="spacer"></div>

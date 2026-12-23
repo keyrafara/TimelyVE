@@ -3033,7 +3033,7 @@ pub(crate) fn find_loop_for_file(img_path: &str) -> Option<String> {
         })
 }
 
-pub(crate) fn is_ct_running_live(clean: &str) -> bool {
+pub fn is_ct_running_live(clean: &str) -> bool {
     find_ct_pid(clean).is_some()
         || Command::new("lxc-info")
             .args(["-n", clean, "-sH"])
@@ -4656,7 +4656,22 @@ pub fn delete_ct_snapshot(name: &str, snap_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A container that ran before runs again afterwards.
 pub fn rollback_ct_snapshot(name: &str, snap_id: &str) -> Result<String, String> {
+    let ran = sanitize_tag(name).is_ok_and(|n| is_ct_running_live(&n));
+    let done = roll_back_ct(name, snap_id);
+    if !ran || is_ct_running_live(name.trim()) {
+        return done;
+    }
+    match (done, container_action(name, "start")) {
+        (Ok(msg), Ok(())) => Ok(format!("{msg}. It was started again")),
+        (Ok(msg), Err(e)) => Err(format!("{msg}, but the container could not be started again: {e}")),
+        (Err(e), Ok(())) => Err(e),
+        (Err(e), Err(start)) => Err(format!("{e}. The container could not be started again either: {start}")),
+    }
+}
+
+fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
     let sid = sanitize_tag(snap_id)?;
     // A snapshot can be older than the current settings format. Check before

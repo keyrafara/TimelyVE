@@ -14,6 +14,10 @@ const SCHEDULES_FILE: &str = "/etc/timely/backup-schedules.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupSchedule {
     pub id: u64,
+    /// Marks the archives of this schedule. The ID of a removed schedule is
+    /// given to a new one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mark: String,
     #[serde(default = "default_target_type")]
     pub target_type: String,
     #[serde(default)]
@@ -149,6 +153,9 @@ pub fn list_backups() -> Result<Vec<BackupEntry>, String> {
     list_backups_in(None)
 }
 
+/// Says which schedule made an archive.
+const SCHEDULE_MARK: &str = ".schedule";
+
 pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -161,6 +168,7 @@ pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
                     || name.ends_with(".notes")
                     || name.ends_with(".sha256")
                     || name.ends_with(".verify.json")
+                    || name.ends_with(SCHEDULE_MARK)
                 {
                     continue;
                 }
@@ -855,6 +863,38 @@ async fn copy_vm_disks(id: u32, mode: &str, disks: &[DiskCopy]) -> Result<(), St
     }
 }
 
+fn mark_as_made_by(dir: &Path, name: &str, mark: &str) {
+    if let Err(e) = crate::state::save_text(dir.join(format!("{name}{SCHEDULE_MARK}")), &format!("{mark}\n")) {
+        eprintln!("{e}");
+    }
+}
+
+fn is_made_by(dir: &Path, name: &str, mark: &str) -> bool {
+    !mark.is_empty() && fs::read_to_string(dir.join(format!("{name}{SCHEDULE_MARK}"))).is_ok_and(|m| m.trim() == mark)
+}
+
+/// Schedules from before archives were marked get their mark once.
+fn with_mark(sched: &BackupSchedule) -> BackupSchedule {
+    let _lock = crate::state::lock();
+    let mut list = list_schedules();
+    let Some(saved) = list.iter_mut().find(|s| s.id == sched.id) else { return sched.clone() };
+    if saved.mark.is_empty() {
+        saved.mark = crate::auth::random_hex(8);
+        let marked = saved.clone();
+        if let Err(e) = save_schedules(&list) {
+            eprintln!("{e}");
+        }
+        return marked;
+    }
+    saved.clone()
+}
+
+/// Beside a backup that leaves the guest running it can also be started or
+/// changed; see `busy`.
+pub fn backup_label(mode: &str) -> &'static str {
+    if mode == "snapshot" { "a backup" } else { "a backup with the guest stopped or paused" }
+}
+
 pub async fn create_vm_backup_opts(
     id: u32,
     target_storage: Option<&str>,
@@ -1499,13 +1539,20 @@ async fn restore_vm_archive(
     if crate::kvm::read_running_pid(new_id).is_some() {
         return Err(format!("Stop running VM {new_id} before restoring over it"));
     }
-    if !opts.force.unwrap_or(false) {
-        if let Some(why) = crate::kvm::vm_id_taken(new_id) {
-            return Err(format!("{why} (or enable force overwrite)"));
-        }
+    // Held until the VM is complete.
+    let (_new, _lock);
+    if !vm_config_path(new_id).exists() && !opts.force.unwrap_or(false) {
+        _new = crate::new_guest::claim_vm(Some(new_id)).map_err(|e| format!("{e} (or enable force overwrite)"))?;
+    } else if !opts.force.unwrap_or(false) {
+        return Err(format!("Guest ID {new_id} is already used by VM {new_id} (or enable force overwrite)"));
     } else {
+        _lock = crate::busy::begin(&crate::forget::GuestRef::Vm(new_id), "a restore")?;
         // Before the disks are replaced: the new settings could not be saved.
-        crate::state::check_json::<crate::kvm::VmConfig>(&vm_config_path(new_id))?;
+        let path = vm_config_path(new_id);
+        if crate::state::check_json::<crate::kvm::VmConfig>(&path).is_err() {
+            // Replacing damaged settings is what a restore is for.
+            fs::rename(&path, path.with_extension(format!("json.damaged-{}", now_secs()))).map_err(|e| e.to_string())?;
+        }
     }
     crate::kvm::sanitize_restored_config(&mut cfg, opts.trusted);
     if crate::foreign::vm_needs_conversion(&cfg) {
@@ -1516,6 +1563,7 @@ async fn restore_vm_archive(
         cfg.name = n.to_string();
     }
     if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
+        crate::known::bridge(&br)?;
         cfg.bridge = br;
     }
     if let Some(st) = opts.target_storage.as_deref().and_then(|s| crate::kvm::sanitize_tag(s).ok()) {
@@ -1547,7 +1595,11 @@ async fn restore_vm_archive(
         let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
     }
     crate::state::save_secret_json(vm_config_path(new_id), &cfg)?;
-    Ok((format!("Restored VM {new_id} ('{}') from {clean}", cfg.name), Some(new_id)))
+    if let Some(ci) = cfg.cloudinit.clone().filter(|_| new_id != orig_id) {
+        let _ = crate::kvm::generate_cloudinit_iso(new_id, ci);
+    }
+    let notes = crate::new_guest::take_notes(&crate::forget::GuestRef::Vm(new_id));
+    Ok((format!("Restored VM {new_id} ('{}') from {clean}{notes}", cfg.name), Some(new_id)))
 }
 
 /// Move the unpacked images onto `cfg.storage` and point the config at them.
@@ -1686,6 +1738,7 @@ async fn restore_raw_ct_archive(
     if crate::lxc::is_ct_running_live(&name) {
         return Err(format!("Stop running container '{name}' before restoring over it"));
     }
+    let _lock = crate::busy::begin(&crate::forget::GuestRef::Ct(name.clone(), None), "a restore")?;
     let exists = target.symlink_metadata().is_ok();
     if exists && !opts.force.unwrap_or(false) {
         return Err(format!("Container '{name}' already exists (enable force overwrite or destroy it first)"));
@@ -1758,24 +1811,70 @@ async fn restore_backup_from_path(
         .and_then(|n| crate::kvm::sanitize_tag(n).ok())
         .unwrap_or_else(|| derive_vzdump_ct_name(&clean));
     let ct_dir = PathBuf::from("/var/lib/lxc").join(&ct_name);
-    let rootfs_dir = ct_dir.join("rootfs");
-    if ct_dir.exists() {
-        return Err(format!("Container '{ct_name}' already exists; destroy it first or specify a new Target Name"));
-    }
-    fs::create_dir_all(&ct_dir).map_err(|e| format!("mkdir ct dir failed: {e}"))?;
 
     // Peek Proxmox pct.conf early (usually first tar member) so we can extract directly into a sized .raw disk
     let peek_pct = match peek_vzdump_pct_conf(&archive_path).await {
         // Checked before anything is unpacked.
-        Some(conf) => match crate::foreign::current_ct_config(&format!("Backup {clean}"), conf) {
-            Ok(conf) => Some(conf),
-            Err(e) => {
-                let _ = fs::remove_dir(&ct_dir);
-                return Err(e);
-            }
-        },
+        Some(conf) => Some(crate::foreign::current_ct_config(&format!("Backup {clean}"), conf)?),
         None => None,
     };
+    if let Some(br) = opts.bridge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        crate::known::bridge(br)?;
+    }
+    let archived_id = peek_pct.as_deref().and_then(ct_id_in);
+    let original = derive_vzdump_ct_name(&clean);
+    let guest = crate::forget::GuestRef::Ct(ct_name.clone(), None);
+    if ct_dir.exists() {
+        if !opts.force.unwrap_or(false) {
+            return Err(format!("Container '{ct_name}' already exists; enable force overwrite, destroy it first or specify a new Target Name"));
+        }
+        let _lock = crate::busy::begin(&guest, "a restore")?;
+        if crate::lxc::is_ct_running_live(&ct_name) {
+            return Err(format!("Stop running container '{ct_name}' before restoring over it"));
+        }
+        // It stays what it is for the rest of the settings: same ID.
+        let id = fs::read_to_string(ct_dir.join("config")).ok().and_then(|c| ct_id_in(&c)).or(archived_id).unwrap_or(100);
+        let old = crate::set_aside::SetAside::new(&ct_name, crate::lxc::ct_disk_files(&ct_name))?;
+        let identity = CtIdentity { id, renew: archived_id.is_some_and(|a| a != id), original_exists: ct_name != original && Path::new("/var/lib/lxc").join(&original).exists() };
+        let done = unpack_ct_archive(&archive_path, &clean, &ct_name, peek_pct, identity, opts).await?;
+        old.discard();
+        return Ok(done);
+    }
+    let renamed = ct_name != original;
+    let wanted = opts.target_id.or(archived_id.filter(|id| !renamed && crate::kvm::vm_id_taken(*id).is_none()));
+    let new = crate::new_guest::claim_ct(&ct_name, wanted)?;
+    let identity = CtIdentity {
+        id: new.id,
+        renew: renamed || archived_id.is_some_and(|a| a != new.id),
+        original_exists: renamed && Path::new("/var/lib/lxc").join(&original).exists(),
+    };
+    let (msg, id) = unpack_ct_archive(&archive_path, &clean, &ct_name, peek_pct, identity, opts).await?;
+    Ok((format!("{msg}{}", crate::new_guest::take_notes(&guest)), id))
+}
+
+fn ct_id_in(config: &str) -> Option<u32> {
+    config.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:")?.trim().parse().ok())
+}
+
+/// Which container the archive becomes.
+struct CtIdentity {
+    id: u32,
+    /// Not the one it was made from: it gets addresses of its own.
+    renew: bool,
+    original_exists: bool,
+}
+
+async fn unpack_ct_archive(
+    archive_path: &Path,
+    clean: &str,
+    ct_name: &str,
+    peek_pct: Option<String>,
+    identity: CtIdentity,
+    opts: RestoreOptions,
+) -> Result<(String, Option<u32>), String> {
+    let ct_dir = PathBuf::from("/var/lib/lxc").join(ct_name);
+    let rootfs_dir = ct_dir.join("rootfs");
+    fs::create_dir_all(&ct_dir).map_err(|e| format!("mkdir ct dir failed: {e}"))?;
     let pct_size_gb = peek_pct.as_deref().and_then(parse_pct_rootfs_gb);
     let target_gb = opts.disk_gb.filter(|g| *g >= 1).or(pct_size_gb);
 
@@ -1972,45 +2071,13 @@ async fn restore_backup_from_path(
             .collect();
         cfg = format!("{}\n", lines.join("\n"));
     }
-    // Restoring under a new name/ID is a clone: it must not inherit the
-    // source guest's CTID/MAC/veth identity, or both guests collide on
-    // the bridge when running side by side (restore-drill case).
-    let renamed = opts
-        .target_name
-        .as_deref()
-        .and_then(|n| crate::kvm::sanitize_tag(n).ok())
-        .map(|n| n != derive_vzdump_ct_name(&clean))
-        .unwrap_or(false);
-    let fresh_id = opts.target_id.or_else(|| {
-        renamed.then(|| crate::kvm::next_vm_id(&list_vms().unwrap_or_default()))
-    });
-    if let Some(cid) = fresh_id {
-        let mut lines: Vec<String> = cfg
-            .lines()
-            .filter(|l| {
-                let t = l.trim();
-                !t.starts_with("# timely-ctid:")
-                    && !(0..=7usize).any(|idx| {
-                        t.starts_with(&format!("lxc.net.{idx}.veth.pair"))
-                            || t.starts_with(&format!("lxc.net.{idx}.hwaddr"))
-                    })
-            })
-            .map(String::from)
-            .collect();
-        lines.retain(|l| !l.trim().starts_with("lxc.uts.name"));
+    {
+        let mut lines: Vec<String> = cfg.lines().filter(|l| !l.trim().starts_with("lxc.uts.name")).map(String::from).collect();
         lines.push(format!("lxc.uts.name = {ct_name}"));
-        lines.push(format!("# timely-ctid: {cid}"));
-        for idx in 0..=7usize {
-            if lines
-                .iter()
-                .any(|l| l.trim().starts_with(&format!("lxc.net.{idx}.type")))
-            {
-                lines.push(format!("lxc.net.{idx}.veth.pair = veth{cid}i{idx}"));
-                lines.push(format!(
-                    "lxc.net.{idx}.hwaddr = {}",
-                    crate::kvm::default_mac_for_id(cid, idx as u8)
-                ));
-            }
+        if identity.renew {
+            crate::lxc::own_identity(&mut lines, ct_name, identity.id, identity.original_exists);
+        } else {
+            crate::lxc::set_ct_id(&mut lines, identity.id);
         }
         cfg = format!("{}\n", lines.join("\n"));
     }
@@ -2026,10 +2093,6 @@ async fn restore_backup_from_path(
         lines.push(format!("lxc.net.0.link = {br}"));
         cfg = format!("{}\n", lines.join("\n"));
     }
-    let restored_ctid = cfg
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("# timely-ctid:").and_then(|v| v.trim().parse::<u32>().ok()))
-        .or(opts.target_id);
     crate::state::save_text(ct_dir.join("config"), &cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
 
     let disk_note = if used_raw {
@@ -2040,7 +2103,7 @@ async fn restore_backup_from_path(
     } else {
         String::new()
     };
-    Ok((format!("Restored LXC container '{ct_name}'{disk_note} from {clean}"), restored_ctid))
+    Ok((format!("Restored LXC container '{ct_name}'{disk_note} from {clean}"), Some(identity.id)))
 }
 
 /// One `mpN` line of a pct.conf.
@@ -2244,6 +2307,11 @@ pub fn derive_vzdump_ct_name(filename: &str) -> String {
         && parts[1].chars().all(|c| c.is_ascii_digit() || c == '_')
     {
         s = parts[2];
+    } else if let Some((name, time)) = s.rsplit_once('-') {
+        // Our own archives: seconds since 1970.
+        if time.len() == 10 && time.bytes().all(|c| c.is_ascii_digit()) {
+            s = name;
+        }
     }
     crate::kvm::sanitize_tag(s).unwrap_or_else(|_| "ct-restored".into())
 }
@@ -2516,7 +2584,7 @@ pub fn delete_backup_in_dir(dir: &Path, name: &str) -> Result<(), String> {
     if dir.join(format!("{clean}.protected")).exists() {
         return Err(format!("Backup '{clean}' is protected: unlock it before deleting"));
     }
-    for suffix in [".notes", ".sha256", ".verify.json", ".protected"] {
+    for suffix in [".notes", ".sha256", ".verify.json", ".protected", SCHEDULE_MARK] {
         let _ = fs::remove_file(dir.join(format!("{clean}{suffix}")));
     }
     fs::remove_file(dir.join(clean)).map_err(|e| e.to_string())
@@ -2719,6 +2787,7 @@ pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
     }
     .to_string();
     let item = BackupSchedule {
+        mark: crate::auth::random_hex(8),
         id,
         target_type: ttype,
         node: req.node.and_then(|s| crate::kvm::sanitize_tag(&s).ok()),
@@ -2819,17 +2888,22 @@ impl ScheduleOutcome {
 /// Retention prune for one guest. Only ever called after that guest's new
 /// backup was created AND verified: pruning after a failed backup could
 /// delete the last good archives.
+///
+/// Only archives of this schedule count and are deleted. Those made by hand
+/// stay, and so do the ones from before archives were marked.
 fn prune_guest_backups(
     sched: &BackupSchedule,
     prefixes: &[String],
     outcome: &mut ScheduleOutcome,
 ) {
     let st = Some(sched.target_storage.as_str());
+    let dir = backups_dir_for(st);
     match list_backups_in(st) {
         Ok(all) => {
             let matching: Vec<_> = all
                 .into_iter()
                 .filter(|b| prefixes.iter().any(|p| b.name.starts_with(p.as_str())))
+                .filter(|b| is_made_by(&dir, &b.name, &sched.mark))
                 .collect();
             let to_del = select_gfs_to_delete_ext(
                 &matching,
@@ -2853,6 +2927,7 @@ fn prune_guest_backups(
 }
 
 async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> ScheduleOutcome {
+    let sched = &with_mark(sched);
     let st = Some(sched.target_storage.as_str());
     let mut outcome = ScheduleOutcome {
         created: Vec::new(),
@@ -2889,13 +2964,18 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
             if was_running {
                 let _ = crate::lxc::container_action(&ct, "stop");
             }
-            let created = create_ct_backup_opts(&ct, st, &sched.compression, &sched.mode).await;
+            let guest = crate::forget::GuestRef::Ct(ct.clone(), None);
+            let created = match crate::busy::begin(&guest, backup_label(&sched.mode)) {
+                Ok(_lock) => create_ct_backup_opts(&ct, st, &sched.compression, &sched.mode).await,
+                Err(e) => Err(e),
+            };
             if was_running {
                 let _ = crate::lxc::container_action(&ct, "start");
             }
             match created {
                 Ok(fname) => match verify_backup_in(st, &fname).await {
                     Ok(rep) if rep.ok => {
+                        mark_as_made_by(&backups_dir_for(st), &fname, &sched.mark);
                         outcome.created.push(fname);
                         prune_guest_backups(
                             sched,
@@ -2933,9 +3013,14 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 .collect(),
         };
         for vmid in targets {
-            match create_vm_backup_opts(vmid, st, &sched.compression, &sched.mode).await {
+            let made = match crate::busy::begin(&crate::forget::GuestRef::Vm(vmid), backup_label(&sched.mode)) {
+                Ok(_lock) => create_vm_backup_opts(vmid, st, &sched.compression, &sched.mode).await,
+                Err(e) => Err(e),
+            };
+            match made {
                 Ok(fname) => match verify_backup_in(st, &fname).await {
                     Ok(rep) if rep.ok => {
+                        mark_as_made_by(&backups_dir_for(st), &fname, &sched.mark);
                         outcome.created.push(fname);
                         prune_guest_backups(
                             sched,
@@ -3136,7 +3221,9 @@ pub async fn restore_proxmox_vma(
 
     let (qemu_conf, disks) = extract_vma_disks(&vma_file, &work)?;
     let primary_bytes = disks.first().map(|(_, sz)| *sz).unwrap_or(1024 * 1024 * 1024);
-    let vmid = target_id.filter(|id| *id >= 100 && get_vm_config(*id).is_err()).unwrap_or_else(next_available_vmid);
+    let wanted = target_id.filter(|id| *id >= 100 && crate::kvm::vm_id_taken(*id).is_none());
+    let new = crate::new_guest::claim_vm(wanted)?;
+    let vmid = new.id;
     let mut cfg = parse_vma_qemu_conf(vmid, filename, &qemu_conf, primary_bytes);
     crate::kvm::normalize_config_strings(&mut cfg);
 
@@ -3165,12 +3252,6 @@ pub async fn restore_proxmox_vma(
     drop(work_dir);
     crate::state::save_secret_json(vm_config_path(vmid), &cfg)?;
     Ok((format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()), vmid))
-}
-
-fn next_available_vmid() -> u32 {
-    let existing = list_vms().unwrap_or_default();
-    let max = existing.iter().map(|v| v.config.id).max().unwrap_or(99);
-    max.saturating_add(1).max(100)
 }
 
 pub fn extract_vma_disks(vma_path: &Path, out_dir: &Path) -> Result<(String, Vec<(PathBuf, u64)>), String> {
@@ -3484,6 +3565,10 @@ pub async fn encrypt_new_backup(storage: Option<&str>, name: String) -> Result<S
     if let Err(e) = same.await {
         let _ = delete_backup_in(storage, &enc);
         return Err(left(e));
+    }
+    let dir = backups_dir_for(storage);
+    if dir.join(format!("{name}{SCHEDULE_MARK}")).exists() {
+        let _ = fs::copy(dir.join(format!("{name}{SCHEDULE_MARK}")), dir.join(format!("{enc}{SCHEDULE_MARK}")));
     }
     delete_backup_in(storage, &name).map_err(left)?;
     Ok(enc)
@@ -4053,6 +4138,10 @@ mod tests {
         assert_eq!(
             derive_vzdump_ct_name("vzdump-lxc-Hermes-Agent-2026_12_13-20_25_03.tar.zst"),
             "Hermes-Agent"
+        );
+        assert_eq!(
+            derive_vzdump_ct_name("vzdump-lxc-web-1-1798046986.tar.zst"),
+            "web-1"
         );
         assert_eq!(
             derive_vzdump_ct_name("vzdump-lxc-101-2026_01_02-03_04_05.tar.gz"),
