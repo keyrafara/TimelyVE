@@ -2948,22 +2948,16 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
     }
     let mut final_files: Vec<String> = Vec::new();
     for mut f in outcome.created.clone() {
-        if rcfg.auto_encrypt && !rcfg.encryption_key.trim().is_empty() {
-            match encrypt_backup_in(st, &f).await {
-                Ok(enc) => match verify_backup_in(st, &enc).await {
-                    Ok(rep) if rep.ok => {
-                        let _ = delete_backup_in(st, &f);
-                        f = enc;
-                    }
-                    Ok(rep) => outcome
-                        .errors
-                        .push(format!("Verify failed for {enc}: {}", rep.error)),
-                    Err(e) => outcome.errors.push(format!("Verify failed for {enc}: {e}")),
-                },
-                Err(e) => outcome.errors.push(format!("Encrypt {f}: {e}")),
+        let mut plain = false;
+        match encrypt_new_backup(st, f.clone()).await {
+            Ok(name) => f = name,
+            Err(e) => {
+                plain = true;
+                outcome.errors.push(e);
             }
         }
-        if rcfg.auto_sync {
+        // What should be encrypted does not leave the host without it.
+        if rcfg.auto_sync && !plain {
             if let Err(e) = sync_backup_to_remote(st, &f).await {
                 outcome.errors.push(format!("Remote sync {f}: {e}"));
             }
@@ -3454,8 +3448,48 @@ pub fn get_remote_backup_config() -> RemoteBackupConfig {
 
 pub fn save_remote_backup_config(mut cfg: RemoteBackupConfig) -> Result<RemoteBackupConfig, String> {
     cfg.ca_cert_path = crate::auth::validate_ca_cert_path(&cfg.ca_cert_path)?;
+    if cfg.auto_encrypt && cfg.encryption_key.trim().is_empty() {
+        return Err("Enter an encryption passphrase to encrypt backups automatically".into());
+    }
     crate::state::save_secret_json(REMOTE_BACKUP_FILE, &cfg)?;
     Ok(cfg)
+}
+
+/// Encrypt a backup that was just made, if backups are to be encrypted. The
+/// plain archive goes only once the encrypted one could be read back. If that
+/// fails it stays, since it may be the only copy, and the error says so.
+pub async fn encrypt_new_backup(storage: Option<&str>, name: String) -> Result<String, String> {
+    if !get_remote_backup_config().auto_encrypt {
+        return Ok(name);
+    }
+    let left = |e: String| format!("Backup {name} was made but is NOT encrypted: {e}");
+    let enc = encrypt_backup_in(storage, &name).await.map_err(left)?;
+    let same = async {
+        let report = verify_backup_in(storage, &enc).await?;
+        if !report.ok {
+            return Err(report.error);
+        }
+        decrypts_to(storage, &enc, &name).await
+    };
+    if let Err(e) = same.await {
+        let _ = delete_backup_in(storage, &enc);
+        return Err(left(e));
+    }
+    delete_backup_in(storage, &name).map_err(left)?;
+    Ok(enc)
+}
+
+/// Decrypt `enc` without storing it and compare it with the plain archive.
+async fn decrypts_to(storage: Option<&str>, enc: &str, plain: &str) -> Result<(), String> {
+    let dir = backups_dir_for(storage);
+    let out = tokio::process::Command::new("bash")
+        .env("TIMELY_BAK_KEY", get_remote_backup_config().encryption_key.trim())
+        .args(["-c", "set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -in \"$1\" -pass env:TIMELY_BAK_KEY | cmp -s - \"$2\"", "cmp"])
+        .args([dir.join(enc), dir.join(plain)])
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
+    if out.success() { Ok(()) } else { Err("the encrypted copy cannot be read back".into()) }
 }
 
 pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<String, String> {

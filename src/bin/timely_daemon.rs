@@ -37,7 +37,7 @@ use timely_core::auth::{
     UpsertResourcePoolRequest,
 };
 use timely_core::backup::{
-    add_pbs_job, add_schedule, backups_dir_for, create_ct_backup_opts, create_vm_backup_opts,
+    add_pbs_job, add_schedule, backups_dir_for, encrypt_new_backup, create_ct_backup_opts, create_vm_backup_opts,
     delete_backup_in, delete_pbs_job, delete_schedule, encrypt_backup_in, extract_backup_file,
     get_remote_backup_config, inspect_backup_config, list_backup_files, list_backups_in,
     list_pbs_jobs, list_pbs_snapshots, list_schedules, prune_backups_in,
@@ -3434,7 +3434,7 @@ async fn api_backup_vm(
     let tid_h = tid.clone();
     let tasks_h = tasks.clone();
     let jh = tokio::spawn(async move {
-        match create_vm_backup_opts(id, st.as_deref(), &comp, &mode).await {
+        match async { encrypt_new_backup(st.as_deref(), create_vm_backup_opts(id, st.as_deref(), &comp, &mode).await?).await }.await {
             Ok(archive) => tasks.finish(&tid, true, format!("Created {archive} ({mode})")).await,
             Err(e) => tasks.finish(&tid, false, e).await,
         }
@@ -5362,6 +5362,10 @@ async fn api_backup_ct(
     if was_running {
         let _ = container_action(&name, "start");
     }
+    let res = match res {
+        Ok(archive) => encrypt_new_backup(q.storage.as_deref(), archive).await,
+        e => e,
+    };
     state
         .tasks
         .record_instant("ct-backup", &format!("ct/{name} ({mode})"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
