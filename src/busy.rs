@@ -155,7 +155,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_runs_beside_a_backup_only() {
-        let vm = GuestRef::Vm(4_000_000_002);
+        let vm = GuestRef::Vm(4_000_000_003);
         let backup = begin(&vm, "a backup").unwrap();
         assert!(begin_or_wait(&vm, "a start", true).await.unwrap().is_none());
         assert!(begin_or_wait(&vm, "a removal", false).await.is_err());
