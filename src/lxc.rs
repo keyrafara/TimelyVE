@@ -722,7 +722,7 @@ fn read_ct_pve9_opts(name: &str) -> (u32, String, Vec<String>) {
                 match k.trim() {
                     "lxc.tty.max" => tty = v.trim().parse::<u32>().unwrap_or(2),
                     "lxc.init.cmd" if !v.trim().is_empty() => entrypoint = v.trim().to_string(),
-                    "lxc.environment.runtime" if v.contains('=') => env_vars.push(v.trim().to_string()),
+                    "lxc.environment" | "lxc.environment.runtime" if v.contains('=') => env_vars.push(v.trim().to_string()),
                     _ => {}
                 }
             }
@@ -2297,11 +2297,11 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         }
     }
     if let Some(ref envs) = req.env_vars {
-        lines.retain(|l| !l.trim().starts_with("lxc.environment.runtime"));
+        lines.retain(|l| !matches!(l.split('=').next().map(str::trim), Some("lxc.environment" | "lxc.environment.runtime")));
         for kv in envs {
             let t = kv.trim();
             if t.contains('=') && !t.contains('\n') && !t.contains('\0') {
-                lines.push(format!("lxc.environment.runtime = {t}"));
+                lines.push(format!("lxc.environment = {t}"));
             }
         }
     }
@@ -2366,6 +2366,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         }
     }
     put_net_types_first(&mut lines);
+    use_known_environment_key(&mut lines);
     crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n")))?;
 
     // Live cgroup2 hot-apply when container is running (1:1 Proxmox online memory/cpu resize)
@@ -3404,18 +3405,34 @@ fn put_net_types_first(lines: &mut Vec<String>) -> bool {
     changed
 }
 
-/// Repairs the order in an existing config, e.g. one that a version up to
-/// 1.0.9 has saved or that comes from a backup or snapshot of that time.
+/// Versions up to 1.0.9 wrote variables under a key that LXC 5 and 6 do not
+/// know, and refuse to read the config for.
+fn use_known_environment_key(lines: &mut [String]) -> bool {
+    let mut changed = false;
+    for line in lines.iter_mut() {
+        if let Some(rest) = line.trim().strip_prefix("lxc.environment.runtime") {
+            if rest.trim_start().starts_with('=') {
+                *line = format!("lxc.environment{rest}");
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Repairs what LXC cannot read in an existing config, e.g. one that a version
+/// up to 1.0.9 has saved or that comes from a backup or snapshot of that time.
 fn repair_ct_config(name: &str) {
     let path = format!("/var/lib/lxc/{name}/config");
     let Ok(raw) = fs::read_to_string(&path) else { return };
     let mut lines: Vec<String> = raw.lines().map(String::from).collect();
-    if !put_net_types_first(&mut lines) {
+    let order = put_net_types_first(&mut lines);
+    if !use_known_environment_key(&mut lines) && !order {
         return;
     }
     match crate::state::save_text(&path, &(lines.join("\n") + "\n")) {
-        Ok(()) => eprintln!("CT '{name}': order of the network settings repaired"),
-        Err(e) => eprintln!("CT '{name}': network settings could not be repaired: {e}"),
+        Ok(()) => eprintln!("CT '{name}': settings that LXC could not read were repaired"),
+        Err(e) => eprintln!("CT '{name}': settings could not be repaired: {e}"),
     }
 }
 
@@ -4836,6 +4853,15 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
         assert_eq!(parse_ct_net_mode_from_str("lxc.net.0.type = veth\nlxc.net.0.link = timelynat0\n"), "nat");
         assert_eq!(parse_ct_net_mode_from_str("lxc.net.0.type = empty\n"), "none");
         assert_eq!(parse_ct_net_mode_from_str("# timely-net-mode: nat\nlxc.net.0.type = empty\n"), "none");
+    }
+
+    #[test]
+    fn variables_get_the_key_that_lxc_knows() {
+        let mut lines: Vec<String> =
+            ["lxc.environment.runtime = A=b c", "lxc.environment = B=1", "# lxc.environment.runtime = x"].map(String::from).into();
+        assert!(use_known_environment_key(&mut lines));
+        assert_eq!(lines, ["lxc.environment = A=b c", "lxc.environment = B=1", "# lxc.environment.runtime = x"]);
+        assert!(!use_known_environment_key(&mut lines));
     }
 
     #[test]
