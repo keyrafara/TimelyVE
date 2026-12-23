@@ -1335,6 +1335,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     if Path::new(&ct_dir).exists() {
         return Err(format!("Container '{name}' already exists"));
     }
+    crate::storage_pools::require_mounted(req.storage.as_deref())?;
     let assigned_id = if let Some(cid) = req.ctid {
         if let Some(owner) = crate::kvm::guest_id_in_use(cid) {
             return Err(format!("Guest ID {cid} is already used by {owner}"));
@@ -2214,6 +2215,7 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         {
             return Err("Invalid container mount path (e.g. mnt/data)".into());
         }
+        crate::storage_pools::require_mounted(Some(vmp.storage.as_str()))?;
         let images_dir = crate::storage_pools::pool_root(Some(vmp.storage.as_str())).join("images");
         fs::create_dir_all(&images_dir).map_err(|e| format!("mkdir images failed: {e}"))?;
         let pools = crate::storage_pools::list_pools();
@@ -3089,6 +3091,7 @@ pub fn clone_container_opts(
 ) -> Result<String, String> {
     let s = sanitize_tag(src)?;
     let d = sanitize_tag(dst)?;
+    crate::storage_pools::require_mounted(target_storage)?;
     crate::foreign::ensure_ct(&s)?;
     let dst_dir = format!("/var/lib/lxc/{d}");
     if Path::new(&dst_dir).exists() {
@@ -3230,6 +3233,7 @@ pub fn move_ct_volume_opts(
     delete_source: bool,
 ) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
+    crate::storage_pools::require_mounted(Some(target_storage))?;
     if find_ct_pid(&clean).is_some() {
         return Err(format!("Stop CT '{clean}' first before moving volume"));
     }
@@ -4102,6 +4106,7 @@ pub async fn download_lxc_template_url(url: &str, filename: &str) -> Result<Stri
 
 pub async fn download_lxc_template_url_in(storage: Option<&str>, url: &str, filename: &str) -> Result<String, String> {
     let clean = crate::storage::sanitize_filename(filename)?;
+    crate::storage_pools::require_mounted(storage)?;
     crate::storage::validate_external_http_url(url)?;
     let dir = templates_cache_dir_for(storage);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -4145,6 +4150,7 @@ pub async fn pull_oci_template_in(
     filename: Option<&str>,
 ) -> Result<String, String> {
     let clean_ref = validate_oci_ref(image_ref)?;
+    crate::storage_pools::require_mounted(storage)?;
     let default_fname = {
         let stem = clean_ref
             .rsplit('/')
@@ -4285,6 +4291,7 @@ pub async fn download_lxc_template(dist: &str, release: &str) -> Result<String, 
 
 pub async fn download_lxc_template_in(storage: Option<&str>, dist: &str, release: &str) -> Result<String, String> {
     let d = sanitize_tag(dist)?;
+    crate::storage_pools::require_mounted(storage)?;
     let r = release.trim();
     if r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
         return Err("Invalid release name".into());

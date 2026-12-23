@@ -679,7 +679,9 @@ pub fn vm_disk_path_for(id: u32, storage_id: &str) -> PathBuf {
         .find(|p| p.id == storage_id)
     {
         let dir = Path::new(&pool.mountpoint).join("images");
-        let _ = fs::create_dir_all(&dir);
+        if pool.problem.is_empty() {
+            let _ = fs::create_dir_all(&dir);
+        }
         return dir.join(format!("vm-{id}.qcow2"));
     }
     vm_disk_path(id)
@@ -1703,6 +1705,7 @@ pub fn move_vm_disk_idx_offline(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     let dst_pool = sanitize_tag(target_storage)?;
+    crate::storage_pools::require_mounted(Some(&dst_pool))?;
     let (src_str, src_blk, disk_gb, dst_file) = if disk_idx == 0 {
         if cfg.storage == dst_pool {
             return Err(format!("VM {id} disk 0 is already on '{dst_pool}'"));
@@ -1789,6 +1792,7 @@ pub async fn move_vm_disk_live_opts(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     let dst_pool = sanitize_tag(target_storage)?;
+    crate::storage_pools::require_mounted(Some(&dst_pool))?;
     let (src, dst, drive_id) = if disk_idx == 0 {
         if cfg.storage == dst_pool {
             return Err(format!("VM {id} disk 0 is already on '{dst_pool}'"));
@@ -2227,6 +2231,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
         .to_string();
+    crate::storage_pools::require_mounted(Some(&storage_id))?;
     let volume_uri = match crate::storage_pools::provision_block_volume(&storage_id, &format!("vm-{id}-disk-0"), req.disk_gb.max(1))? {
         Some(uri) => uri,
         None => {
@@ -2674,6 +2679,9 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     crate::foreign::ensure_vm_file(&format!("The configuration of VM {id}"), &vm_config_path(id))?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    for st in std::iter::once(&cfg.storage).chain(cfg.extra_disk_meta.iter().map(|m| &m.storage)) {
+        crate::storage_pools::require_mounted(Some(st))?;
+    }
     if cfg.is_template {
         return Err(format!("VM {id} is a template; clone it before starting"));
     }
@@ -3930,6 +3938,7 @@ pub fn clone_vm_full_opts(
 ) -> Result<VmView, String> {
     ensure_dirs()?;
     let src = get_vm_config(source_id)?;
+    crate::storage_pools::require_mounted(Some(target_storage.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&src.storage)))?;
     if linked && !src.is_template {
         return Err("Linked clones require a template VM".into());
     }
@@ -4118,6 +4127,7 @@ pub fn add_vm_disk_opts(
         .filter(|s| !s.is_empty())
         .and_then(|s| sanitize_tag(s).ok())
         .unwrap_or_else(|| cfg.storage.clone());
+    crate::storage_pools::require_mounted(Some(&chosen_st))?;
     let chosen_bus = bus
         .map(str::trim)
         .filter(|b| matches!(*b, "scsi" | "virtio" | "sata"))
@@ -4344,6 +4354,7 @@ pub fn import_vm_disk(id: u32, source_path: &str) -> Result<VmConfig, String> {
     }
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    crate::storage_pools::require_mounted(Some(&cfg.storage))?;
     let virtual_bytes = Command::new("qemu-img")
         .args(["info", "--output=json", src])
         .output()

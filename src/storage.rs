@@ -110,6 +110,7 @@ pub fn validate_external_http_url(url: &str) -> Result<(), String> {
 }
 
 pub async fn download_iso_in(storage: Option<&str>, req: DownloadIsoRequest) -> Result<String, String> {
+    crate::storage_pools::require_mounted(storage)?;
     let dir = isos_dir_for(storage);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     validate_external_http_url(&req.url)?;
@@ -333,6 +334,7 @@ pub fn read_snippet_in(storage: Option<&str>, name: &str) -> Result<String, Stri
 
 pub fn save_snippet_in(storage: Option<&str>, name: &str, content: &str) -> Result<(), String> {
     let clean = sanitize_filename(name)?;
+    crate::storage_pools::require_mounted(storage)?;
     let dir = snippets_dir_for(storage);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join(clean), content).map_err(|e| e.to_string())

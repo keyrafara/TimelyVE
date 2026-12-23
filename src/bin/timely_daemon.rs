@@ -3389,6 +3389,9 @@ async fn api_upload_backup(
     if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
+    if let Err(e) = timely_core::storage_pools::require_mounted(q.storage.as_deref()) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
     let dir = backups_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
     while let Ok(Some(field)) = multipart.next_field().await {
@@ -3649,6 +3652,9 @@ async fn api_upload_iso(State(state): State<AppState>, headers: HeaderMap, Query
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
+    }
+    if let Err(e) = timely_core::storage_pools::require_mounted(q.storage.as_deref()) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
     let dir = isos_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
@@ -4738,6 +4744,9 @@ async fn api_upload_lxc_template(
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
+    }
+    if let Err(e) = timely_core::storage_pools::require_mounted(q.storage.as_deref()) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
     let dir = templates_cache_dir_for(q.storage.as_deref());
     let _ = fs::create_dir_all(&dir);
