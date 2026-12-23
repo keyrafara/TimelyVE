@@ -41,6 +41,7 @@ export function renderVmView(t, host, toolbar) {
              <button type="button" class="ctx-menu-item" data-vm-clone="${vm.id}">Clone</button>
              ${vm.is_template ? "" : `<button type="button" class="ctx-menu-item" data-vm-tpl="${vm.id}">Convert to Template</button>`}
              <button type="button" class="ctx-menu-item" data-vm-migrate="${vm.id}" data-vm-online="0">Migrate</button>
+             ${isHibernated ? `<button type="button" class="ctx-menu-item" data-vm-act="stop" data-vm-id="${vm.id}">Discard Saved State</button>` : ""}
              <div class="ctx-menu-sep"></div>
              ${vm.protection ? `<span class="ctx-menu-item muted" title="Protected against removal">${ico("lock", "ico-sm")} Protected</span>` : `<button type="button" class="ctx-menu-item danger" data-vm-del="${vm.id}">Remove</button>`}`)}`;
 

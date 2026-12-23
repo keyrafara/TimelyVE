@@ -76,7 +76,7 @@ use timely_core::firewall::{
     FwOptions, GuestFwOptions, UpdateFirewallRuleRequest,
 };
 use timely_core::kvm::{
-    add_vm_disk_opts, change_vm_cdrom, clone_vm_full_opts, convert_to_template, create_snapshot,
+    add_vm_disk_live, change_vm_cdrom, clone_vm_full_opts, convert_to_template, create_snapshot,
     create_vm, delete_custom_cpu_model, delete_mapping, delete_snapshot, delete_vm, dump_cloudinit_config,
     hide_cloudinit_password, update_cloudinit, get_vm_config, import_vm_disk, list_custom_cpu_models, list_mappings, list_mdev_devices, list_pci_devices, list_qemu_machine_types, list_sriov_devices,
     list_snapshots, list_usb_devices, list_vms, move_vm_disk_live_opts, qga_exec,
@@ -4434,13 +4434,11 @@ async fn api_add_vm_disk(
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
         return e.into_response();
     }
-    let res = add_vm_disk_opts(id, req.size_gb, req.storage.as_deref(), req.bus.as_deref());
-    state
-        .tasks
-        .record_instant("vm-add-disk", &format!("vm/{id}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
-        .await;
+    let res = add_vm_disk_live(id, req.size_gb, req.storage.as_deref(), req.bus.as_deref()).await;
+    let tid = state.tasks.start("vm-add-disk", &format!("vm/{id}")).await;
+    state.tasks.finish(&tid, res.is_ok(), res.as_ref().map(|(_, msg)| msg.clone()).unwrap_or_else(|e| e.clone())).await;
     match res {
-        Ok(cfg) => (StatusCode::CREATED, Json(json!({ "data": vm_json(cfg) }))).into_response(),
+        Ok((cfg, message)) => (StatusCode::CREATED, Json(json!({ "data": vm_json(cfg), "message": message }))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }

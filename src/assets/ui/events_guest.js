@@ -777,13 +777,13 @@ export async function handleGuestSubmit(e, formId, ctx) {
       e.preventDefault();
       const fd = new FormData(e.target);
       try {
-        await api(`/vms/${state.scopeId}/disks`, "POST", {
+        const r = await api(`/vms/${state.scopeId}/disks`, "POST", {
           size_gb: Number(fd.get("size_gb") || 20),
           storage: String(fd.get("storage") || "") || null,
           bus: String(fd.get("bus") || "") || null,
         });
         state.openDrawer = "";
-        flash("Extra disk attached. Restart VM to see new disk.");
+        flash(r.message || "Extra disk attached.");
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;

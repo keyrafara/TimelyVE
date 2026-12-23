@@ -208,6 +208,29 @@ pub fn extra_disk_source(id: u32, cfg: &VmConfig, zero_idx: usize) -> Option<(St
     .map(|p| (p.to_string_lossy().to_string(), "qcow2"))
 }
 
+/// Options of an extra disk for `-drive` and `drive_add`.
+fn extra_drive_options(id: u32, cfg: &VmConfig, zero_idx: usize) -> Option<String> {
+    let (file, format) = extra_disk_source(id, cfg, zero_idx)?;
+    let mut opts = format!("file={file},format={format},if=none,id=drive-extra{}", zero_idx + 1);
+    let meta = cfg.extra_disk_meta.get(zero_idx);
+    if meta.is_none_or(|m| m.discard) {
+        opts.push_str(",discard=unmap");
+    }
+    if let Some(cache) = meta.map(|m| m.cache.as_str()).filter(|c| matches!(*c, "none" | "writeback" | "writethrough" | "directsync")) {
+        opts.push_str(&format!(",cache={cache}"));
+        if cache == "none" {
+            opts.push_str(",aio=threads");
+        }
+    }
+    if let Some(mbps) = meta.map(|m| m.io_mbps).filter(|&v| v > 0) {
+        opts.push_str(&format!(",throttling.bps-total={}", mbps * 1_048_576));
+    }
+    if let Some(iops) = meta.map(|m| m.io_iops).filter(|&v| v > 0) {
+        opts.push_str(&format!(",throttling.iops-total={iops}"));
+    }
+    Some(opts)
+}
+
 fn default_cpu_units() -> u32 {
     1024
 }
@@ -553,7 +576,7 @@ pub struct CreateVmRequest {
     pub hookscript: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct UpdateVmRequest {
     pub name: Option<String>,
     pub sockets: Option<u32>,
@@ -607,6 +630,21 @@ pub struct UpdateVmRequest {
 }
 
 impl UpdateVmRequest {
+    /// Anything but what only the panel uses.
+    pub fn changes_hardware(&self) -> bool {
+        let mut rest = self.clone();
+        rest.name = None;
+        rest.tags = None;
+        rest.onboot = None;
+        rest.startup_order = None;
+        rest.startup_delay = None;
+        rest.protection = None;
+        rest.hookscript = None;
+        rest.clear_pending = None;
+        rest.iso = Some(String::new());
+        self.iso.is_some() || !rest.is_cdrom_only()
+    }
+
     /// Returns true only when `iso` is set and every other field is `None`.
     pub fn is_cdrom_only(&self) -> bool {
         let Self {
@@ -1194,6 +1232,7 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
     #[cfg(unix)]
     {
     if action == "hibernate" {
+        require_all_disks_attached(id).await?;
         let out = qmp_monitor_command(id, &format!("savevm {HIBERNATE_SNAPSHOT}")).await?;
         check_hmp_snap_output(&out).map_err(|e| format!("Hibernate savevm failed: {e}"))?;
         let mut reader = qmp_connect_handshake(id).await?;
@@ -1451,43 +1490,100 @@ fn cleanup_vm_taps(id: u32) {
     }
 }
 
-pub async fn qmp_hotplug_disk(id: u32, size_gb: u64) -> Result<String, String> {
-    let cfg = add_vm_disk(id, size_gb)?;
-    let idx = cfg.extra_disks.len();
-    if read_running_pid(id).is_some() {
-        let z = idx - 1;
-        let meta = cfg.extra_disk_meta.get(z);
-        let blk_uri = meta.map(|m| m.volume_uri.as_str()).filter(|s| !s.is_empty());
-        let (file_s, fmt_s) = if let Some(uri) = blk_uri {
-            (uri.to_string(), "raw")
-        } else {
-            (vm_extra_disk_path_for(id, idx, &cfg.storage).to_string_lossy().to_string(), "qcow2")
-        };
-        let drv = format!("drive-extra{idx}");
-        let out1 = qmp_monitor_command(
-            id,
-            &format!("drive_add 0 id={drv},file={file_s},format={fmt_s},if=none"),
-        )
-        .await?;
-        check_hmp_snap_output(&out1)?;
-        let (dev_id, dev_cmd) = if cfg.disk_bus == "scsi" {
-            let d = format!("extra-scsi{idx}");
-            (d.clone(), format!("device_add scsi-hd,bus=scsihw0.0,drive={drv},id={d}"))
-        } else {
-            let d = format!("extra-virtio{idx}");
-            (d.clone(), format!("device_add virtio-blk-pci,drive={drv},id={d}"))
-        };
-        let out2 = qmp_monitor_command(id, &dev_cmd).await?;
-        check_hmp_snap_output(&out2)?;
-        return Ok(format!("Hotplugged +{size_gb} GiB disk ({dev_id}) into running VM {id}"));
+/// Buses that take a PCI device while the VM runs: the root ports of a q35
+/// machine, or the only bus of an i440fx one.
+fn hotplug_buses(machine: &str) -> Vec<&'static str> {
+    if machine.contains("i440fx") || machine == "pc" {
+        vec!["pci.0"]
+    } else {
+        vec!["rp1", "rp2", "rp3", "rp4"]
     }
-    Ok(format!("Attached +{size_gb} GiB disk to VM {id}"))
+}
+
+/// `device_add` on the first bus that has room.
+async fn hotplug_pci_device(id: u32, machine: &str, device: &str) -> Result<(), String> {
+    let mut last = String::new();
+    for bus in hotplug_buses(machine) {
+        let out = qmp_monitor_command(id, &format!("device_add {device},bus={bus}")).await?;
+        match check_hmp_snap_output(&out) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Attach a disk of the config to the running VM.
+async fn attach_extra_disk(id: u32, cfg: &VmConfig, zero_idx: usize) -> Result<(), String> {
+    let n = zero_idx + 1;
+    let (_, bus) = extra_disk_storage_and_bus(cfg, zero_idx);
+    if bus == "sata" {
+        return Err("a SATA disk cannot be attached to a running VM".into());
+    }
+    let opts = extra_drive_options(id, cfg, zero_idx).ok_or("its file is missing")?;
+    check_hmp_snap_output(&qmp_monitor_command(id, &format!("drive_add 0 {opts}")).await?)?;
+    let ssd = if cfg.extra_disk_meta.get(zero_idx).is_some_and(|m| m.ssd) { ",rotation_rate=1" } else { "" };
+    let added = if bus == "scsi" {
+        let controller = if cfg.disk_bus == "scsi" { "scsihw0.0" } else { "scsihw_ext.0" };
+        let dev = format!("device_add scsi-hd,bus={controller},drive=drive-extra{n},id=extra-scsi{n}{ssd}");
+        match qmp_monitor_command(id, &dev).await {
+            Ok(out) => check_hmp_snap_output(&out).map(|_| ()),
+            Err(e) => Err(e),
+        }
+    } else {
+        hotplug_pci_device(id, &cfg.machine, &format!("virtio-blk-pci,drive=drive-extra{n},id=extra-virtio{n}")).await
+    };
+    if added.is_err() {
+        let _ = qmp_monitor_command(id, &format!("drive_del drive-extra{n}")).await;
+    }
+    added
+}
+
+/// Add a disk, to the running VM as well. If that does not work the disk is
+/// there after the next start, and the VM says so until then.
+pub async fn add_vm_disk_live(id: u32, size_gb: u64, storage: Option<&str>, bus: Option<&str>) -> Result<(VmConfig, String), String> {
+    let cfg = add_vm_disk_opts(id, size_gb, storage, bus)?;
+    let n = cfg.extra_disks.len();
+    if read_running_pid(id).is_none() {
+        return Ok((cfg, format!("Attached +{size_gb} GiB disk to VM {id}")));
+    }
+    let Err(why) = attach_extra_disk(id, &cfg, n - 1).await else {
+        return Ok((cfg, format!("Attached +{size_gb} GiB disk {n} to the running VM {id}")));
+    };
+    let mut cfg = get_vm_config(id)?;
+    cfg.pending.insert(format!("disk {n}"), "attached at the next start".into());
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
+    Ok((cfg, format!("Disk {n} was added to VM {id} and will be there after it is stopped and started ({why})")))
+}
+
+pub async fn qmp_hotplug_disk(id: u32, size_gb: u64) -> Result<String, String> {
+    add_vm_disk_live(id, size_gb, None, None).await.map(|(_, msg)| msg)
+}
+
+/// A saved state only fits the disks that were there. Refuse to make one that
+/// leaves out a disk the next start will have.
+async fn require_all_disks_attached(id: u32) -> Result<(), String> {
+    let cfg = get_vm_config(id)?;
+    if cfg.extra_disks.is_empty() {
+        return Ok(());
+    }
+    let info = qmp_monitor_command(id, "info block").await?;
+    match missing_disks(&cfg, &info) {
+        list if list.is_empty() => Ok(()),
+        list => Err(format!("Disk {} of VM {id} is not attached yet. Stop and start the VM first", list.join(", "))),
+    }
+}
+
+fn missing_disks(cfg: &VmConfig, info_block: &str) -> Vec<String> {
+    let attached: Vec<&str> = info_block.lines().filter_map(|l| l.split([' ', ':']).next()).collect();
+    (1..=cfg.extra_disks.len()).filter(|n| !attached.contains(&format!("drive-extra{n}").as_str())).map(|n| n.to_string()).collect()
 }
 
 pub async fn qmp_hotplug_nic(id: u32, bridge: &str, vlan: Option<u16>) -> Result<String, String> {
     let br = sanitize_tag(bridge)?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    require_not_hibernated(&cfg)?;
     let idx = cfg.extra_nics.len() + 1;
     let spec = if let Some(v) = vlan.filter(|v| (1..=4094).contains(v)) {
         format!("bridge={br};tag={v}")
@@ -1512,12 +1608,11 @@ pub async fn qmp_hotplug_nic(id: u32, bridge: &str, vlan: Option<u16>) -> Result
         )
         .await?;
         check_hmp_snap_output(&out1)?;
-        let out2 = qmp_monitor_command(
-            id,
-            &format!("device_add {nic_dev},netdev=net{idx},id=nic{idx},mac={mac}"),
-        )
-        .await?;
-        check_hmp_snap_output(&out2)?;
+        if let Err(e) = hotplug_pci_device(id, &cfg.machine, &format!("{nic_dev},netdev=net{idx},id=nic{idx},mac={mac}")).await {
+            let _ = qmp_monitor_command(id, &format!("netdev_del net{idx}")).await;
+            let _ = Command::new("ip").args(["link", "del", &tap]).status();
+            return Err(e);
+        }
         cfg.extra_nics.push(spec);
         crate::state::save_secret_json(vm_config_path(id), &cfg)?;
         return Ok(format!("Hotplugged NIC net{idx} ({tap} -> {br}) into running VM {id}"));
@@ -1541,6 +1636,7 @@ pub async fn qmp_live_snapshot(id: u32, tag: &str) -> Result<String, String> {
 
 pub async fn qmp_live_snapshot_opts(id: u32, tag: &str, include_ram: bool) -> Result<String, String> {
     let clean = sanitize_tag(tag)?;
+    require_all_disks_attached(id).await?;
     if include_ram {
         let out = qmp_monitor_command(id, &format!("savevm {clean}")).await?;
         return check_hmp_snap_output(&out);
@@ -1561,15 +1657,16 @@ pub async fn qmp_live_snapshot_opts(id: u32, tag: &str, include_ram: bool) -> Re
         for idx in 1..=cfg.extra_disks.len() {
             drives.push(format!("drive-extra{idx}"));
         }
+        // All disks or none: a snapshot of some cannot be used.
+        let actions: Vec<_> = drives
+            .iter()
+            .map(|d| serde_json::json!({ "type": "blockdev-snapshot-internal-sync", "data": { "device": d, "name": clean } }))
+            .collect();
+        let cmd = serde_json::json!({ "execute": "transaction", "arguments": { "actions": actions } });
         let mut reader = qmp_connect_handshake(id).await?;
-        for drv in drives {
-            let cmd = format!(
-                "{{\"execute\":\"blockdev-snapshot-internal-sync\",\"arguments\":{{\"device\":\"{drv}\",\"name\":\"{clean}\"}}}}\n"
-            );
-            reader.get_mut().write_all(cmd.as_bytes()).await.map_err(|e| e.to_string())?;
-            let _ = reader.get_mut().flush().await;
-            let _ = qmp_read_reply(&mut reader, std::time::Duration::from_secs(10)).await?;
-        }
+        reader.get_mut().write_all(format!("{cmd}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+        let _ = reader.get_mut().flush().await;
+        qmp_read_reply(&mut reader, std::time::Duration::from_secs(30)).await?;
         Ok(format!("Created disk-only live snapshot '{clean}' on VM {id}"))
     }
 }
@@ -2460,6 +2557,9 @@ fn clean_virtiofs_shares(list: Vec<String>) -> Vec<String> {
 pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    if req.changes_hardware() {
+        require_not_hibernated(&cfg)?;
+    }
     let orig_snapshot = if read_running_pid(id).is_some() && cfg.pending_orig.is_none() && !req.clear_pending.unwrap_or(false) {
         serde_json::to_value(&cfg).ok()
     } else {
@@ -2657,6 +2757,13 @@ pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
         if let Ok(mut restored) = serde_json::from_value::<VmConfig>(orig_val) {
             restored.pending.clear();
             restored.pending_orig = None;
+            // Disks were changed on their own since, and are there.
+            restored.storage = cfg.storage;
+            restored.volume_uri = cfg.volume_uri;
+            restored.disk_gb = cfg.disk_gb;
+            restored.extra_disks = cfg.extra_disks;
+            restored.extra_disk_meta = cfg.extra_disk_meta;
+            restored.cloudinit = cfg.cloudinit;
             cfg = restored;
         }
     }
@@ -2999,25 +3106,9 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         let (_, bus) = extra_disk_storage_and_bus(&cfg, idx);
         let d_idx = idx + 1;
         let meta = cfg.extra_disk_meta.get(idx);
-        let Some((file_str, fmt_str)) = extra_disk_source(id, &cfg, idx) else {
+        let Some(ext_opts) = extra_drive_options(id, &cfg, idx) else {
             continue;
         };
-        let mut ext_opts = format!("file={file_str},format={fmt_str},if=none,id=drive-extra{d_idx}");
-        if meta.map(|m| m.discard).unwrap_or(true) {
-            ext_opts.push_str(",discard=unmap");
-        }
-        if let Some(cache) = meta.map(|m| m.cache.as_str()).filter(|c| matches!(*c, "none" | "writeback" | "writethrough" | "directsync")) {
-            ext_opts.push_str(&format!(",cache={cache}"));
-            if cache == "none" {
-                ext_opts.push_str(",aio=threads");
-            }
-        }
-        if let Some(mbps) = meta.map(|m| m.io_mbps).filter(|&v| v > 0) {
-            ext_opts.push_str(&format!(",throttling.bps-total={}", mbps * 1_048_576));
-        }
-        if let Some(iops) = meta.map(|m| m.io_iops).filter(|&v| v > 0) {
-            ext_opts.push_str(&format!(",throttling.iops-total={iops}"));
-        }
         let is_ssd = meta.map(|m| m.ssd).unwrap_or(false);
         let use_iot = meta.map(|m| m.iothread).unwrap_or(false) && cfg.iothread;
         if bus == "scsi" {
@@ -3206,7 +3297,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         .map_err(|e| format!("Failed to launch qemu-system-x86_64: {e}"))?;
     if !out.status.success() {
         cleanup_vm_runtime(id);
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if cfg.hibernated { format!("VM {id} could not resume from its saved state: {why}. Stop it to discard that state, then start it") } else { why });
     }
     apply_vm_cgroup_and_balloon(id, &cfg);
     let _ = run_guest_hookscript(&cfg.hookscript, &id.to_string(), "post-start");
@@ -3353,11 +3445,30 @@ pub(crate) fn cleanup_vm_runtime(id: u32) {
     cleanup_vm_taps(id);
 }
 
+/// Stopping a hibernated VM means that it is to start from its disks again.
+fn discard_saved_state(id: u32) -> Result<(), String> {
+    let Ok(mut cfg) = get_vm_config(id) else { return Ok(()) };
+    if cfg.hibernated {
+        cfg.hibernated = false;
+        cfg.hibernate_snapshot = None;
+        crate::state::save_secret_json(vm_config_path(id), &cfg)?;
+    }
+    Ok(())
+}
+
+/// The saved state of a hibernated VM only fits the hardware it was made with.
+pub fn require_not_hibernated(cfg: &VmConfig) -> Result<(), String> {
+    if cfg.hibernated {
+        return Err(format!("VM {} is hibernated and could not resume with other hardware. Resume it first, or stop it to discard the saved state", cfg.id));
+    }
+    Ok(())
+}
+
 pub fn stop_vm(id: u32, force: bool) -> Result<(), String> {
     let hook = get_vm_config(id).map(|c| c.hookscript).unwrap_or_default();
     let Some(pid) = read_running_pid(id) else {
         cleanup_vm_runtime(id);
-        return Ok(());
+        return discard_saved_state(id);
     };
     let _ = run_guest_hookscript(&hook, &id.to_string(), "pre-stop");
     let sig = if force { "-9" } else { "-15" };
@@ -3552,14 +3663,22 @@ pub fn create_snapshot(id: u32, name: &str) -> Result<(), String> {
         for idx in 1..=cfg.extra_disks.len() {
             if let Some(m) = cfg.extra_disk_meta.get(idx - 1) {
                 if !m.volume_uri.is_empty() {
-                    let _ = crate::storage_pools::block_volume_snapshot(&m.volume_uri, &clean, "create");
+                    if let Err(e) = crate::storage_pools::block_volume_snapshot(&m.volume_uri, &clean, "create") {
+                        let _ = delete_snapshot(id, &clean);
+                        return Err(e);
+                    }
                     continue;
                 }
             }
             let (st, _) = extra_disk_storage_and_bus(cfg, idx - 1);
             let ed = vm_extra_disk_path_for(id, idx, &st);
             if ed.exists() {
-                let _ = Command::new("qemu-img").args(["snapshot", "-c", &clean, &ed.to_string_lossy()]).output();
+                let out = Command::new("qemu-img").args(["snapshot", "-c", &clean, &ed.to_string_lossy()]).output();
+                if !out.as_ref().is_ok_and(|o| o.status.success()) {
+                    let why = out.map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string()).unwrap_or_else(|e| e.to_string());
+                    let _ = delete_snapshot(id, &clean);
+                    return Err(format!("Disk {idx}: {why}"));
+                }
             }
         }
     }
@@ -4149,10 +4268,6 @@ pub fn clone_vm_full_opts(
     })
 }
 
-pub fn add_vm_disk(id: u32, size_gb: u64) -> Result<VmConfig, String> {
-    add_vm_disk_opts(id, size_gb, None, None)
-}
-
 pub fn add_vm_disk_opts(
     id: u32,
     size_gb: u64,
@@ -4162,6 +4277,7 @@ pub fn add_vm_disk_opts(
     ensure_dirs()?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    require_not_hibernated(&cfg)?;
     let idx = cfg.extra_disks.len() + 1;
     let chosen_st = storage
         .map(str::trim)
@@ -4223,6 +4339,7 @@ pub fn remove_vm_extra_disk(id: u32, idx: usize) -> Result<VmConfig, String> {
     }
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    require_not_hibernated(&cfg)?;
     if idx >= cfg.extra_disks.len() {
         return Err(format!("Extra disk index {idx} not found on VM {id}"));
     }
@@ -4556,6 +4673,21 @@ mod tests {
     fn rejects_shell_chars_in_snapshot_tag() {
         assert!(sanitize_tag("snap-1_ok").is_ok());
         assert!(sanitize_tag("../bad;rm").is_err());
+    }
+
+    #[test]
+    fn a_saved_state_needs_all_disks_and_the_same_hardware() {
+        let mut cfg: VmConfig = serde_json::from_str(r#"{"id":7,"name":"a","cores":1,"memory_mb":64,"disk_gb":1,"iso":"","bridge":"b","bios":"seabios","machine":"q35","vnc_port":5907}"#).unwrap();
+        cfg.extra_disks = vec![1, 1];
+        let info = "drive-virtio0 (#block1): /x/vm-7.qcow2 (qcow2)\n    Attached to: /machine\n\ndrive-extra1 (#block2): /x/vm-7-disk-1.qcow2 (qcow2)\n";
+        assert_eq!(missing_disks(&cfg, info), ["2"]);
+        assert!(missing_disks(&cfg, &format!("{info}\ndrive-extra2: /x (qcow2)")).is_empty());
+        let req = |j: &str| serde_json::from_str::<UpdateVmRequest>(j).unwrap().changes_hardware();
+        assert!(!req(r#"{"name":"b","tags":["x"],"onboot":true}"#));
+        assert!(req(r#"{"cores":2}"#) && req(r#"{"iso":"a.iso"}"#) && req(r#"{"name":"b","memory_mb":128}"#));
+        assert!(require_not_hibernated(&cfg).is_ok());
+        cfg.hibernated = true;
+        assert!(require_not_hibernated(&cfg).is_err());
     }
 
     #[test]
