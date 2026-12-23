@@ -187,8 +187,11 @@ rm -f "${BASE_ROOT}/etc/resolv.conf" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-pr
 
 echo "=== [2/4] Compressing base image ==="
 scrub_image_secrets "$BASE_ROOT"
-mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/timely-base.squashfs" -comp zstd -b 1M -noappend -quiet
-assert_image_has_no_secrets "${ISO_ROOT}/live/timely-base.squashfs"
+# Not in /live: the live system stacks every image in there, and the one that
+# is last in the alphabet would hide the installer.
+mkdir -p "${ISO_ROOT}/timelyve"
+mksquashfs "$BASE_ROOT" "${ISO_ROOT}/timelyve/base.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_secrets "${ISO_ROOT}/timelyve/base.squashfs"
 rm -rf "$BASE_ROOT" || true
 
 echo "=== [3/4] Bootstrapping live installer environment ==="
@@ -217,7 +220,7 @@ cat > "${LIVE_ROOT}/usr/local/bin/timely-installer-launch" <<'EOF'
 #!/bin/sh
 export TERM=xterm-256color
 if grep -q 'timely.rescue' /proc/cmdline; then
-  echo "TimelyVE rescue shell. Installer image: /run/live/medium/live/timely-base.squashfs"
+  echo "TimelyVE rescue shell. Installer image: /run/live/medium/timelyve/base.squashfs"
   exec /bin/bash -l
 fi
 exec /usr/bin/timely-installer
@@ -264,6 +267,9 @@ menuentry "TimelyVE rescue shell (no install)" {
 }
 EOF
 
+for image in "${ISO_ROOT}"/live/*.squashfs; do
+  [ "$image" = "${ISO_ROOT}/live/filesystem.squashfs" ] || { echo "Error: $image would hide the installer" >&2; exit 1; }
+done
 OUT_ISO="${OUT_DIR}/timelyve-${VERSION}-amd64.iso"
 VOL_ID=$(echo "TIMELYVE_${VERSION}" | tr '[:lower:]+.-' '[:upper:]___' | cut -c1-32)
 grub-mkrescue -o "$OUT_ISO" "$ISO_ROOT" -- -volid "$VOL_ID"

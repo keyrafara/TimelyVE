@@ -120,8 +120,11 @@ umount_chroot "$BASE_ROOT"
 
 echo "=== [2/4] Compressing Ultra-Lightweight Base Image ==="
 scrub_image_secrets "$BASE_ROOT"
-mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/timely-base.squashfs" -comp zstd -b 1M -noappend
-assert_image_has_no_secrets "${ISO_ROOT}/live/timely-base.squashfs"
+# Not in /live: the live system stacks every image in there, and the one that
+# is last in the alphabet would hide the installer.
+mkdir -p "${ISO_ROOT}/timelyve"
+mksquashfs "$BASE_ROOT" "${ISO_ROOT}/timelyve/base.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_secrets "${ISO_ROOT}/timelyve/base.squashfs"
 rm -rf "$BASE_ROOT"
 
 echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI Installer) ==="
