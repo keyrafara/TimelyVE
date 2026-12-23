@@ -1743,6 +1743,13 @@ async fn copy_to_node(program: &str, args: &[&str], from: &str, host: &str, to: 
     Err(format!("{from} could not be copied: {}", String::from_utf8_lossy(&out.stderr).trim()))
 }
 
+/// Have the other node write what it got to the disk. A copy that is only in
+/// its memory would be lost with a power failure, and the original is removed.
+async fn write_to_disk_on(host: &str, paths: &[String]) -> Result<(), String> {
+    let list = paths.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
+    ssh_quiet(host, &format!("sync -f {list}")).await.map(|_| ()).map_err(|e| format!("The files could not be written to the disk there: {e}"))
+}
+
 /// Stop the container here, copy it and start it there.
 async fn move_ct_files(name: &str, host: &str, volumes: &[String], start_there: bool) -> Result<(), String> {
     let _ = tokio::process::Command::new("lxc-stop").args(["-n", name, "-t", "10"]).status().await;
@@ -1758,6 +1765,9 @@ async fn move_ct_files(name: &str, host: &str, volumes: &[String], start_there: 
         ssh_quiet(host, &format!("mkdir -p {snapshots}")).await?;
         copy_to_node("rsync", &["-aHAX", "--numeric-ids"], &snapshots, host, &snapshots).await?;
     }
+    let mut copied = vec![dir];
+    copied.extend(volumes.iter().cloned());
+    write_to_disk_on(host, &copied).await?;
     let _ = ssh_quiet(host, "grep -q '^root:' /etc/subuid 2>/dev/null || echo 'root:100000:65536' >> /etc/subuid; grep -q '^root:' /etc/subgid 2>/dev/null || echo 'root:100000:65536' >> /etc/subgid").await;
     if start_there {
         ssh_quiet(host, &format!("timely ct start {name}")).await.map_err(|e| format!("The container did not start there: {e}"))?;
@@ -2137,6 +2147,13 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     for (program, from, to) in &side_files {
         let args: &[&str] = if *program == "rsync" { &["-a"] } else { &[] };
         if let Err(e) = copy_to_node(program, args, from, &host, to).await {
+            cleanup_remote_vm_migration(&host, vmid, &[]).await;
+            return Err(format!("{e}. The VM is still here"));
+        }
+    }
+    let settings_dir = vec![format!("{DATA_ROOT}/vms")];
+    if online {
+        if let Err(e) = write_to_disk_on(&host, &settings_dir).await {
             cleanup_remote_vm_migration(&host, vmid, &[]).await;
             return Err(format!("{e}. The VM is still here"));
         }
@@ -2572,6 +2589,11 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             return Err(format!("scp disk failed ({}): {}", src_p.display(), String::from_utf8_lossy(&scp_disk.stderr).trim()));
         }
         offline_dst_disks.push(dst_p.clone());
+    }
+    let written: Vec<String> = settings_dir.iter().chain(&offline_dst_disks).cloned().collect();
+    if let Err(e) = write_to_disk_on(&host, &written).await {
+        cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
+        return Err(format!("{e}. The VM is still here"));
     }
     let _ = fs::remove_file(&cfg);
     let _ = fs::remove_file(&efivars_q);
