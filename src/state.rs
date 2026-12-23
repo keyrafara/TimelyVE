@@ -26,6 +26,12 @@ pub fn save_json_or_log<T: Serialize + DeserializeOwned>(path: impl AsRef<Path>,
     }
 }
 
+pub fn save_secret_json_or_log<T: Serialize + DeserializeOwned>(path: impl AsRef<Path>, value: &T) {
+    if let Err(e) = save_secret_json(path, value) {
+        eprintln!("{e}");
+    }
+}
+
 fn save<T: Serialize + DeserializeOwned>(path: &Path, value: &T, secret: bool) -> Result<(), String> {
     check_json::<T>(path)?;
     let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;

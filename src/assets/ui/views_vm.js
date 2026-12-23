@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261223a";
-import { renderSvgChart } from "./charts.js?v=20261223a";
-import { renderShellPane } from "./console.js?v=20261223a";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261224a";
+import { renderSvgChart } from "./charts.js?v=20261224a";
+import { renderShellPane } from "./console.js?v=20261224a";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -271,7 +271,7 @@ export function renderVmView(t, host, toolbar) {
           <form id="cloudinit-form">
             <div class="field-row">
               <div class="field-group"><label>User</label><input name="user" value="${esc(ci.user || "ubuntu")}" placeholder="ubuntu" /></div>
-              <div class="field-group"><label>Password</label><input name="password" type="password" value="${esc(ci.password || "")}" placeholder="Optional" /></div>
+              <div class="field-group"><label>Password</label><input name="password" type="password" autocomplete="new-password" placeholder="${ci.password_set ? "Set. Leave blank to keep it" : "Optional"}" />${ci.password_set ? `<label class="check-row"><input type="checkbox" name="remove_password" value="1" /> Remove password</label>` : ""}</div>
             </div>
             <div class="field-row">
               <div class="field-group"><label>IPv4 / CIDR</label><input name="ip_cidr" value="${esc(ci.ip_cidr || "")}" placeholder="192.168.1.50/24 (blank = DHCP)" /></div>

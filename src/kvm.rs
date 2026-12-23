@@ -1219,7 +1219,7 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
         if let Ok(mut cfg) = get_vm_config(id) {
             cfg.hibernated = true;
             cfg.hibernate_snapshot = Some(HIBERNATE_SNAPSHOT.into());
-            crate::state::save_json_or_log(vm_config_path(id), &cfg);
+            crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
         }
         return Ok(format!("VM {id} hibernate executed"));
     }
@@ -1377,7 +1377,7 @@ pub async fn qmp_hotplug_vcpu(id: u32, cores: u32) -> Result<String, String> {
         }
     }
     cfg.cores = target;
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(format!("Updated VM {id} vCPUs to {target}"))
 }
 
@@ -1519,11 +1519,11 @@ pub async fn qmp_hotplug_nic(id: u32, bridge: &str, vlan: Option<u16>) -> Result
         .await?;
         check_hmp_snap_output(&out2)?;
         cfg.extra_nics.push(spec);
-        crate::state::save_json(vm_config_path(id), &cfg)?;
+        crate::state::save_secret_json(vm_config_path(id), &cfg)?;
         return Ok(format!("Hotplugged NIC net{idx} ({tap} -> {br}) into running VM {id}"));
     }
     cfg.extra_nics.push(spec);
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(format!("Added NIC net{idx} ({br}) to VM {id}"))
 }
 
@@ -1776,7 +1776,7 @@ pub fn move_vm_disk_idx_offline(
         cfg.extra_disk_meta[disk_idx - 1].storage = dst_pool.clone();
         cfg.extra_disk_meta[disk_idx - 1].volume_uri = new_vol_uri;
     }
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(format!("Moved VM {id} disk {disk_idx} to '{dst_pool}'"))
 }
 
@@ -1929,7 +1929,7 @@ pub async fn move_vm_disk_live_opts(
         }
         cfg.extra_disk_meta[disk_idx - 1].storage = dst_pool.clone();
     }
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(format!("Live-moved VM {id} disk {disk_idx} to '{dst_pool}'"))
     }
 }
@@ -2335,7 +2335,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     };
     normalize_config_strings(&mut cfg);
 
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
 
     Ok(VmView {
         config: cfg,
@@ -2647,7 +2647,7 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
         cfg.pending.insert("hardware".into(), format!("{}C / {} MiB / {} / {}", cfg.cores, cfg.memory_mb, cfg.bios, cfg.nic_model));
     }
 
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -2662,7 +2662,7 @@ pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
     }
     cfg.pending.clear();
     cfg.pending_orig = None;
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -2688,7 +2688,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     run_guest_hookscript(&cfg.hookscript, &id.to_string(), "pre-start")?;
     if !cfg.pending.is_empty() {
         cfg.pending.clear();
-        crate::state::save_json_or_log(vm_config_path(id), &cfg);
+        crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
     }
     let sockets = cfg.sockets.max(1);
     let total_vcpus = sockets.saturating_mul(cfg.cores).max(1);
@@ -3213,7 +3213,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     if cfg.hibernated {
         cfg.hibernated = false;
         cfg.hibernate_snapshot = None;
-        crate::state::save_json_or_log(vm_config_path(id), &cfg);
+        crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
     }
     Ok(())
 }
@@ -3617,7 +3617,7 @@ pub fn rollback_snapshot(id: u32, name: &str) -> Result<(), String> {
         if cfg.hibernated {
             cfg.hibernated = false;
             cfg.hibernate_snapshot = None;
-            crate::state::save_json_or_log(vm_config_path(id), &cfg);
+            crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
         }
     }
     Ok(())
@@ -3760,9 +3760,50 @@ pub fn render_cloudinit_user_data(ci: &CloudInitConfig) -> String {
     out
 }
 
+/// What leaves the panel says only whether a Cloud-Init password is set.
+pub fn hide_cloudinit_password(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                if key == "cloudinit" {
+                    if let Some(ci) = v.as_object_mut() {
+                        let set = ci.remove("password").is_some_and(|p| p.as_str() != Some(""));
+                        if set || !ci.contains_key("password_set") {
+                            ci.insert("password_set".into(), set.into());
+                        }
+                    }
+                }
+                hide_cloudinit_password(v);
+            }
+        }
+        serde_json::Value::Array(list) => list.iter_mut().for_each(hide_cloudinit_password),
+        _ => {}
+    }
+}
+
+/// The same for a config as text: our JSON, or `key: value` lines.
+pub fn hide_password_in_text(text: &str) -> String {
+    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(text) {
+        hide_cloudinit_password(&mut v);
+        return serde_json::to_string_pretty(&v).unwrap_or_default();
+    }
+    text.lines().map(|l| if l.trim_start().starts_with("cipassword:") { "cipassword: ********\n".to_string() } else { format!("{l}\n") }).collect()
+}
+
+/// Save changed Cloud-Init settings. Without a new password the old one stays.
+pub fn update_cloudinit(id: u32, mut ci: CloudInitConfig, remove_password: bool) -> Result<String, String> {
+    if ci.password.is_empty() && !remove_password {
+        ci.password = get_vm_config(id)?.cloudinit.map(|old| old.password).unwrap_or_default();
+    }
+    generate_cloudinit_iso(id, ci)
+}
+
 pub fn dump_cloudinit_config(id: u32) -> Result<serde_json::Value, String> {
     let cfg = get_vm_config(id)?;
-    let ci = cfg.cloudinit.ok_or_else(|| format!("VM {id} has no Cloud-Init config yet"))?;
+    let mut ci = cfg.cloudinit.ok_or_else(|| format!("VM {id} has no Cloud-Init config yet"))?;
+    if !ci.password.is_empty() {
+        ci.password = "********".into();
+    }
     let user_data = render_cloudinit_user_data(&ci);
     let safe_host = cfg.name.replace(['\n', '\r'], "");
     let meta_data = format!("instance-id: timely-{id}\nlocal-hostname: {safe_host}\n");
@@ -3901,7 +3942,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
     }
 
     cfg.cloudinit = Some(ci);
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(iso_path.to_string_lossy().to_string())
 }
 
@@ -3912,7 +3953,7 @@ pub fn convert_to_template(id: u32) -> Result<VmConfig, String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
     cfg.is_template = true;
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4090,7 +4131,7 @@ pub fn clone_vm_full_opts(
         })
         .collect();
     cloned.protection = false;
-    crate::state::save_json(vm_config_path(new_id), &cloned)?;
+    crate::state::save_secret_json(vm_config_path(new_id), &cloned)?;
     if let Some(ref ci) = cloned.cloudinit {
         let _ = generate_cloudinit_iso(new_id, ci.clone());
     }
@@ -4172,7 +4213,7 @@ pub fn add_vm_disk_opts(
         volume_uri,
         ..Default::default()
     });
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4205,7 +4246,7 @@ pub fn remove_vm_extra_disk(id: u32, idx: usize) -> Result<VmConfig, String> {
     if idx < cfg.extra_disk_meta.len() {
         cfg.extra_disk_meta.remove(idx);
     }
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4227,7 +4268,7 @@ pub async fn change_vm_cdrom(id: u32, iso: Option<String>) -> Result<String, Str
         None
     };
     cfg.iso = clean_iso.clone();
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
 
     if read_running_pid(id).is_some() && vm_qmp_path(id).exists() {
         if let Some(path) = resolved_path {
@@ -4294,7 +4335,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
         } else {
             cfg.extra_disks[disk_idx - 1] = new_total_gb;
         }
-        crate::state::save_json(vm_config_path(id), &cfg)?;
+        crate::state::save_secret_json(vm_config_path(id), &cfg)?;
         return Ok(cfg);
     }
     let (disk, drive_id) = if disk_idx == 0 {
@@ -4342,7 +4383,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
     } else {
         cfg.extra_disks[disk_idx - 1] = new_total_gb;
     }
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4402,7 +4443,7 @@ pub fn import_vm_disk(id: u32, source_path: &str) -> Result<VmConfig, String> {
         volume_uri: vol_uri,
         ..Default::default()
     });
-    crate::state::save_json(vm_config_path(id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
 
@@ -4515,6 +4556,24 @@ mod tests {
     fn rejects_shell_chars_in_snapshot_tag() {
         assert!(sanitize_tag("snap-1_ok").is_ok());
         assert!(sanitize_tag("../bad;rm").is_err());
+    }
+
+    #[test]
+    fn a_cloudinit_password_is_only_said_to_be_set() {
+        let mut v = serde_json::json!({ "data": [
+            { "id": 1, "cloudinit": { "user": "a", "password": "s3cret" } },
+            { "id": 2, "cloudinit": { "user": "b", "password": "" } },
+            { "id": 3, "cloudinit": null },
+        ] });
+        hide_cloudinit_password(&mut v);
+        assert!(!v.to_string().contains("s3cret"));
+        assert_eq!(v["data"][0]["cloudinit"], serde_json::json!({ "user": "a", "password_set": true }));
+        assert_eq!(v["data"][1]["cloudinit"]["password_set"], false);
+        // A second pass, e.g. for what another node has sent, keeps it.
+        hide_cloudinit_password(&mut v);
+        assert_eq!(v["data"][0]["cloudinit"]["password_set"], true);
+        assert_eq!(hide_password_in_text("name: x\ncipassword: s3cret\n"), "name: x\ncipassword: ********\n");
+        assert!(!hide_password_in_text(r#"{"cloudinit":{"password":"s3cret"}}"#).contains("s3cret"));
     }
 
     #[test]

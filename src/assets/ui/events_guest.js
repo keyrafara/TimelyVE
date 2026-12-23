@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261223a";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261223a";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261224a";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261224a";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -668,6 +668,7 @@ export async function handleGuestSubmit(e, formId, ctx) {
         const res = await api(`/vms/${state.scopeId}/cloudinit`, "POST", {
           user: String(fd.get("user") || "ubuntu"),
           password: String(fd.get("password") || ""),
+          remove_password: fd.get("remove_password") === "1",
           ssh_key: String(fd.get("ssh_key") || ""),
           ip_cidr: String(fd.get("ip_cidr") || ""),
           gateway: String(fd.get("gateway") || ""),

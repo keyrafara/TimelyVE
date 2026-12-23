@@ -1541,7 +1541,7 @@ async fn restore_vm_archive(
     } else if src_efi_raw.is_file() {
         let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
     }
-    crate::state::save_json(vm_config_path(new_id), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(new_id), &cfg)?;
     Ok((format!("Restored VM {new_id} ('{}') from {clean}", cfg.name), Some(new_id)))
 }
 
@@ -1731,7 +1731,7 @@ async fn restore_backup_from_path(
             if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
                 cfg.bridge = br;
             }
-            crate::state::save_json_or_log(vm_config_path(cfg.id), &cfg);
+            crate::state::save_secret_json_or_log(vm_config_path(cfg.id), &cfg);
             if let Some(dst_st) = opts.target_storage.as_deref().filter(|s| !s.is_empty() && *s != "local") {
                 let _ = crate::kvm::move_vm_disk(cfg.id, dst_st);
             }
@@ -3160,7 +3160,7 @@ pub async fn restore_proxmox_vma(
         }
     }
     drop(work_dir);
-    crate::state::save_json(vm_config_path(vmid), &cfg)?;
+    crate::state::save_secret_json(vm_config_path(vmid), &cfg)?;
     Ok((format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()), vmid))
 }
 
