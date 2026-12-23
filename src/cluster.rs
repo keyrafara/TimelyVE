@@ -611,6 +611,7 @@ pub async fn join_existing_cluster(req: JoinNodeRequest) -> Result<ClusterState,
     save_cluster(&state)?;
     // The primary only sends its files to a node with an older version.
     let _ = fs::remove_file("/etc/timely/cluster.version");
+    crate::shared_files::forget_agreement();
     Ok(state)
 }
 
@@ -734,16 +735,31 @@ pub fn save_watchdog_cfg(cfg: HaWatchdogConfig) -> Result<HaWatchdogConfig, Stri
     let _lock = crate::state::lock();
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_secret_json("/etc/timely/ha-watchdog.json", &cfg)?;
-    let _ = fs::create_dir_all("/etc/modules-load.d");
-    if cfg.softdog_enabled {
-        let _ = fs::write("/etc/modules-load.d/timely-softdog.conf", "softdog\n");
-        let _ = std::process::Command::new("modprobe")
-            .args(["softdog", "soft_margin=30"])
-            .status();
-    } else {
-        let _ = fs::remove_file("/etc/modules-load.d/timely-softdog.conf");
-    }
+    load_softdog();
     Ok(cfg)
+}
+
+/// Every node needs the watchdog, not only the one where it was switched on: a
+/// node that is cut off has to stop its guests before others start them.
+pub fn load_softdog() {
+    const AT_BOOT: &str = "/etc/modules-load.d/timely-softdog.conf";
+    if !load_watchdog_cfg().softdog_enabled {
+        let _ = fs::remove_file(AT_BOOT);
+        return;
+    }
+    if !Path::new(AT_BOOT).exists() {
+        let _ = fs::create_dir_all("/etc/modules-load.d");
+        let _ = fs::write(AT_BOOT, "softdog\n");
+    }
+    const OPTIONS: &str = "/etc/modprobe.d/timely-softdog.conf";
+    if !Path::new(OPTIONS).exists() {
+        // 60 seconds, which is the default, is longer than the others wait.
+        let _ = fs::create_dir_all("/etc/modprobe.d");
+        let _ = fs::write(OPTIONS, "options softdog soft_margin=30\n");
+    }
+    if !Path::new("/sys/module/softdog").exists() {
+        let _ = std::process::Command::new("modprobe").args(["softdog", "soft_margin=30"]).status();
+    }
 }
 
 async fn push_ha_state_to_alive_peers(peers: &[ClusterNode], local_host: &str, fenced_peers: &[String]) {
@@ -834,6 +850,12 @@ fn ha_still_wants(old: &HaResource, state: &str) -> bool {
         .any(|r| r.vmid == old.vmid && r.resource_type == old.resource_type && r.enabled && r.desired_state == state)
 }
 
+/// Guests that HA starts, after it asked the other nodes. Nothing else may
+/// start them when the node comes up.
+pub fn started_by_ha(guest: &crate::forget::GuestRef) -> bool {
+    load_cluster().is_some_and(|c| c.nodes.len() > 1) && list_ha_resources().iter().any(|r| r.enabled && is_ha_entry_of(r, guest))
+}
+
 fn is_ha_entry_of(entry: &HaResource, guest: &crate::forget::GuestRef) -> bool {
     use crate::forget::GuestRef;
     match guest {
@@ -911,6 +933,85 @@ pub fn forget_ha_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
         crate::state::save_json(ha_affinity_path(), &rules)?;
     }
     Ok(())
+}
+
+/// Whether no other live node runs the guest. This node may have been down and
+/// not know yet that another one took it over.
+async fn free_to_start(ha: &HaResource, nodes: &[ClusterNode], local_host: &str, fenced: &[String], token: &str) -> bool {
+    let list = if ha.resource_type == "ct" { "/api/v1/containers" } else { "/api/v1/vms" };
+    let mut unanswered = false;
+    for peer in nodes {
+        if peer.name == local_host || fenced.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
+            continue;
+        }
+        let Some(answer) = peer_http_get(peer, list, token, PeerCreds::default()).await else {
+            unanswered = true;
+            continue;
+        };
+        if answer.get("data").and_then(|d| d.as_array()).is_some_and(|guests| guests.iter().any(|g| runs_guest_of(ha, g))) {
+            set_ha_owner(&ha.resource_type, ha.vmid, &peer.name);
+            return false;
+        }
+    }
+    if unanswered {
+        // A second copy could corrupt the disk. A node that is really gone gets
+        // fenced and does not count in a later round.
+        eprintln!("HA start of {}:{} postponed: a live node did not answer", ha.resource_type, ha.vmid);
+    }
+    !unanswered
+}
+
+/// `guest` is an entry of the list of a node.
+fn runs_guest_of(ha: &HaResource, guest: &serde_json::Value) -> bool {
+    let id = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_u64()) == Some(ha.vmid as u64);
+    let text = |key: &str| guest.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    if ha.resource_type == "ct" {
+        return (id(guest.get("ctid")) || (!ha.ct_name.is_empty() && text("name") == ha.ct_name)) && text("state") == "running";
+    }
+    id(guest.get("id").or_else(|| guest.get("config")?.get("id"))) && text("status") == "running"
+}
+
+/// After a failover the node that was down still has the settings of the guest,
+/// which would be listed twice and could be started twice. The disks are on
+/// shared storage and belong to the other node now.
+async fn drop_taken_over_guest(ha: &HaResource, nodes: &[ClusterNode], token: &str) {
+    let ct_dir = Path::new("/var/lib/lxc").join(&ha.ct_name);
+    let is_ct = ha.resource_type == "ct";
+    let settings = if is_ct { ct_dir.join("config") } else { vm_config_path(ha.vmid) };
+    if (is_ct && ha.ct_name.is_empty()) || !settings.exists() {
+        return;
+    }
+    let Some(owner) = nodes.iter().find(|n| n.name == ha.owner_node) else { return };
+    let list = if is_ct { "/api/v1/containers" } else { "/api/v1/vms" };
+    let there = peer_http_get(owner, list, token, PeerCreds::default()).await;
+    if !there.as_ref().and_then(|v| v.get("data")?.as_array()).is_some_and(|guests| guests.iter().any(|g| runs_guest_of(ha, g))) {
+        return;
+    }
+    let guest = if is_ct { crate::forget::GuestRef::Ct(ha.ct_name.clone(), None) } else { crate::forget::GuestRef::Vm(ha.vmid) };
+    let Ok(_lock) = crate::busy::begin(&guest, "its removal after a failover") else { return };
+    if is_ct {
+        let Some(ct) = crate::lxc::list_containers().unwrap_or_default().into_iter().find(|c| c.name == ha.ct_name) else { return };
+        let volumes_shared = ct.mp_volumes.iter().all(|row| row.split('|').nth(1).is_none_or(crate::storage_pools::is_shared_volume_path));
+        if ct.state != "stopped" || !ct.rootfs_path.ends_with(".raw") || !crate::storage_pools::is_shared_volume_path(&ct.rootfs_path) || !volumes_shared {
+            return;
+        }
+        // Only the settings: whatever else is in there is not ours to judge.
+        let _ = fs::remove_file(&settings);
+        let _ = fs::remove_dir(ct_dir.join("rootfs"));
+        let _ = fs::remove_dir(&ct_dir);
+    } else {
+        let Some(vm) = list_vms().unwrap_or_default().into_iter().find(|v| v.config.id == ha.vmid) else { return };
+        let on_shared = |storage: &str, volume: &str| volume.starts_with("rbd:") || crate::storage_pools::is_shared_volume_path(volume) || (volume.is_empty() && crate::storage_pools::is_shared_storage(storage));
+        let extra_shared = (0..vm.config.extra_disks.len()).all(|i| {
+            let (storage, _) = crate::kvm::extra_disk_storage_and_bus(&vm.config, i);
+            on_shared(&storage, vm.config.extra_disk_meta.get(i).map(|m| m.volume_uri.trim()).unwrap_or(""))
+        });
+        if vm.status != "stopped" || !on_shared(&vm.config.storage, vm.config.volume_uri.trim()) || !extra_shared {
+            return;
+        }
+        let _ = fs::remove_file(&settings);
+    }
+    println!("HA: {}:{} runs on {} now, its settings were removed here", ha.resource_type, ha.vmid, ha.owner_node);
 }
 
 /// Background HA watchdog: checks cluster quorum, optionally pets /dev/watchdog (softdog),
@@ -1017,6 +1118,7 @@ pub async fn run_ha_watchdog() {
                 }
             }
         }
+        let _ = tokio::task::spawn_blocking(load_softdog).await;
         if has_quorum && load_watchdog_cfg().softdog_enabled && Path::new("/dev/watchdog").exists() {
             if wdt_fd.is_none() {
                 wdt_fd = fs::OpenOptions::new().write(true).open("/dev/watchdog").ok();
@@ -1047,6 +1149,10 @@ pub async fn run_ha_watchdog() {
                     .map(|c| format!("ct:{}", c.ctid)),
             )
             .collect();
+
+        for ha in ha_list.iter().filter(|h| !h.owner_node.is_empty() && h.owner_node != local_host) {
+            drop_taken_over_guest(ha, &cluster_nodes, &cluster_token).await;
+        }
 
         for ha in ha_list.iter().filter(|h| h.enabled && h.desired_state == "stopped") {
             let is_mine = ha.owner_node.is_empty() || ha.owner_node == local_host;
@@ -1149,6 +1255,9 @@ pub async fn run_ha_watchdog() {
                     if ct.state == "running" {
                         restart_counts.remove(&rk);
                     } else {
+                        if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
+                            continue;
+                        }
                         let Some(_lock) = lock_for_ha_start(ha, &ct.name) else { continue };
                         let cnt = restart_counts.entry(rk.clone()).or_insert(0);
                         if *cnt < ha.max_restart.max(1) {
@@ -1172,6 +1281,9 @@ pub async fn run_ha_watchdog() {
                 if vm.status == "running" {
                     restart_counts.remove(&rk);
                 } else if vm.status == "stopped" {
+                    if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
+                        continue;
+                    }
                     let Some(_lock) = lock_for_ha_start(ha, "") else { continue };
                     let cnt = restart_counts.entry(rk.clone()).or_insert(0);
                     if *cnt < ha.max_restart.max(1) {
@@ -1196,41 +1308,7 @@ pub async fn run_ha_watchdog() {
                     }
                 }
             } else if is_failover && ha.resource_type == "vm" {
-                // Split-brain check: verify no alive non-fenced peer already has this VM running
-                let mut already_running_on: Option<String> = None;
-                let mut unanswered = false;
-                for peer in &cluster_nodes {
-                    if peer.name == local_host || fenced_peers.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
-                        continue;
-                    }
-                    let Some(v) = peer_http_get(peer, "/api/v1/vms", &cluster_token, PeerCreds::default()).await else {
-                        unanswered = true;
-                        continue;
-                    };
-                    let running_here = v
-                        .get("data")
-                        .and_then(|d| d.as_array())
-                        .map(|arr| {
-                            arr.iter().any(|item| {
-                                item.get("id").or_else(|| item.get("config")?.get("id")).and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
-                                    && item.get("status").and_then(|s| s.as_str()) == Some("running")
-                            })
-                        })
-                        .unwrap_or(false);
-                    if running_here {
-                        already_running_on = Some(peer.name.clone());
-                        break;
-                    }
-                }
-                if let Some(live_owner) = already_running_on {
-                    set_ha_owner("vm", ha.vmid, &live_owner);
-                    continue;
-                }
-                if unanswered {
-                    // A live node did not say what it runs: starting a second
-                    // copy could corrupt the disk. Retry on the next tick;
-                    // a node that is really gone gets fenced and skipped.
-                    eprintln!("HA failover of VM {} postponed: a live node did not answer", ha.vmid);
+                if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
                     continue;
                 }
                 let shadow_cfg_path = ha_config_cache_dir().join(format!("vm-{}.json", ha.vmid));
@@ -1279,39 +1357,7 @@ pub async fn run_ha_watchdog() {
                     }
                 }
             } else if is_failover && ha.resource_type == "ct" && !ha.ct_name.is_empty() {
-                // Split-brain check: verify no alive non-fenced peer already has this CT running
-                let mut ct_running_on: Option<String> = None;
-                let mut unanswered = false;
-                for peer in &cluster_nodes {
-                    if peer.name == local_host || fenced_peers.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
-                        continue;
-                    }
-                    let Some(v) = peer_http_get(peer, "/api/v1/containers", &cluster_token, PeerCreds::default()).await else {
-                        unanswered = true;
-                        continue;
-                    };
-                    let running_here = v
-                        .get("data")
-                        .and_then(|d| d.as_array())
-                        .map(|arr| {
-                            arr.iter().any(|item| {
-                                (item.get("ctid").and_then(|x| x.as_u64()) == Some(ha.vmid as u64)
-                                    || item.get("name").and_then(|x| x.as_str()) == Some(ha.ct_name.as_str()))
-                                    && item.get("state").and_then(|s| s.as_str()) == Some("running")
-                            })
-                        })
-                        .unwrap_or(false);
-                    if running_here {
-                        ct_running_on = Some(peer.name.clone());
-                        break;
-                    }
-                }
-                if let Some(live_owner) = ct_running_on {
-                    set_ha_owner("ct", ha.vmid, &live_owner);
-                    continue;
-                }
-                if unanswered {
-                    eprintln!("HA failover of CT {} postponed: a live node did not answer", ha.ct_name);
+                if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
                     continue;
                 }
                 let shadow_ct_cfg = ha_config_cache_dir().join(format!("ct-{}.conf", ha.vmid));
@@ -2626,6 +2672,8 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     }
     state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let _ = tokio::task::spawn_blocking(crate::storage_pools::ensure_remote_pools_mounted).await;
+    let reporting = take_over_changes(&state).await;
+    let agreed = crate::shared_files::digests();
     let peer_hosts: Vec<String> = state
         .nodes
         .iter()
@@ -2843,10 +2891,17 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                 continue;
             }
         }
+        // An earlier version just replaces its files.
+        let reported = reporting.get(&node.name);
+        let mut alike: Vec<String> = Vec::new();
         let mut mv_cmds: Vec<String> = Vec::new();
         let mut node_ok = false;
         for (src, dst) in sync_files.iter().map(|(a, b)| (*a, *b)).chain(dynamic_sync.iter().map(|(a, b)| (a.as_str(), b.as_str()))) {
             if !Path::new(src).exists() {
+                continue;
+            }
+            if reported.is_some_and(|r| r.contains_key(src) && r.get(src) == agreed.get(src)) {
+                alike.push(sh_quote(src));
                 continue;
             }
             // The other nodes may still have a good copy.
@@ -2871,11 +2926,16 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                 .map(|s| s.success())
                 .unwrap_or(false);
             if ok {
-                mv_cmds.push(format!("mv -f '{tmp_dst}' '{dst}'"));
+                if reported.is_none() || !crate::shared_files::FILES.contains(&dst) {
+                    mv_cmds.push(format!("mv -f '{tmp_dst}' '{dst}'"));
+                }
                 node_ok = true;
             }
         }
         if node_ok {
+            if reported.is_some() {
+                mv_cmds.push(format!("timely cluster use-sent-files {} >/dev/null", alike.join(" ")));
+            }
             let mv_line = mv_cmds.join(" && ");
             let reload_coro = if _has_corosync_sync {
                 "systemctl enable corosync >/dev/null 2>&1 || true; systemctl reload-or-restart corosync >/dev/null 2>&1 || true;"
@@ -2895,7 +2955,35 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
             synced += 1;
         }
     }
+    crate::shared_files::agree(&agreed);
     Ok(synced)
+}
+
+/// On the primary: get the settings that were changed on other nodes. Returns
+/// what the files of each node look like; one with an earlier version cannot say.
+async fn take_over_changes(state: &ClusterState) -> std::collections::HashMap<String, crate::shared_files::Digests> {
+    let mut reporting = std::collections::HashMap::new();
+    let mut merged = false;
+    for node in state.nodes.iter().filter(|n| n.role != "primary") {
+        let host = extract_host(&node.endpoint);
+        if host.is_empty() || is_loopback_host(&host) {
+            continue;
+        }
+        let Ok(answer) = ssh_quiet(&host, "timely cluster changed-files").await else { continue };
+        let Some(report) = crate::shared_files::parse_report(&answer) else { continue };
+        for path in &report.changed {
+            let Ok(content) = ssh_quiet(&host, &format!("cat {}", sh_quote(path))).await else { continue };
+            match crate::shared_files::merge(path, content.as_bytes(), &node.name) {
+                Ok(new) => merged |= new,
+                Err(e) => eprintln!("Cluster sync: {e}"),
+            }
+        }
+        reporting.insert(node.name.clone(), report.digests);
+    }
+    if merged {
+        let _ = tokio::task::spawn_blocking(crate::shared_files::apply).await;
+    }
+    reporting
 }
 
 #[cfg(test)]

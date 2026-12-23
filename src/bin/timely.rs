@@ -54,14 +54,12 @@ async fn main() -> ExitCode {
         "backup" => handle_backup(&args[1..]).await,
         "cluster" => {
             if args.get(1).map(String::as_str) == Some("apply-synced") {
-                let mounts = ensure_remote_pools_mounted();
-                if timely_core::firewall::get_fw_options().enabled {
-                    let _ = timely_core::firewall::apply_nftables();
-                }
-                if !timely_core::sdn::list_vnets().is_empty() {
-                    let _ = timely_core::sdn::apply_sdn();
-                }
+                let mounts = timely_core::shared_files::apply();
                 println!("Applied synced cluster state ({mounts} pool(s) mounted)");
+            } else if args.get(1).map(String::as_str) == Some("changed-files") {
+                print!("{}", timely_core::shared_files::report());
+            } else if args.get(1).map(String::as_str) == Some("use-sent-files") {
+                println!("Used {} file(s) of the primary node", timely_core::shared_files::use_sent(&args[2..]));
             } else {
                 match load_cluster() {
                     Some(c) => {

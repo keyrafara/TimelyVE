@@ -1,7 +1,9 @@
 use std::env;
 use std::time::Duration;
 
+use timely_core::cluster::started_by_ha;
 use timely_core::firewall::apply_nftables;
+use timely_core::forget::GuestRef;
 use timely_core::kvm::{list_vms, qmp_shutdown, start_vm};
 use timely_core::lxc::{container_action, list_containers};
 use timely_core::raid::apply_saved_spindown;
@@ -39,7 +41,7 @@ async fn main() {
             println!("timely-guests: starting onboot VMs and containers in startup_order...");
             let mut guests: Vec<AutoGuest> = Vec::new();
             if let Ok(vms) = list_vms() {
-                for vm in vms.into_iter().filter(|v| v.config.onboot && v.status != "running") {
+                for vm in vms.into_iter().filter(|v| v.config.onboot && v.status != "running" && !started_by_ha(&GuestRef::Vm(v.config.id))) {
                     let order = if vm.config.startup_order == 0 { u32::MAX } else { vm.config.startup_order };
                     guests.push(AutoGuest::Vm {
                         id: vm.config.id,
@@ -49,7 +51,7 @@ async fn main() {
                 }
             }
             if let Ok(cts) = list_containers() {
-                for ct in cts.into_iter().filter(|c| c.autostart && c.state != "running") {
+                for ct in cts.into_iter().filter(|c| c.autostart && c.state != "running" && !started_by_ha(&GuestRef::Ct(c.name.clone(), Some(c.ctid)))) {
                     let order = if ct.startup_order == 0 { u32::MAX } else { ct.startup_order };
                     guests.push(AutoGuest::Ct {
                         ctid: ct.ctid,

@@ -20,6 +20,7 @@ pub mod new_guest;
 pub mod raid;
 pub mod sdn;
 pub mod set_aside;
+pub mod shared_files;
 pub mod smb;
 pub mod state;
 pub mod storage;
