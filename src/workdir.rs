@@ -18,7 +18,7 @@ fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
 
 /// Private directory for plain files. Nothing is ever mounted in it, because
 /// it is deleted recursively.
-pub struct WorkDir(PathBuf);
+pub struct WorkDir(PathBuf, Option<fs::File>);
 
 impl WorkDir {
     pub fn new(prefix: &str) -> Result<Self, String> {
@@ -26,7 +26,10 @@ impl WorkDir {
     }
 
     pub fn new_in(parent: &Path, prefix: &str) -> Result<Self, String> {
-        create_private_dir(parent, prefix).map(Self)
+        let path = create_private_dir(parent, prefix)?;
+        // Tells `remove_leftovers` that the job still runs.
+        let lock = fs::File::open(&path).ok().filter(|f| f.try_lock().is_ok());
+        Ok(Self(path, lock))
     }
 
     pub fn path(&self) -> &Path {
@@ -59,6 +62,52 @@ impl Drop for RemoveOnDrop {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// Nothing in it was changed for this long: the job of an earlier version,
+/// which did not lock its directory, is over.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(1800);
+
+fn is_ours(name: &str) -> bool {
+    ["timely-bak-vm-", "timely-ctbak-", "timely-vmrest-", "timely-vma-", "timely-dec-", ".timely-ctrest-"].iter().any(|p| name.starts_with(p))
+}
+
+fn last_change(path: &Path) -> std::time::SystemTime {
+    let own = path.symlink_metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    if !path.is_dir() || path.is_symlink() {
+        return own;
+    }
+    fs::read_dir(path).into_iter().flatten().flatten().map(|e| last_change(&e.path())).fold(own, std::cmp::max)
+}
+
+fn is_mounted_below(path: &Path) -> bool {
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    mounts.lines().filter_map(|l| l.split_whitespace().nth(1)).any(|m| Path::new(m).starts_with(path))
+}
+
+/// Remove what a backup or restore left behind when it was killed. Not what a
+/// running one uses, and nothing that something is mounted in.
+pub fn remove_leftovers() {
+    for dir in ["/var/tmp", "/var/lib/lxc"] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_str().is_some_and(is_ours) && remove_leftover(&path, QUIET) {
+                println!("Removed {}, left behind by a backup or restore", path.display());
+            }
+        }
+    }
+}
+
+fn remove_leftover(path: &Path, quiet: std::time::Duration) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    // An old container that was to be replaced is kept: nobody else has it.
+    if file.try_lock().is_err() || is_mounted_below(path) || path.join(".replaced").exists() {
+        return false;
+    }
+    if last_change(path).elapsed().is_ok_and(|age| age < quiet) {
+        return false;
+    }
+    if path.is_dir() { fs::remove_dir_all(path).is_ok() } else { fs::remove_file(path).is_ok() }
 }
 
 fn mount_cmd(args: &[&str]) -> Result<(), String> {
@@ -159,6 +208,23 @@ mod tests {
         let _ = fs::remove_file(&kept);
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn leftovers_go_but_not_what_is_in_use() {
+        let now = std::time::Duration::ZERO;
+        let tmp = std::env::temp_dir();
+        let running = WorkDir::new_in(&tmp, "timely-vmrest").unwrap();
+        assert!(!remove_leftover(running.path(), now) && running.path().exists());
+        let left = create_private_dir(&tmp, "timely-vmrest").unwrap();
+        fs::write(left.join("disk"), "x").unwrap();
+        assert!(!remove_leftover(&left, QUIET), "changed a moment ago");
+        assert!(remove_leftover(&left, now) && !left.exists());
+        let old = create_private_dir(&tmp, ".timely-ctrest").unwrap();
+        fs::create_dir(old.join(".replaced")).unwrap();
+        assert!(!remove_leftover(&old, now));
+        let _ = fs::remove_dir_all(&old);
+        assert!(is_ours("timely-dec-1-2.tmp") && is_ours(".timely-ctrest-ab") && !is_ours("timely-mnt-ab") && !is_ours("timely") && !is_ours("other"));
     }
 
     #[test]
