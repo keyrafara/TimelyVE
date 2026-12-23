@@ -3,7 +3,7 @@ use std::process::{Command, ExitCode};
 
 use timely_core::auth::list_audit_log;
 use timely_core::backup::{
-    create_ct_backup, create_vm_backup, list_backups, list_schedules, restore_backup_opts,
+    create_ct_backup, create_vm_backup, encrypt_new_backup, list_backups, list_schedules, restore_backup_opts,
     run_schedule_now, verify_backup_in, RestoreOptions,
 };
 use timely_core::cluster::{list_ha_resources, load_cluster, migrate_ct_to_peer, migrate_vm_to_peer};
@@ -223,7 +223,7 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         }
         Some("backup") => {
             let id = parse_id(args.get(1))?;
-            let f = create_vm_backup(id).await?;
+            let f = encrypt_new_backup(None, create_vm_backup(id).await?).await?;
             println!("Created backup: {f}");
             Ok(())
         }
@@ -417,7 +417,7 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
         }
         Some("backup") => {
             let name = args.get(1).ok_or("Missing container name")?;
-            let f = create_ct_backup(name).await?;
+            let f = encrypt_new_backup(None, create_ct_backup(name).await?).await?;
             println!("Created CT backup: {f}");
             Ok(())
         }
