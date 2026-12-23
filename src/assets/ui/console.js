@@ -274,10 +274,25 @@ export async function connectShell(target) {
     const pan = (serial || viewOnly) && (over || term.cols * cell.w > pane.w + 1);
     box.classList.toggle("pan", pan);
     box.classList.toggle("rows-overflow", over && !pan);
-    if (pan) box.scrollTop = box.scrollHeight;
+    if (pan) showCursor();
+  };
+  const showCursor = () => {
+    if (!box.classList.contains("pan")) return;
+    const cell = cellSize();
+    const pane = paneSize();
+    const { cursorX, cursorY } = term.buffer.active;
+    const [x, y] = [cursorX * cell.w, cursorY * cell.h];
+    if (y < box.scrollTop) box.scrollTop = y;
+    else if (y + cell.h > box.scrollTop + pane.h) box.scrollTop = y + cell.h - pane.h;
+    if (x < box.scrollLeft) box.scrollLeft = x - pane.w / 4;
+    else if (x + cell.w > box.scrollLeft + pane.w) box.scrollLeft = x + cell.w - pane.w * 0.75;
   };
   const { cols: fitCols, rows: fitRows } = fitDims();
-  if (term) { term.resize(fitCols, fitRows); anchorRows(); }
+  if (term) {
+    term.resize(fitCols, fitRows);
+    anchorRows();
+    if (term.onCursorMove) term.onCursorMove(showCursor);
+  }
 
   // --- Selection + copy -------------------------------------------------
   // xterm has no touch selection and no copy affordance of its own:
