@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use timely_core::auth::{
-    add_acl, add_webauthn_cred, can_access_object, constant_time_eq, create_token, create_user,
+    add_acl, add_webauthn_cred, can_access_object, can_audit_host, matching_user_acls, session_acl_principal, constant_time_eq, create_token, create_user,
     delete_acl, delete_group, delete_resource_pool, delete_token, delete_user,
     delete_webauthn_cred, extract_cookie_token, get_security_policy, get_webauthn_cred,
     has_privilege, list_acls, list_audit_log, list_groups, list_resource_pools, list_roles,
@@ -833,6 +833,7 @@ async fn main() {
         .route("/api/v1/storage/volumes/{name}", delete(api_delete_orphan_volume))
         .route("/api/v1/storage/snippets", get(api_list_snippets).post(api_save_snippet))
         .route("/api/v1/storage/snippets/{name}", get(api_read_snippet).delete(api_delete_snippet))
+        .layer(axum::middleware::from_fn(|req: axum::extract::Request, next: axum::middleware::Next| timely_core::tasks::with_acting_user(next.run(req))))
         .layer(axum::middleware::from_fn(security_middleware))
         .with_state(state);
 
@@ -1032,6 +1033,7 @@ async fn require_auth(
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     if let Some(info) = state.auth.validate_request(cookie, auth).await {
+        timely_core::tasks::set_acting_user(&session_acl_principal(&info));
         return Ok(info);
     }
     Err((StatusCode::UNAUTHORIZED, Json(json!({ "error": "Authentication required" }))))
@@ -1104,6 +1106,58 @@ fn peer_host_by_name(node_name: &str) -> Result<String, String> {
         return Err(format!("Peer node '{node_name}' has invalid endpoint"));
     }
     Ok(host)
+}
+
+/// For what concerns the whole host: hardware, logs, services, addresses.
+async fn require_host_audit(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<SessionInfo, (StatusCode, Json<serde_json::Value>)> {
+    let info = require_auth(state, headers).await?;
+    if !can_audit_host(&info) {
+        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "Permission denied: missing Sys.Audit on /nodes" }))));
+    }
+    Ok(info)
+}
+
+/// `vm:100`, `ct:web`.
+fn can_see_scope(info: &SessionInfo, scope: &str) -> bool {
+    match scope.split_once(':') {
+        Some(("vm", id)) if !id.is_empty() => can_access_object(info, &format!("/vms/{id}"), false),
+        Some(("ct", name)) if !name.is_empty() => can_access_object(info, &format!("/cts/{name}"), false),
+        _ => false,
+    }
+}
+
+/// Own tasks, and those of a guest the user may see.
+fn can_see_task(info: &SessionInfo, user: &str, action: &str, target: &str) -> bool {
+    (user == session_acl_principal(info) && user != "@cluster")
+        || timely_core::tasks::guest_path(action, target).is_some_and(|p| can_access_object(info, &p, false))
+}
+
+/// Schedules for all guests name others as well, so they stay hidden.
+fn can_see_schedule(info: &SessionInfo, s: &timely_core::backup::BackupSchedule) -> bool {
+    match s.selection_mode.as_str() {
+        "include" if s.target_type == "ct" => s.ct_name.as_deref().is_some_and(|n| can_see_scope(info, &format!("ct:{n}"))),
+        "include" => s.vmid.is_some_and(|id| can_see_scope(info, &format!("vm:{id}"))),
+        "pool" => s.pool.as_deref().is_some_and(|p| can_access_object(info, &format!("/pool/{p}"), false)),
+        _ => false,
+    }
+}
+
+/// Other nodes with what the user may see of them.
+fn peers_for(info: &SessionInfo, mut peers: Vec<ClusterPeerOverview>) -> Vec<ClusterPeerOverview> {
+    if can_audit_host(info) {
+        return peers;
+    }
+    for p in &mut peers {
+        p.endpoint.clear();
+        p.telemetry = None;
+        p.vms.retain(|v| v.get("id").and_then(|i| i.as_u64()).is_some_and(|id| can_access_object(info, &format!("/vms/{id}"), false)));
+        p.containers.retain(|c| c.get("name").and_then(|n| n.as_str()).is_some_and(|n| can_access_object(info, &format!("/cts/{n}"), false)));
+        p.pools.retain(|s| s.get("id").and_then(|i| i.as_str()).is_some_and(|id| can_access_storage(info, Some(id), false)));
+    }
+    peers
 }
 
 fn can_access_storage(info: &SessionInfo, storage: Option<&str>, write: bool) -> bool {
@@ -1729,13 +1783,18 @@ async fn api_version(State(state): State<AppState>, headers: HeaderMap) -> impl 
 }
 
 async fn api_list_nodes(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let host = local_hostname();
     let telemetry = tokio::task::spawn_blocking(read_local_telemetry).await.unwrap_or_else(|_| collect_telemetry());
     let mut nodes = vec![node_resource_json(&host, &telemetry)];
     for peer in state.peers_cache.read().await.iter() {
         if peer.name != host {
             nodes.push(peer_node_resource_json(peer));
+        }
+    }
+    if !can_audit_host(&info) {
+        for n in &mut nodes {
+            *n = json!({ "type": "node", "id": n["id"], "node": n["node"], "name": n["name"], "status": n["status"] });
         }
     }
     Json(json!({ "data": nodes })).into_response()
@@ -1753,7 +1812,7 @@ fn cluster_view_for(info: &SessionInfo, cluster: Option<ClusterState>) -> Option
 }
 
 async fn api_cluster_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_host_audit(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let host = local_hostname();
     let cluster = cluster_view_for(&info, load_cluster());
     let mode = if cluster.is_some() { "cluster" } else { "standalone" };
@@ -2019,8 +2078,12 @@ async fn api_get_ct_status(State(state): State<AppState>, headers: HeaderMap, Pa
 
 async fn api_telemetry(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_audit_host(&info) {
+        let telemetry = NodeTelemetry { hostname: local_hostname(), ..Default::default() };
+        return Json(json!({ "version": env!("CARGO_PKG_VERSION"), "user": info.username, "role": info.role, "host_audit": false, "telemetry": telemetry, "disks": [] })).into_response();
+    }
     let telemetry = read_local_telemetry();
-    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "user": info.username, "role": info.role, "telemetry": telemetry, "disks": list_block_disks() })).into_response()
+    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "user": info.username, "role": info.role, "host_audit": true, "damaged_files": timely_core::state::damaged_files(), "telemetry": telemetry, "disks": list_block_disks() })).into_response()
 }
 
 async fn api_list_tasks(
@@ -2028,8 +2091,12 @@ async fn api_list_tasks(
     headers: HeaderMap,
     Query(q): Query<TasksQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": filter_tasks(state.tasks.list().await, &q) })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut tasks = state.tasks.list().await;
+    if !can_audit_host(&info) {
+        tasks.retain(|t| can_see_task(&info, &t.user, &t.action, &t.target));
+    }
+    Json(json!({ "data": filter_tasks(tasks, &q) })).into_response()
 }
 
 async fn serve_static_dir_asset(base_dir: &str, path: &str, missing_msg: &str) -> axum::response::Response {
@@ -3747,7 +3814,7 @@ async fn api_delete_snippet(State(state): State<AppState>, headers: HeaderMap, Q
 }
 
 async fn api_get_cluster(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_host_audit(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     Json(json!({ "data": cluster_view_for(&info, load_cluster()) })).into_response()
 }
 
@@ -3802,8 +3869,15 @@ async fn api_remove_cluster_node(State(state): State<AppState>, headers: HeaderM
 }
 
 async fn api_list_ha(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_ha_resources() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_ha_resources();
+    if !can_audit_host(&info) {
+        list.retain(|h| {
+            let path = if h.resource_type == "ct" { format!("/cts/{}", h.ct_name) } else { format!("/vms/{}", h.vmid) };
+            can_access_object(&info, &path, false)
+        });
+    }
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_upsert_ha(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<UpsertHaRequest>) -> impl IntoResponse {
@@ -3824,7 +3898,7 @@ async fn api_delete_ha(State(state): State<AppState>, headers: HeaderMap, Path(v
 }
 
 async fn api_get_ha_watchdog(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({
         "data": get_watchdog_cfg(),
         "device_present": std::path::Path::new("/dev/watchdog").exists(),
@@ -3847,8 +3921,12 @@ async fn api_save_ha_watchdog(
 }
 
 async fn api_list_fw(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_rules() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_rules();
+    if !can_audit_host(&info) {
+        list.retain(|r| can_see_scope(&info, &r.scope));
+    }
+    Json(json!({ "data": list })).into_response()
 }
 
 fn fw_iface_matches_scope(scope: &str, iface: Option<&str>) -> bool {
@@ -3957,7 +4035,10 @@ async fn api_get_guest_fw_options(
     headers: HeaderMap,
     Query(q): Query<GuestFwScopeQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_audit_host(&info) && !can_see_scope(&info, &q.scope) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {}", q.scope) }))).into_response();
+    }
     Json(json!({ "data": get_guest_fw_options(&q.scope) })).into_response()
 }
 
@@ -3991,13 +4072,13 @@ async fn api_history(
     headers: HeaderMap,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     let range = q.range.as_deref().unwrap_or("hour");
     Json(json!({ "data": load_history_range(range) })).into_response()
 }
 
 async fn api_list_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_interfaces(), "pending_diff": get_network_pending_diff() })).into_response()
 }
 
@@ -4060,8 +4141,12 @@ async fn api_vm_cloudinit(
 }
 
 async fn api_list_schedules(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_schedules() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_schedules();
+    if !can_audit_host(&info) {
+        list.retain(|s| can_see_schedule(&info, s));
+    }
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_add_schedule(
@@ -4194,8 +4279,9 @@ async fn api_delete_user(
 }
 
 async fn api_list_acls(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_acls() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let list = if can_audit_host(&info) { list_acls() } else { matching_user_acls(&info) };
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_add_acl(
@@ -4260,12 +4346,12 @@ async fn api_delete_token(
 }
 
 async fn api_list_pci(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_pci_devices() })).into_response()
 }
 
 async fn api_list_usb(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_usb_devices() })).into_response()
 }
 
@@ -4405,8 +4491,10 @@ async fn api_sync_cluster(State(state): State<AppState>, headers: HeaderMap) -> 
 }
 
 async fn api_list_pools(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_pools() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_pools();
+    list.retain(|p| can_access_storage(&info, Some(&p.id), false));
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_add_pool(
@@ -4481,7 +4569,7 @@ async fn api_create_zfs_pool(State(state): State<AppState>, headers: HeaderMap, 
 }
 
 async fn api_list_lvmthin(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_lvm_thin() })).into_response()
 }
 
@@ -4574,7 +4662,7 @@ async fn api_update_host_sysinfo(State(state): State<AppState>, headers: HeaderM
 }
 
 async fn api_list_fw_aliases(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_aliases() })).into_response()
 }
 
@@ -4595,7 +4683,7 @@ async fn api_del_fw_alias(State(state): State<AppState>, headers: HeaderMap, Pat
 }
 
 async fn api_list_fw_groups(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_security_groups() })).into_response()
 }
 
@@ -4622,13 +4710,17 @@ async fn api_del_fw_group(State(state): State<AppState>, headers: HeaderMap, Pat
 }
 
 async fn api_fw_log(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": read_firewall_log() })).into_response()
 }
 
 async fn api_list_rpools(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_resource_pools() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_resource_pools();
+    if !can_audit_host(&info) {
+        list.retain(|p| can_access_object(&info, &format!("/pool/{}", p.id), false));
+    }
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_upsert_rpool(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<UpsertResourcePoolRequest>) -> impl IntoResponse {
@@ -4648,7 +4740,7 @@ async fn api_delete_rpool(State(state): State<AppState>, headers: HeaderMap, Pat
 }
 
 async fn api_list_zfs(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_zfs_pools(), "snapshots": list_zfs_snapshots() })).into_response()
 }
 
@@ -4667,7 +4759,7 @@ async fn api_zfs_scrub(
 }
 
 async fn api_list_zfs_snaps(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_zfs_snapshots() })).into_response()
 }
 
@@ -4686,7 +4778,10 @@ async fn api_create_zfs_snap(
 }
 
 async fn api_list_lxc_templates(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_access_storage(&info, q.storage.as_deref(), false) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
+    }
     if template_catalog_stale() {
         let _ = refresh_template_catalog().await;
     }
@@ -4834,7 +4929,7 @@ async fn api_pull_oci_template(
 }
 
 async fn api_list_sdn(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_vnets() })).into_response()
 }
 
@@ -4876,7 +4971,7 @@ async fn api_apply_sdn(State(state): State<AppState>, headers: HeaderMap) -> imp
 }
 
 async fn api_list_rep(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_replication_jobs() })).into_response()
 }
 
@@ -4908,7 +5003,7 @@ async fn api_delete_rep(
 }
 
 async fn api_prometheus_metrics(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     (
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
         render_prometheus_metrics(),
@@ -4917,7 +5012,7 @@ async fn api_prometheus_metrics(State(state): State<AppState>, headers: HeaderMa
 }
 
 async fn api_list_services(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_services() })).into_response()
 }
 
@@ -4936,12 +5031,12 @@ async fn api_service_action(
 }
 
 async fn api_syslog(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": read_syslog(120) })).into_response()
 }
 
 async fn api_list_updates(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     let (upgrading, log) = apt_upgrade_status();
     Json(json!({ "data": list_apt_updates(), "upgrading": upgrading, "log": log })).into_response()
 }
@@ -4958,7 +5053,7 @@ async fn api_refresh_updates(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 async fn api_get_notifications(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_host_audit(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let mut cfg = get_notification_config();
     if !info.is_admin() {
         if !cfg.smtp_pass.is_empty() { cfg.smtp_pass = "********".into(); }
@@ -5022,8 +5117,15 @@ async fn api_upgrade_updates(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 async fn api_list_notes(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_notes() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut notes = list_notes();
+    if !can_audit_host(&info) {
+        notes.retain(|key, _| {
+            let key = key.strip_prefix("timely-notes:").unwrap_or(key);
+            key == "timely-tag-colors" || can_see_scope(&info, key)
+        });
+    }
+    Json(json!({ "data": notes })).into_response()
 }
 
 async fn api_save_note(
@@ -5052,7 +5154,7 @@ async fn api_save_note(
 }
 
 async fn api_ceph_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": ceph_status() })).into_response()
 }
 
@@ -5084,7 +5186,7 @@ async fn api_ceph_osd(
 }
 
 async fn api_quorum_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": quorum_status() })).into_response()
 }
 
@@ -5102,7 +5204,7 @@ async fn api_corosync_init(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 async fn api_list_realms(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_host_audit(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let mut list = list_realms();
     if !info.is_admin() {
         for r in &mut list {
@@ -5177,7 +5279,7 @@ async fn api_sync_realm(
 }
 
 async fn api_get_acme(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_host_audit(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let mut cfg = get_acme_config();
     if !info.is_admin() && !cfg.dns_api_token.is_empty() {
         cfg.dns_api_token = "********".into();
@@ -5323,7 +5425,7 @@ async fn api_rollback_ct_snap(
 }
 
 async fn api_host_system_info(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": get_host_system_info() })).into_response()
 }
 
@@ -5361,7 +5463,7 @@ async fn api_import_vm_disk(
 }
 
 async fn api_disks_detailed(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_disks_detailed() })).into_response()
 }
 
@@ -5370,7 +5472,7 @@ async fn api_disk_detail(
     headers: HeaderMap,
     Query(q): Query<DiskDetailQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     match get_disk_detail(&q.device) {
         Ok(detail) => Json(json!({ "data": detail })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -5472,7 +5574,7 @@ async fn api_disk_init_gpt(
 }
 
 async fn api_list_raid(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_raid_arrays() })).into_response()
 }
 
@@ -5508,7 +5610,7 @@ async fn api_scan_raid(State(state): State<AppState>, headers: HeaderMap) -> imp
 }
 
 async fn api_smb_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": smb_status() })).into_response()
 }
 
@@ -5581,16 +5683,16 @@ async fn api_smb_del_user(
 // --- Phase C Enterprise Handlers ---
 
 async fn api_cluster_peers(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PeersQuery>) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if q.fresh == Some(true) {
         let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
         let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         let fresh = fetch_cluster_peers(cookie, auth).await;
         *state.peers_cache.write().await = fresh.clone();
-        return Json(json!({ "data": fresh })).into_response();
+        return Json(json!({ "data": peers_for(&info, fresh) })).into_response();
     }
     let cached = state.peers_cache.read().await.clone();
-    Json(json!({ "data": cached })).into_response()
+    Json(json!({ "data": peers_for(&info, cached) })).into_response()
 }
 
 fn peer_proxy_path_allowed(info: &SessionInfo, method: &str, path: &str) -> bool {
@@ -5796,7 +5898,7 @@ async fn api_ceph_bootstrap(State(state): State<AppState>, headers: HeaderMap, J
 }
 
 async fn api_list_ceph_pools(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_ceph_pools() })).into_response()
 }
 
@@ -5823,7 +5925,7 @@ async fn api_create_cephfs(State(state): State<AppState>, headers: HeaderMap, Js
 }
 
 async fn api_list_iscsi(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_iscsi_sessions() })).into_response()
 }
 
@@ -5996,7 +6098,7 @@ struct UploadCertRequest {
 }
 
 async fn api_get_certificates(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": get_tls_cert_info() })).into_response()
 }
 
@@ -6028,7 +6130,7 @@ struct ToggleAptRepoReq {
 }
 
 async fn api_list_apt_repos(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_apt_repos() })).into_response()
 }
 
@@ -6081,7 +6183,7 @@ struct AptChangelogQuery {
 }
 
 async fn api_apt_history(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_apt_history(100) })).into_response()
 }
 
@@ -6090,7 +6192,7 @@ async fn api_apt_changelog(
     headers: HeaderMap,
     Query(q): Query<AptChangelogQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     let pkg = q.pkg;
     let res = tokio::task::spawn_blocking(move || get_apt_changelog(&pkg)).await;
     match res {
@@ -6137,8 +6239,12 @@ async fn api_delete_cpu_model(
 }
 
 async fn api_get_dc_options(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": get_datacenter_options() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut opts = get_datacenter_options();
+    if !can_audit_host(&info) {
+        opts.migration_network.clear();
+    }
+    Json(json!({ "data": opts })).into_response()
 }
 
 async fn api_save_dc_options(
@@ -6209,17 +6315,17 @@ async fn api_realms_public() -> impl IntoResponse {
 }
 
 async fn api_task_detail(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     match state.tasks.get_detail(&id).await {
-        Some((entry, log)) => Json(json!({ "data": entry, "log": log })).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "Task not found" }))).into_response(),
+        Some((entry, log)) if can_audit_host(&info) || can_see_task(&info, &entry.user, &entry.action, &entry.target) => Json(json!({ "data": entry, "log": log })).into_response(),
+        _ => (StatusCode::NOT_FOUND, Json(json!({ "error": "Task not found" }))).into_response(),
     }
 }
 
 async fn api_task_cancel(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if !info.is_pve_admin() {
-        let is_owner = state.tasks.get_detail(&id).await.map(|(e, _)| e.user == info.username).unwrap_or(false);
+        let is_owner = state.tasks.get_detail(&id).await.map(|(e, _)| e.user == session_acl_principal(&info)).unwrap_or(false);
         if !is_owner {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "PVEAdmin or task owner required to cancel task" }))).into_response();
         }
@@ -6231,7 +6337,7 @@ async fn api_task_cancel(State(state): State<AppState>, headers: HeaderMap, Path
 }
 
 async fn api_list_ha_groups(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_ha_groups() })).into_response()
 }
 
@@ -6355,7 +6461,7 @@ async fn api_vm_hotplug(State(state): State<AppState>, headers: HeaderMap, Path(
 // --- PVE 9 Parity Handlers (Mappings, IPSet/Options, SDN IPAM, HA Affinity, KSM, Groups, Notify Test) ---
 
 async fn api_list_mappings(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_mappings() })).into_response()
 }
 
@@ -6380,7 +6486,7 @@ async fn api_delete_mapping(State(state): State<AppState>, headers: HeaderMap, P
 }
 
 async fn api_get_ksm(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": get_ksm_status() })).into_response()
 }
 
@@ -6414,7 +6520,7 @@ async fn api_test_notifications(
 }
 
 async fn api_list_fw_ipsets(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_ipsets() })).into_response()
 }
 
@@ -6435,7 +6541,7 @@ async fn api_del_fw_ipset(State(state): State<AppState>, headers: HeaderMap, Pat
 }
 
 async fn api_get_fw_options(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": get_fw_options() })).into_response()
 }
 
@@ -6448,7 +6554,7 @@ async fn api_save_fw_options(State(state): State<AppState>, headers: HeaderMap, 
 }
 
 async fn api_sdn_ipam(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_sdn_ipam() })).into_response()
 }
 
@@ -6465,7 +6571,7 @@ async fn api_sdn_ipam_allocate(
 }
 
 async fn api_sdn_frr(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": frr_status() })).into_response()
 }
 
@@ -6540,7 +6646,7 @@ async fn api_pbs_snapshots(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 async fn api_list_pbs_jobs(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_pbs_jobs() })).into_response()
 }
 
@@ -6583,7 +6689,7 @@ async fn api_run_pbs_job(State(state): State<AppState>, headers: HeaderMap, Path
 }
 
 async fn api_list_esxi_sources(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_esxi_sources() })).into_response()
 }
 
@@ -6640,7 +6746,7 @@ async fn api_corosync_conf(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 async fn api_ceph_diagnostics(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": ceph_crush_and_logs() })).into_response()
 }
 
@@ -6656,7 +6762,7 @@ async fn api_vm_machine_types(State(state): State<AppState>, headers: HeaderMap)
 }
 
 async fn api_list_sriov(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": { "sriov": list_sriov_devices(), "mdev": list_mdev_devices() } })).into_response()
 }
 
@@ -6714,7 +6820,7 @@ async fn api_prune_backups(
 }
 
 async fn api_list_ha_affinity(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_ha_affinity() })).into_response()
 }
 
@@ -6735,8 +6841,16 @@ async fn api_delete_ha_affinity(State(state): State<AppState>, headers: HeaderMa
 }
 
 async fn api_list_groups(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_groups() })).into_response()
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut list = list_groups();
+    if !can_audit_host(&info) {
+        let me = session_acl_principal(&info);
+        list.retain(|g| !info.external && g.members.contains(&me));
+        for g in &mut list {
+            g.members.retain(|m| *m == me);
+        }
+    }
+    Json(json!({ "data": list })).into_response()
 }
 
 async fn api_upsert_group(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<UpsertGroupRequest>) -> impl IntoResponse {
@@ -6826,7 +6940,14 @@ async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) ->
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let local_host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "timelyve".into());
     let mut merged: Vec<serde_json::Value> = Vec::new();
+    // Peers do not know who asks. They hand out all tasks to this node, and
+    // it leaves out what the user may not see.
+    let audit = can_audit_host(&info);
+    let peer_role = if audit { info.role.as_str() } else { "PVEAuditor" };
     for t in state.tasks.list().await {
+        if !audit && !can_see_task(&info, &t.user, &t.action, &t.target) {
+            continue;
+        }
         if let Ok(mut v) = serde_json::to_value(&t) {
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("node".into(), json!(local_host));
@@ -6838,9 +6959,14 @@ async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) ->
         let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
         let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         for peer in cl.nodes.into_iter().filter(|n| n.name != local_host) {
-            if let Ok(resp) = proxy_peer_api(&peer.name, "GET", "/api/v1/tasks", None, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await {
+            if let Ok(resp) = proxy_peer_api(&peer.name, "GET", "/api/v1/tasks", None, PeerCreds { cookie, auth, on_behalf_role: Some(peer_role) }).await {
                 if let Some(arr) = resp.get("data").and_then(|d| d.as_array()) {
                     for item in arr {
+                        let text = |k: &str| item.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+                        // Accounts on another node are not the ones here.
+                        if !audit && !can_see_task(&info, "", text("action"), text("target")) {
+                            continue;
+                        }
                         let mut v = item.clone();
                         if let Some(obj) = v.as_object_mut() {
                             obj.insert("node".into(), json!(peer.name));
@@ -6861,7 +6987,7 @@ async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 async fn api_get_ha_maintenance(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": get_ha_maintenance() })).into_response()
 }
 
@@ -6887,7 +7013,7 @@ async fn api_set_ha_maintenance(
 }
 
 async fn api_get_metrics_config(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     let mut cfg = get_metric_server_config();
     if !cfg.token.is_empty() {
         cfg.token = "********".into();
@@ -6926,7 +7052,7 @@ async fn api_ceph_join(State(state): State<AppState>, headers: HeaderMap) -> imp
 }
 
 async fn api_list_ceph_osds(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     Json(json!({ "data": list_ceph_osds() })).into_response()
 }
 
@@ -7164,5 +7290,23 @@ mod tests {
         assert_eq!(by_act[0].action, "vm-delete");
         let lim = filter_audit(rows, &AuditQuery { limit: Some(2), ..Default::default() });
         assert_eq!(lim.len(), 2);
+    }
+
+    #[test]
+    fn a_limited_user_sees_own_tasks_and_no_host() {
+        let who = |name: &str, role: &str, external: bool| SessionInfo {
+            username: name.into(), role: role.into(), expires_at: 0, external, token_id: None, realm: "corp".into(),
+        };
+        for role in ["Administrator", "PVEAdmin", "PVEAuditor"] {
+            assert!(can_audit_host(&who("zz-test", role, false)), "{role}");
+        }
+        let user = who("zz-test", "PVEVMUser", false);
+        assert!(!can_audit_host(&user));
+        assert!(can_see_task(&user, "zz-test", "apt-update", "3 upgradable"));
+        assert!(!can_see_task(&user, "root", "vm-start", "vm-100"));
+        // An account of the same name from elsewhere is someone else.
+        assert!(!can_see_task(&who("zz-test", "PVEVMUser", true), "zz-test", "vm-start", "vm-100"));
+        assert!(!can_see_task(&who("@cluster", "PVEVMUser", false), "@cluster", "vm-start", "vm-100"));
+        assert!(!can_see_scope(&user, "vm:100") && !can_see_scope(&user, "datacenter") && !can_see_scope(&user, "vm:"));
     }
 }

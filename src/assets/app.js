@@ -30,6 +30,8 @@ async function refreshAll(silent = false) {
     state.authed = true;
     if (node.user) state.currentUser = node.user;
     if (node.role) state.currentRole = node.role;
+    state.hostAudit = node.host_audit !== false;
+    const audit = state.hostAudit;
     if (node.version) {
       state.version = node.version;
       const vt = $(".version-tag");
@@ -43,7 +45,7 @@ async function refreshAll(silent = false) {
       api("/containers"),
       api("/tasks"),
       api("/storage/pools").catch(() => ({ data: [] })),
-      api(`/node/history?range=${encodeURIComponent(state.historyRange || "hour")}`).catch(() => ({ data: [] })),
+      !audit ? { data: [] } : api(`/node/history?range=${encodeURIComponent(state.historyRange || "hour")}`).catch(() => ({ data: [] })),
       api("/cluster/peers").catch(() => null),
     ]);
     if (reqEpoch !== getAuthEpoch()) return;
@@ -162,7 +164,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(() => {}));
       lazy.push(api("/node/ksm").then((r) => { state.ksm = r.data || null; }).catch(() => {}));
     }
-    if ((sc === "node" && tb === "natgateway") || ((sc === "ct" || sc === "vm") && tb === "summary")) {
+    if ((sc === "node" && tb === "natgateway") || (audit && (sc === "ct" || sc === "vm") && tb === "summary")) {
       lazy.push(api("/nat").then((r) => { state.nat = r.data || null; }).catch((err) => { state.nat = { error: err.message, rules: [], guests: [] }; }));
     }
     if (sc === "node" && tb === "pci") {
@@ -198,9 +200,9 @@ async function refreshAll(silent = false) {
     if ((sc === "vm" || sc === "ct") && tb === "firewall") {
       const fwScope = sc === "vm" ? `vm:${state.scopeId}` : `ct:${state.scopeId}`;
       lazy.push(api("/firewall").then((r) => { state.firewall = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(() => {}));
-      lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(() => {}));
+      if (audit) lazy.push(api("/firewall/groups").then((r) => { state.fwGroups = r.data || []; }).catch(() => {}));
+      if (audit) lazy.push(api("/firewall/aliases").then((r) => { state.fwAliases = r.data || []; }).catch(() => {}));
+      if (audit) lazy.push(api("/firewall/ipsets").then((r) => { state.fwIpsets = r.data || []; }).catch(() => {}));
       lazy.push(api(`/firewall/guest-options?scope=${encodeURIComponent(fwScope)}`).then((r) => { if (r.data) state.guestFwOptions[fwScope] = r.data; }).catch(() => {}));
     }
     if (sc === "datacenter" && tb === "backup") {
@@ -289,8 +291,8 @@ async function refreshAll(silent = false) {
     if (sc === "node" && tb === "certificates") lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(() => {}));
     if (sc === "vm" && tb === "hardware") {
       lazy.push(api("/storage/isos").then((r) => { state.isos = r.data || []; }).catch(() => {}));
-      lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(() => {}));
-      lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
+      if (audit) lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(() => {}));
+      if (audit) lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(() => {}));
     }
     if (sc === "peernode" && tb !== "summary") {
       const peerMap = {

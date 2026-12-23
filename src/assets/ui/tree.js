@@ -24,12 +24,12 @@ export function renderTree() {
       isLocal: true,
       vms: state.vms,
       containers: state.containers,
-      pools: state.pools.length ? state.pools : [{ id: "local", kind: "dir" }],
+      pools: state.pools.length || state.hostAudit === false ? state.pools : [{ id: "local", kind: "dir" }],
     },
     ...(state.clusterPeers || []).map((p) => ({
       ...p,
       isLocal: false,
-      pools: p.pools?.length ? p.pools : (p.online ? [{ id: "local", kind: "dir" }] : []),
+      pools: p.pools?.length ? p.pools : (p.online && state.hostAudit !== false ? [{ id: "local", kind: "dir" }] : []),
     })),
   ].sort((a, b) => a.name.localeCompare(b.name));
 
@@ -180,7 +180,7 @@ export function renderTree() {
             ${ico(iconName, iconCls)}<span>${g.numId} (${esc(g.name)})${stBadge}${renderTagPills(g.tags)}</span>
           </button>`);
         }
-        if (nd.online && (!q || `localnetwork ${nd.name}`.toLowerCase().includes(q))) {
+        if (nd.online && state.hostAudit !== false && (!q || `localnetwork ${nd.name}`.toLowerCase().includes(q))) {
           if (nd.isLocal) {
             items.push(`<button type="button" class="tree-item tree-indent-2 ${isActive("localnet", nd.name) ? "active" : ""}" data-scope="localnet" data-id="${esc(nd.name)}">
               ${ico("localnetwork", "ico-muted")}<span>localnetwork (${esc(nd.name)})</span>
@@ -204,7 +204,25 @@ export function renderTree() {
   setHtmlIfChanged($("#server-tree"), items.join(""));
 }
 
+// Tabs that only show what the user may see. The rest is about the host.
+const GUEST_USER_TABS = {
+  datacenter: ["search"],
+  node: ["tasks"],
+  peernode: ["summary"],
+  vm: ["summary", "console", "monitor", "hardware", "cloudinit", "options", "tasks", "backup", "snapshots", "firewall"],
+  ct: ["summary", "shell", "resources", "network", "dns", "options", "tasks", "backup", "snapshots", "firewall"],
+  peervm: ["summary", "console", "hardware", "options", "snapshots"],
+  peerct: ["summary", "shell", "resources", "options", "snapshots"],
+  storage: ["summary", "vmdisks", "ctvolumes", "isos", "cttemplates", "backups", "snippets"],
+};
+
 export function getContextTabs() {
+  const tabs = allContextTabs();
+  const allowed = state.hostAudit === false && GUEST_USER_TABS[state.scopeType];
+  return allowed ? tabs.filter((t) => allowed.includes(t.key)) : tabs;
+}
+
+function allContextTabs() {
   const leaf = (pairs) => pairs.map(([key, label]) => ({ key, label }));
   if (state.scopeType === "datacenter") {
     return [

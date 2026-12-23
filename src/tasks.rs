@@ -32,6 +32,45 @@ pub struct TaskEntry {
     pub pid: Option<u32>,
 }
 
+tokio::task_local! {
+    /// Who the current API request comes from.
+    static ACTING_USER: std::cell::RefCell<String>;
+}
+
+pub async fn with_acting_user<F: std::future::Future>(request: F) -> F::Output {
+    ACTING_USER.scope(Default::default(), request).await
+}
+
+/// Tasks started from here on in this request belong to `user`.
+pub fn set_acting_user(user: &str) {
+    let _ = ACTING_USER.try_with(|u| *u.borrow_mut() = user.to_string());
+}
+
+/// The guest a task is about, as an ACL path.
+pub fn guest_path(action: &str, target: &str) -> Option<String> {
+    let first = target.split(|c: char| c.is_whitespace() || c == '@').next()?;
+    let first = first.split("->").next()?;
+    let vm = |id: &str| id.parse::<u32>().ok().map(|id| format!("/vms/{id}"));
+    let ct = |name: &str| (!name.is_empty() && !name.contains('/')).then(|| format!("/cts/{name}"));
+    if let Some(name) = first.strip_prefix("ct/").or_else(|| first.strip_prefix("ct:")) {
+        return ct(name);
+    }
+    if let Some(rest) = first.strip_prefix("vm/") {
+        return vm(rest.split('/').next()?);
+    }
+    if let Some(id) = first.strip_prefix("vm:") {
+        return vm(id);
+    }
+    // Names of containers and other things can look like `vm-100` too.
+    if action.starts_with("ct-") {
+        return ct(first);
+    }
+    if action == "backup" || action == "ha-policy" || ["vm-", "snapshot-"].iter().any(|p| action.starts_with(p)) {
+        return vm(first.strip_prefix("vm-")?);
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct TaskStore {
     entries: Arc<RwLock<VecDeque<TaskEntry>>>,
@@ -90,7 +129,8 @@ impl TaskStore {
     }
 
     pub async fn start(&self, action: &str, target: &str) -> String {
-        self.start_as(action, target, "root").await
+        let user = ACTING_USER.try_with(|u| u.borrow().clone()).unwrap_or_default();
+        self.start_as(action, target, if user.is_empty() { "root" } else { &user }).await
     }
 
     pub async fn start_as(&self, action: &str, target: &str, user: &str) -> String {
@@ -246,5 +286,39 @@ mod tests {
         assert!(jh.await.unwrap_err().is_cancelled());
         let (det, _) = store.get_detail(&id2).await.unwrap();
         assert_eq!(det.status, "cancelled");
+    }
+
+    #[test]
+    fn a_task_names_its_guest() {
+        for (action, target, want) in [
+            ("vm-start", "vm-100", Some("/vms/100")),
+            ("vm-create", "vm-10 (web)", Some("/vms/10")),
+            ("snapshot-create", "vm-10@before", Some("/vms/10")),
+            ("vm-move-disk", "vm-10->nas", Some("/vms/10")),
+            ("vm-del-disk", "vm/10/disk1", Some("/vms/10")),
+            ("firewall-guest-opts", "ct:web", Some("/cts/web")),
+            ("ct-backup", "ct/web (stop)", Some("/cts/web")),
+            ("ct-clone", "web->web2", Some("/cts/web")),
+            // A container that is called like a VM.
+            ("ct-start", "vm-100", Some("/cts/vm-100")),
+            ("backup", "vm-100", Some("/vms/100")),
+            ("user-create", "vm-100", None),
+            ("restore", "timely-backup-vm-100-1.tar.zst", None),
+            ("vm-create", "web", None),
+        ] {
+            assert_eq!(guest_path(action, target).as_deref(), want, "{action} {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_belongs_to_who_asked() {
+        let who = || ACTING_USER.try_with(|u| u.borrow().clone()).unwrap_or_default();
+        assert_eq!(who(), "");
+        with_acting_user(async {
+            set_acting_user("ann");
+            assert_eq!(who(), "ann");
+        })
+        .await;
+        assert_eq!(who(), "");
     }
 }

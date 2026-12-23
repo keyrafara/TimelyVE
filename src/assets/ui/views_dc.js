@@ -117,14 +117,14 @@ export function renderDatacenterView(t, host, toolbar) {
         ]),
       ])].sort();
       const items = [
-        { type: "node", id: host, name: host, status: "online", node: host, info: `${t?.cpu_cores || 0} cores, ${formatBytes(t?.mem_total_bytes)} RAM`, scope: "node", scopeId: host, tags: [] },
+        { type: "node", id: host, name: host, status: "online", node: host, info: state.hostAudit === false ? "" : `${t?.cpu_cores || 0} cores, ${formatBytes(t?.mem_total_bytes)} RAM`, scope: "node", scopeId: host, tags: [] },
         ...state.vms.map((v) => ({ type: "qemu", id: String(v.id), name: v.name, status: v.status, node: host, info: `${v.cores}C / ${v.memory_mb}MiB / ${v.disk_gb}G`, scope: "vm", scopeId: String(v.id), tags: v.tags || [] })),
         ...state.containers.map((c) => ({ type: "lxc", id: String(c.ctid || 100), name: c.name, status: c.state, node: host, info: `${c.cores}C / ${c.memory_max_mb}MiB / ${c.ipv4 || "DHCP"}`, scope: "ct", scopeId: c.name, tags: c.tags || [] })),
         ...state.pools.map((p) => ({ type: "storage", id: p.id, name: p.id, status: p.enabled === false ? "disabled" : "available", node: host, info: `${p.kind}: ${p.mountpoint}`, scope: "storage", scopeId: p.id, tags: [] })),
         ...peers.flatMap((p) => {
           const pt = p.telemetry || {};
           return [
-            { type: "node", id: p.name, name: p.name, status: p.online ? "online" : "offline", node: p.name, info: p.online ? `${pt.cpu_cores || 0} cores, ${formatBytes(pt.mem_total_bytes)} RAM` : "unreachable", scope: "peernode", scopeId: p.name, tags: [] },
+            { type: "node", id: p.name, name: p.name, status: p.online ? "online" : "offline", node: p.name, info: p.online && !p.telemetry ? "" : p.online ? `${pt.cpu_cores || 0} cores, ${formatBytes(pt.mem_total_bytes)} RAM` : "unreachable", scope: "peernode", scopeId: p.name, tags: [] },
             ...(p.vms || []).map((v) => ({ type: "qemu", id: String(v.id), name: v.name, status: v.status || "stopped", node: p.name, info: `${v.cores || 1}C / ${v.memory_mb || 0}MiB`, scope: "peervm", scopeId: `${p.name}::${v.id}`, tags: v.tags || [] })),
             ...(p.containers || []).map((c) => ({ type: "lxc", id: String(c.ctid || 100), name: c.name, status: c.state || "stopped", node: p.name, info: `${c.cores || 1}C / ${c.memory_max_mb || 0}MiB`, scope: "peerct", scopeId: `${p.name}::${c.name}`, tags: c.tags || [] })),
             ...(p.pools || []).map((sp) => ({ type: "storage", id: `${p.name}:${sp.id}`, name: sp.id, status: sp.enabled === false ? "disabled" : "available", node: p.name, info: `${sp.kind}: ${sp.mountpoint || "-"}`, scope: "peerstorage", scopeId: `${p.name}::${sp.id}`, tags: [] })),
