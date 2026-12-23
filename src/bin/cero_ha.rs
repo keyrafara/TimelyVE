@@ -7,6 +7,13 @@ use cero_core::system::run_alert_watchdog;
 
 #[tokio::main]
 async fn main() {
+    // The backup and sync loop runs in its own task: if it panics, exit so
+    // systemd restarts the whole service instead of running on without it.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::abort();
+    }));
     println!(
         "cero-ha v{} started (HA Watchdog 15s + Backup, Replication & Cluster Auto-Sync 60s)",
         env!("CARGO_PKG_VERSION")
