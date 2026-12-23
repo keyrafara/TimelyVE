@@ -3454,8 +3454,17 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     if action == "start" {
         ensure_root_subids();
     }
+    // Containers with extra volumes start from a runtime copy of the config.
+    let runtime_cfg = if action == "start" {
+        crate::ct_volumes::prepare_start(&clean)?.map(|p| p.to_string_lossy().to_string())
+    } else {
+        None
+    };
     let (bin, args): (&str, Vec<&str>) = match action {
-        "start" => ("lxc-start", vec!["-n", &clean, "-d"]),
+        "start" => match runtime_cfg.as_deref() {
+            Some(cfg) => ("lxc-start", vec!["-n", &clean, "-f", cfg, "-d"]),
+            None => ("lxc-start", vec!["-n", &clean, "-d"]),
+        },
         "stop" => ("lxc-stop", vec!["-n", &clean, "-t", "15"]),
         "reboot" => ("lxc-stop", vec!["-n", &clean, "-r"]),
         "kill" => ("lxc-stop", vec!["-n", &clean, "-k"]),
@@ -3505,6 +3514,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 .filter(|l| !l.trim().starts_with("lxc.cgroup2.cpuset.cpus"))
                 .collect();
             let _ = fs::write(&cfg_path, format!("{}\n", cleaned.join("\n")));
+            crate::ct_volumes::prepare_start(&clean)?;
         }
         out = Command::new(bin)
             .args(&args)
@@ -3592,6 +3602,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
     }
     if action == "destroy" {
+        crate::ct_volumes::forget(&clean);
         // Auto-delete the guest's managed port-forward package.
         crate::nat::delete_rules_for_guest(&clean, &destroy_guest_ip);
         let _ = fs::remove_dir_all(ct_snaps_dir(&clean));

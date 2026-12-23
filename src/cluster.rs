@@ -1670,11 +1670,11 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
                 "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("lxc-start -n {clean} -d"),
+                &format!("cero ct start {clean}"),
             ])
             .output()
             .await
-            .map_err(|e| format!("ssh lxc-start on {target_node} failed: {e}"))?;
+            .map_err(|e| format!("ssh container start on {target_node} failed: {e}"))?;
         if !st_out.status.success() {
             let _ = crate::lxc::container_action(&clean, "start");
             return Err(format!("Target CT start failed on {target_node}: {}", String::from_utf8_lossy(&st_out.stderr).trim()));
