@@ -360,6 +360,71 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Private SSH host keys present under `root`.
+fn ssh_host_private_keys(root: &Path) -> Vec<std::path::PathBuf> {
+    fs::read_dir(root.join("etc/ssh"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    name.starts_with("ssh_host_") && name.ends_with("_key")
+                })
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Drop every host key an (older) image may carry, private and public.
+fn remove_ssh_host_keys(root: &Path) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(root.join("etc/ssh")) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("ssh_host_") {
+            fs::remove_file(entry.path())
+                .map_err(|e| format!("Failed removing {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Create this machine's own SSH host keys. Needs /dev mounted in `root`.
+fn generate_ssh_host_keys(root: &Path) -> Result<(), String> {
+    remove_ssh_host_keys(root)?;
+    run_cmd("chroot", &[&root.to_string_lossy(), "/usr/bin/ssh-keygen", "-A"])
+        .map_err(|e| format!("SSH host key generation failed: {e}"))?;
+    let keys = ssh_host_private_keys(root);
+    if keys.is_empty() || keys.iter().any(|k| fs::metadata(k).map(|m| m.len() == 0).unwrap_or(true)) {
+        return Err("SSH host key generation failed: no usable key was written".into());
+    }
+    Ok(())
+}
+
+/// Images with a first-boot service create the TLS certificate there (with
+/// the real IP). The legacy image has none, so create it at install time.
+fn ensure_tls_certificate(root: &Path, hostname: &str) -> Result<(), String> {
+    let tls = root.join("etc/cero-ve/tls");
+    if root.join("usr/local/sbin/timely-firstboot").exists() || tls.join("cert.pem").exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&tls).map_err(|e| e.to_string())?;
+    let root_s = root.to_string_lossy().to_string();
+    let san = format!("subjectAltName=DNS:{hostname},DNS:localhost,IP:127.0.0.1");
+    run_cmd(
+        "chroot",
+        &[
+            &root_s, "/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", "/etc/cero-ve/tls/key.pem", "-out", "/etc/cero-ve/tls/cert.pem",
+            "-days", "3650", "-subj", &format!("/CN={hostname}/O=Timely Cloud/OU=Timely Cloud"),
+            "-addext", &san,
+        ],
+    )?;
+    run_cmd("chroot", &[&root_s, "/bin/chmod", "0600", "/etc/cero-ve/tls/key.pem"])?;
+    run_cmd("chroot", &[&root_s, "/bin/chown", "-R", "cero:cero", "/etc/cero-ve/tls"])
+}
+
 fn get_uuid(part: &str) -> Result<String, String> {
     let out = Command::new("blkid")
         .args(["-s", "UUID", "-o", "value", part])
@@ -479,6 +544,9 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
     for bind in ["dev", "proc", "sys", "run"] {
         let _ = run_cmd("mount", &["--bind", &format!("/{bind}"), &format!("/target/{bind}")]);
     }
+    // The image ships without host keys; two machines must never share them.
+    generate_ssh_host_keys(Path::new("/target"))?;
+    ensure_tls_certificate(Path::new("/target"), &p.hostname)?;
     if Path::new("/sys/firmware/efi").exists() {
         run_cmd(
             "chroot",
@@ -963,6 +1031,25 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_image_host_keys_are_removed() {
+        let root = env::temp_dir().join(format!("cero-inst-ssh-{}", std::process::id()));
+        let ssh = root.join("etc/ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        for f in ["ssh_host_ed25519_key", "ssh_host_ed25519_key.pub", "ssh_host_rsa_key", "sshd_config"] {
+            fs::write(ssh.join(f), "x").unwrap();
+        }
+        assert_eq!(ssh_host_private_keys(&root).len(), 2);
+        remove_ssh_host_keys(&root).unwrap();
+        assert!(ssh_host_private_keys(&root).is_empty());
+        assert!(!ssh.join("ssh_host_ed25519_key.pub").exists());
+        assert!(ssh.join("sshd_config").exists());
+        // Without a usable ssh-keygen in the target the install must fail.
+        assert!(generate_ssh_host_keys(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+        assert!(remove_ssh_host_keys(&root).is_ok());
+    }
 
     #[test]
     fn dhcp_bridge_config_uses_vmbr0() {
