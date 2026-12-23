@@ -1335,16 +1335,22 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     if Path::new(&ct_dir).exists() {
         return Err(format!("Container '{name}' already exists"));
     }
+    if let Some(storage) = req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::known::storage(storage)?;
+    }
     crate::storage_pools::require_mounted(req.storage.as_deref())?;
-    let assigned_id = if let Some(cid) = req.ctid {
-        if let Some(owner) = crate::kvm::guest_id_in_use(cid) {
-            return Err(format!("Guest ID {cid} is already used by {owner}"));
+    let bridged = crate::network::normalize_net_mode(req.net_mode.as_deref())? == "bridge";
+    if let Some(bridge) = req.bridge.as_deref().map(str::trim).filter(|b| bridged && !b.is_empty()) {
+        crate::known::bridge(bridge)?;
+    }
+    if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if !crate::kvm::valid_mac(mac) {
+            return Err(format!("'{mac}' is not a MAC address for a guest"));
         }
-        cid
-    } else {
-        let vms = crate::kvm::list_vms().unwrap_or_default();
-        crate::kvm::next_vm_id(&vms)
-    };
+        crate::new_guest::require_free_mac(mac, None)?;
+    }
+    let new = crate::new_guest::claim_ct(&name, req.ctid)?;
+    let assigned_id = new.id;
 
     // Validate target storage pool compatibility before downloading/extracting template
     let target_pool = req
@@ -1853,6 +1859,85 @@ fn ensure_root_subids() {
     }
 }
 
+/// Disk images of a container, which are not in its directory.
+pub fn ct_disk_files(name: &str) -> Vec<std::path::PathBuf> {
+    let (_, _, _, _, _, _, _, _, _, mounts, _, _, _, rootfs) = read_ct_config_meta(name);
+    std::iter::once(rootfs)
+        .chain(mounts.iter().filter_map(|m| m.split_whitespace().next().map(String::from)))
+        .filter(|f| f.starts_with('/') && f.ends_with(".raw"))
+        .filter(|f| Path::new(f).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("ct-{name}.")) || n.starts_with(&format!("ct-{name}-mp"))))
+        .map(std::path::PathBuf::from)
+        .filter(|f| f.is_file())
+        .collect()
+}
+
+fn ct_net_values(name: &str, key: &str) -> Vec<String> {
+    fs::read_to_string(format!("/var/lib/lxc/{name}/config"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().split_once('='))
+        .filter(|(k, _)| k.trim().starts_with("lxc.net.") && k.trim().ends_with(key))
+        .map(|(_, v)| v.trim().to_string())
+        .collect()
+}
+
+fn cfg_has_mac(name: &str, mac: &str) -> bool {
+    ct_net_values(name, ".hwaddr").iter().any(|m| m.eq_ignore_ascii_case(mac))
+}
+
+fn ct_uses_bridge(name: &str, bridge: &str) -> bool {
+    ct_net_values(name, ".link").iter().any(|b| b == bridge)
+}
+
+/// The ID in a config, and the names of the host interfaces that follow from it.
+pub fn set_ct_id(lines: &mut Vec<String>, id: u32) {
+    lines.retain(|l| {
+        let key = l.trim().split('=').next().unwrap_or("").trim();
+        !l.trim().starts_with("# timely-ctid:") && !(key.starts_with("lxc.net.") && key.ends_with(".veth.pair"))
+    });
+    lines.push(format!("# timely-ctid: {id}"));
+    for idx in veth_interfaces(lines) {
+        lines.push(format!("lxc.net.{idx}.veth.pair = veth{id}i{idx}"));
+    }
+}
+
+fn veth_interfaces(lines: &[String]) -> Vec<u8> {
+    (0..=7u8)
+        .filter(|idx| {
+            lines.iter().any(|l| l.trim().split_once('=').is_some_and(|(k, v)| k.trim() == format!("lxc.net.{idx}.type") && v.trim() == "veth"))
+        })
+        .collect()
+}
+
+/// Lines of a copied config that make it another container: its ID, and MAC
+/// addresses of its own. Static IP addresses go as well while the original has
+/// them; they are returned.
+pub fn own_identity(lines: &mut Vec<String>, name: &str, id: u32, original_exists: bool) -> Vec<String> {
+    let of_net = |l: &str, keys: &[&str]| {
+        let key = l.trim().split('=').next().unwrap_or("").trim();
+        key.strip_prefix("lxc.net.").and_then(|k| k.split_once('.')).is_some_and(|(_, k)| keys.contains(&k))
+    };
+    lines.retain(|l| !of_net(l, &["hwaddr"]));
+    let mut dropped = Vec::new();
+    if original_exists {
+        dropped = lines
+            .iter()
+            .filter(|l| of_net(l, &["ipv4.address", "ipv6.address"]))
+            .filter_map(|l| l.split_once('=').map(|(_, v)| v.trim().to_string()))
+            .collect();
+        lines.retain(|l| !of_net(l, &["ipv4.address", "ipv4.gateway", "ipv6.address", "ipv6.gateway"]));
+    }
+    set_ct_id(lines, id);
+    let guest = crate::forget::GuestRef::Ct(name.to_string(), Some(id));
+    for idx in veth_interfaces(lines) {
+        lines.push(format!("lxc.net.{idx}.hwaddr = {}", crate::new_guest::free_mac(id, idx, Some(&guest))));
+    }
+    if !dropped.is_empty() {
+        crate::new_guest::note(&guest, format!("The static IP address {} stays with the original; this copy uses DHCP", dropped.join(", ")));
+    }
+    dropped
+}
+
 pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
     let cfg_path = format!("/var/lib/lxc/{clean}/config");
@@ -1907,6 +1992,11 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
     } else {
         cur_net_mode
     };
+    if let Some(br) = req.bridge.as_deref().map(str::trim).filter(|b| !b.is_empty() && eff_net_mode == "bridge") {
+        if !ct_uses_bridge(&clean, br) {
+            crate::known::bridge(br)?;
+        }
+    }
     if let Some(ref m) = req.net_mode {
         let _ = m;
         if eff_net_mode == "none" {
@@ -1983,6 +2073,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
             }
         }
         if let Some(mac) = req.mac_addr.as_deref().map(str::trim).filter(|m| crate::kvm::valid_mac(m)) {
+            if !cfg_has_mac(&clean, mac) {
+                crate::new_guest::require_free_mac(mac, Some(&crate::forget::GuestRef::Ct(clean.clone(), None)))?;
+            }
             updates.push(("lxc.net.0.hwaddr", mac.to_string()));
         }
     }
@@ -2075,7 +2168,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         if let Some(gw6) = nic.ipv6_gateway.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             lines.push(format!("lxc.net.{idx}.ipv6.gateway = {gw6}"));
         }
+        crate::known::bridge(&br_n)?;
         if let Some(mac) = nic.mac_addr.as_deref().map(str::trim).filter(|m| crate::kvm::valid_mac(m)) {
+            crate::new_guest::require_free_mac(mac, Some(&crate::forget::GuestRef::Ct(clean.clone(), None)))?;
             lines.push(format!("lxc.net.{idx}.hwaddr = {mac}"));
         }
         if let Some(v) = nic.vlan.filter(|v| (1..=4094).contains(v)) {
@@ -3097,14 +3192,11 @@ pub fn clone_container_opts(
     if Path::new(&dst_dir).exists() {
         return Err(format!("Container '{d}' already exists"));
     }
-    let new_id = if let Some(cid) = target_id {
-        if let Some(owner) = crate::kvm::guest_id_in_use(cid) {
-            return Err(format!("Guest ID {cid} is already used by {owner}"));
-        }
-        cid
-    } else {
-        crate::kvm::next_vm_id(&crate::kvm::list_vms().unwrap_or_default())
-    };
+    if let Some(storage) = target_storage.map(str::trim).filter(|s| !s.is_empty()) {
+        crate::known::storage(storage)?;
+    }
+    let new = crate::new_guest::claim_ct(&d, target_id)?;
+    let new_id = new.id;
     let (_, _, _, _, _, _, _, _, _, _, _, _, _, src_rootfs) = read_ct_config_meta(&s);
     if src_rootfs.ends_with(".raw") && Path::new(&src_rootfs).exists() {
         if find_ct_pid(&s).is_some() {
