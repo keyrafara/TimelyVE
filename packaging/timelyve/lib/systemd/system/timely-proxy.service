@@ -1,5 +1,5 @@
 [Unit]
-Description=Timely Cloud Non-Root Web UI & API Proxy (Proxmox pveproxy equivalent)
+Description=TimelyVE Non-Root Web UI & API Proxy (Proxmox pveproxy equivalent)
 After=network-online.target timely-daemon.service
 Wants=network-online.target timely-daemon.service
 

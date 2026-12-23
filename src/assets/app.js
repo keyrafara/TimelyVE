@@ -638,7 +638,7 @@ function renderAuth() {
   if (createWrap) createWrap.hidden = !state.authed;
   if (state.authed) {
     const user = state.currentUser || "root";
-    const host = state.telemetry?.hostname || "timelycloud";
+    const host = state.telemetry?.hostname || "timelyve";
     const initial = user.replace(/^[^a-zA-Z0-9]+/, "").charAt(0).toUpperCase() || "R";
     const av = $("#profile-avatar"); if (av) av.textContent = initial;
     const avLg = $("#profile-avatar-lg"); if (avLg) avLg.textContent = initial;
@@ -1936,12 +1936,12 @@ function maybeEnterPopoutMode() {
   $("#split-dock")?.setAttribute("hidden", "");
   $("#main-toolbar")?.setAttribute("hidden", "");
   if (popVnc) {
-    document.title = `Timely Cloud noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
+    document.title = `TimelyVE noVNC VM ${popVnc}${popNode ? ` @ ${popNode}` : ""}`;
     $("#main-content").innerHTML = `<section class="panel vnc-panel" style="padding:10px 12px;"><div class="panel-head" style="margin-bottom:8px;"><h2>VM ${esc(popVnc)} noVNC Console${popNode ? ` (${esc(popNode)})` : ""}</h2><div class="action-row"><button type="button" class="btn-secondary btn-sm" id="inline-vnc-cad">Ctrl+Alt+Del</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-clip">Clipboard</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-scale">Scale</button><button type="button" class="btn-secondary btn-sm" id="inline-vnc-fs">Fullscreen</button></div></div><div id="inline-vnc-screen" class="vnc-screen"></div><p class="helper-text" id="inline-vnc-status" style="margin-top:8px;">Connecting to noVNC...</p></section>`;
     connectInlineVnc(Number(popVnc), popNode);
     return true;
   }
-  document.title = `Timely Cloud Console (${popTarget})`;
+  document.title = `TimelyVE Console (${popTarget})`;
   $("#main-content").innerHTML = renderShellPane(popTarget);
   connectShell(popTarget);
   return true;

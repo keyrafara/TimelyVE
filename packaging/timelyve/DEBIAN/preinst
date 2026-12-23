@@ -6,7 +6,7 @@ set -e
 [ "$1" = install ] || [ "$1" = upgrade ] || exit 0
 
 stop() {
-  echo "timely-cloud: $1" >&2
+  echo "timelyve: $1" >&2
   echo "This version cannot take over such a server. Nothing was changed." >&2
   echo "Install 1.0.6+timely first, it moves the server to the current names." >&2
   echo "Then install this version. https://github.com/keyrafara/TimelyVE/releases" >&2
@@ -15,11 +15,12 @@ stop() {
 
 # A file the earlier package has as well.
 owner="$(dpkg -S /usr/sbin/timely-dhcp 2>/dev/null | cut -d: -f1 | head -n1)" || true
-if [ -n "$owner" ] && [ "$owner" != timely-cloud ]; then
+# Up to 1.0.10 the package was called timely-cloud; it has the same data.
+if [ -n "$owner" ] && [ "$owner" != timelyve ] && [ "$owner" != timely-cloud ]; then
   stop "the package '$owner', an earlier version of this panel, is installed."
 fi
 
-state="$(sed -n 's/^migration=//p' /var/lib/timely-cloud/migration 2>/dev/null | tail -n1)" || true
+state="$(cat /var/lib/timely-cloud/migration /var/lib/timelyve/migration 2>/dev/null | sed -n 's/^migration=//p' | tail -n1)" || true
 if [ -n "$state" ] && [ "$state" != complete ]; then
   stop "moving this server to the current names has not finished (systemctl start timely-migrate)."
 fi

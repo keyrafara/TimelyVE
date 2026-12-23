@@ -1,5 +1,5 @@
 [Unit]
-Description=Timely Cloud High Availability Watchdog (Proxmox pve-ha equivalent)
+Description=TimelyVE High Availability Watchdog (Proxmox pve-ha equivalent)
 After=network-online.target timely-daemon.service
 Wants=network-online.target
 

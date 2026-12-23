@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="src/assets/og.png" alt="Timely Cloud — Your Personal Cloud Hypervisor Panel" width="720">
+  <img src="src/assets/og.png" alt="TimelyVE — Your Personal Cloud Hypervisor Panel" width="720">
 </p>
 
 <h1 align="center">TimelyVE</h1>
 
 <p align="center">
-  <strong>The Timely Cloud hypervisor panel — KVM/QEMU virtual machines and
+  <strong>A hypervisor panel — KVM/QEMU virtual machines and
   LXC containers with a built-in NAS, in one lightweight Rust binary set
   for Debian 13 and Ubuntu hosts.</strong>
 </p>
@@ -32,26 +32,26 @@
 
 ---
 
-TimelyVE is the engine behind **Timely Cloud**: a self-hosted virtualization
-panel that turns a homelab box, a mini PC, a home server, or a cloud VPS
-into your own personal cloud. It idles at roughly **150–250 MB of RAM**,
-serves a responsive web console on `https://<host>:8006`, and manages
-guests, storage, networking, backups, and access control from one place —
-no separate database server, no heavyweight management stack.
+TimelyVE is a self-hosted virtualization panel that turns a homelab box, a
+mini PC, a home server, or a cloud VPS into your own personal cloud. It
+idles at roughly **150–250 MB of RAM**, serves a responsive web console on
+`https://<host>:8006`, and manages guests, storage, networking, backups,
+and access control from one place — no separate database server, no
+heavyweight management stack.
 
 Guests come up ready to use: new containers get SSH enabled with the
-password from the creation wizard, report the **Timely Cloud** host
+password from the creation wizard, report the **TimelyVE** host
 identity, and can receive a full set of forwarded ports in one click when
 the host sits behind a shared public IPv4 address.
 
 ## Screenshots
 
 <p align="center">
-  <img src="assets/summary-light.png" alt="Timely Cloud datacenter summary, light mode" width="860">
+  <img src="assets/summary-light.png" alt="TimelyVE datacenter summary, light mode" width="860">
 </p>
 
 <p align="center">
-  <img src="assets/login-light.png" alt="Timely Cloud login, light mode" width="860">
+  <img src="assets/login-light.png" alt="TimelyVE login, light mode" width="860">
 </p>
 
 ## Features
@@ -86,7 +86,7 @@ sha256sum -c SHA256SUMS
 ### Option A — `.deb` on an existing Debian 13 / Ubuntu host
 
 ```bash
-sudo apt install ./timely-cloud_<version>_amd64.deb
+sudo apt install ./timelyve_<version>_amd64.deb
 ```
 
 The panel then listens on `https://<host>:8006`. On first install a
@@ -100,7 +100,7 @@ Debian-only setup there.
 
 ### Option B — `.iso` on a fresh machine
 
-1. Flash `timely-cloud-<version>-amd64.iso` to a USB drive (4 GB+).
+1. Flash `timelyve-<version>-amd64.iso` to a USB drive (4 GB+).
 2. Enable Intel VT-x / AMD-V in BIOS/UEFI and disable Secure Boot.
 3. Boot the target machine from the USB drive and follow the installer.
 
@@ -189,15 +189,15 @@ cargo test --release        # unit tests
 cargo build --release       # optimized binaries in target/release/
 
 bash packaging/build-deb.sh build
-# → build/timely-cloud_<version>_amd64.deb
+# → build/timelyve_<version>_amd64.deb
 
 sudo bash installer/build-timely-iso.sh <version> \
-  build/timely-cloud_<version>_amd64.deb \
+  build/timelyve_<version>_amd64.deb \
   target/release/timely-installer build
-# → build/timely-cloud-<version>-amd64.iso
+# → build/timelyve-<version>-amd64.iso
 ```
 
-Releases are cut by pushing a `timely-cloud-v<version>` tag; the release
+Releases are cut by pushing a `timelyve-v<version>` tag; the release
 workflow builds the `.deb` and `.iso`, generates `SHA256SUMS`, and
 publishes a GitHub Release automatically.
 
@@ -206,11 +206,18 @@ publishes a GitHub Release automatically.
 Install the newer `.deb` over the existing one:
 
 ```bash
-sudo apt install ./timely-cloud_<new-version>_amd64.deb
+sudo apt install ./timelyve_<new-version>_amd64.deb
 ```
 
 Panel data, guests, credentials, certificates, and NAT rules are
 preserved across upgrades.
+
+### From 1.0.10 or older to 1.0.11
+
+The package is called `timelyve` since 1.0.11, before that `timely-cloud`.
+Install it the same way. `apt` says that it removes `timely-cloud` and
+installs `timelyve`: that is the same panel under its new name. Guests keep
+running, and data, settings and services stay where they are.
 
 ### From 1.0.5 or older to 1.0.6
 
@@ -281,10 +288,10 @@ stays a personal-cloud panel, not a datacenter suite.
 
 TimelyVE is a fork of the open-source
 [Cero VE](https://github.com/cerosphere/CeroVE) hypervisor (AGPL-3.0),
-extended with the Timely Cloud panel design, NAT Gateway, verified
+extended with its own panel design, NAT Gateway, verified
 scheduled backups, failure notifications, and ready-to-use guest
 provisioning. Upstream improvements are periodically ported in while
-preserving Timely Cloud customizations.
+preserving these customizations.
 
 ## License
 

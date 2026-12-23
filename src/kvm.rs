@@ -2726,10 +2726,10 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     let mut cmd = Command::new("qemu-system-x86_64");
     cmd.args([
         "-name", &safe_vm_name,
-        // Guest Host identity: fastfetch/DMI shows "Host: Timely Cloud"
+        // Guest Host identity: fastfetch/DMI shows "Host: TimelyVE"
         "-smbios", "type=0,vendor=Timely,version=1.0.4",
-        "-smbios", "type=1,manufacturer=Timely,product=Timely Cloud,family=Timely Cloud",
-        "-smbios", "type=2,manufacturer=Timely,product=Timely Cloud",
+        "-smbios", "type=1,manufacturer=Timely,product=TimelyVE,family=TimelyVE",
+        "-smbios", "type=2,manufacturer=Timely,product=TimelyVE",
         "-machine", &machine_arg,
         "-smp", &format!("{total_vcpus},maxcpus={max_vcpus},sockets={sockets},cores={max_cores}"),
         "-m", &cfg.memory_mb.to_string(),

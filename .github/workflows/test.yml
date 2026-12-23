@@ -29,7 +29,7 @@ jobs:
 
       - name: Check shell scripts
         run: |
-          for f in installer/*.sh packaging/*.sh packaging/timely-cloud/DEBIAN/p* packaging/timely-cloud/usr/lib/timely-cloud/*; do
+          for f in installer/*.sh packaging/*.sh packaging/timelyve/DEBIAN/p* packaging/timelyve/usr/lib/timelyve/*; do
             bash -n "$f"
           done
 

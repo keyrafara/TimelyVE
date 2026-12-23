@@ -284,7 +284,7 @@ fn validate(req: &AddNatRuleRequest, rules: &[NatRule]) -> Result<u16, String> {
         return allocate_port(req, rules);
     }
     if RESERVED_PORTS.contains(&req.public_port) {
-        return Err(format!("public port {} is reserved for the Timely Cloud panel", req.public_port));
+        return Err(format!("public port {} is reserved for the TimelyVE panel", req.public_port));
     }
     let live = live_dnat();
     let listening = listening_ports();

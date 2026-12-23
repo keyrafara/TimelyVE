@@ -3,7 +3,7 @@ name = "timelyve"
 version = "1.0.9"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "TimelyVE: Timely Cloud multi-daemon 100% Rust hypervisor panel on Debian 13 / Ubuntu"
+description = "TimelyVE: multi-daemon 100% Rust hypervisor panel on Debian 13 / Ubuntu"
 
 [lib]
 name = "timely_core"

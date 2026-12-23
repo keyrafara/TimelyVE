@@ -1,4 +1,4 @@
-# Settings of the Timely Cloud services. Restart timely-proxy and
+# Settings of the TimelyVE services. Restart timely-proxy and
 # timely-daemon after a change. Package upgrades never overwrite this file.
 TIMELY_PROXY_BIND=[::]:8006
 TIMELY_DAEMON_BIND=127.0.0.1:85

@@ -3,8 +3,13 @@
 # postinst on every installation and upgrade; existing data is kept.
 set -euo pipefail
 
-mkdir -p /var/lib/timely/vms /var/lib/timely/images /var/lib/timely/isos /var/lib/timely/backups /var/lib/timely/template/cache /etc/timely/tls /etc/qemu /run/timely /var/lib/timely-cloud
-chmod 0700 /var/lib/timely-cloud
+# Notes of the package itself, from when it was called timely-cloud.
+if [ -d /var/lib/timely-cloud ] && [ ! -e /var/lib/timelyve ]; then
+  mv /var/lib/timely-cloud /var/lib/timelyve
+fi
+
+mkdir -p /var/lib/timely/vms /var/lib/timely/images /var/lib/timely/isos /var/lib/timely/backups /var/lib/timely/template/cache /etc/timely/tls /etc/qemu /run/timely /var/lib/timelyve
+chmod 0700 /var/lib/timelyve
 
 # Distro detection: Ubuntu hosts use netplan/systemd-networkd, not ifupdown.
 # Debian-only bits (Debian sources seed, if-up.d banner)
@@ -16,7 +21,7 @@ fi
 IS_UBUNTU=0
 [ "$DISTRO_ID" = "ubuntu" ] && IS_UBUNTU=1
 
-[ -e /etc/default/timely ] || install -m 0644 /usr/share/timely-cloud/default /etc/default/timely
+[ -e /etc/default/timely ] || install -m 0644 /usr/share/timelyve/default /etc/default/timely
 
 # Create dedicated unprivileged user for timely-proxy (1:1 isolation like Proxmox www-data)
 if ! id -u timely-proxy >/dev/null 2>&1; then
@@ -25,15 +30,15 @@ fi
 
 # Generate self-signed TLS certificate for native HTTPS on :8006
 if [ ! -f /etc/timely/tls/cert.pem ] && command -v openssl >/dev/null 2>&1; then
-  HOST_SAN="DNS:timelycloud,DNS:localhost,IP:127.0.0.1"
+  HOST_SAN="DNS:timelyve,DNS:localhost,IP:127.0.0.1"
   HN=$(hostname -s 2>/dev/null || true)
-  [ -n "$HN" ] && [ "$HN" != "timelycloud" ] && HOST_SAN="${HOST_SAN},DNS:${HN}"
+  [ -n "$HN" ] && [ "$HN" != "timelyve" ] && HOST_SAN="${HOST_SAN},DNS:${HN}"
   PRIMARY_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   [ -n "$PRIMARY_IP" ] && HOST_SAN="${HOST_SAN},IP:${PRIMARY_IP}"
   openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout /etc/timely/tls/key.pem \
     -out /etc/timely/tls/cert.pem \
-    -days 3650 -subj "/CN=timelycloud/O=Timely Cloud/OU=Timely Cloud" \
+    -days 3650 -subj "/CN=timelyve/O=TimelyVE" \
     -addext "subjectAltName=${HOST_SAN}" >/dev/null 2>&1 || true
   chown -R timely-proxy:timely-proxy /etc/timely/tls || true
   chmod 0600 /etc/timely/tls/key.pem || true
@@ -48,7 +53,7 @@ chmod 0644 /etc/qemu/bridge.conf
 # The proxy reads the key as its own user.
 [ ! -d /etc/timely/tls ] || chown -R timely-proxy:timely-proxy /etc/timely/tls || true
 
-# TimelyVE updates ship as Timely Cloud releases; no third-party APT repo.
+# Updates ship as TimelyVE releases; no third-party APT repo.
 # Never overwrite an existing sources.list on a running system; only seed
 # Debian defaults when the file is missing or empty (fresh ISO installs).
 if [ "$IS_UBUNTU" -eq 0 ] && [ ! -s /etc/apt/sources.list ] && [ ! -e /etc/apt/sources.list.d/debian.sources ]; then
@@ -68,22 +73,22 @@ if [ ! -f /etc/timely/admin.conf ]; then
   ( umask 077; printf 'user=root\npass=%s\n' "$ADMIN_PW" > /etc/timely/admin.conf )
   chmod 0600 /etc/timely/admin.conf
   echo "============================================================"
-  echo "Timely Cloud panel login created: user 'root', password: $ADMIN_PW"
+  echo "TimelyVE panel login created: user 'root', password: $ADMIN_PW"
   echo "Change it after first login (Datacenter > Permissions > Users)."
   echo "============================================================"
 fi
 
-# Guest Host identity: every CT shows "Host: Timely Cloud" (fastfetch/DMI).
+# Guest Host identity: every CT shows "Host: TimelyVE" (fastfetch/DMI).
 # The daemon also self-heals this on CT create/start; installing it here
 # covers fresh .deb/.iso installs before the first guest exists.
 mkdir -p /var/lib/timely/dmi
-printf 'Timely Cloud\n' > /var/lib/timely/dmi/product_name
+printf 'TimelyVE\n' > /var/lib/timely/dmi/product_name
 printf 'Timely\n' > /var/lib/timely/dmi/sys_vendor
 printf '\n' > /var/lib/timely/dmi/product_version
 if [ -f /usr/share/lxc/config/common.conf ] && ! grep -q 'timely/dmi/product_name' /usr/share/lxc/config/common.conf; then
   cat >> /usr/share/lxc/config/common.conf <<'DMI_EOF'
 
-# Timely Cloud guest Host identity (managed by Timely Cloud)
+# TimelyVE guest Host identity (managed by TimelyVE)
 lxc.mount.entry = /var/lib/timely/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0
 lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0
 lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0
@@ -182,5 +187,5 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 fi
 # Links to scripts that an earlier version had.
-find /usr/bin -maxdepth 1 -xtype l -lname '/usr/lib/timely-cloud/*' -delete || true
-touch /var/lib/timely-cloud/installed
+find /usr/bin -maxdepth 1 -xtype l \( -lname '/usr/lib/timelyve/*' -o -lname '/usr/lib/timely-cloud/*' \) -delete || true
+touch /var/lib/timelyve/installed

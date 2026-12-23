@@ -1,5 +1,5 @@
 /* ============================================================================
-   Timely Cloud — ONE design system (keyrafara port, logo/mascot excluded)
+   TimelyVE — ONE design system (keyrafara port, logo/mascot excluded)
    ----------------------------------------------------------------------------
    Every visual property is defined exactly once, in this order:
      1. Tokens        2. Base         3. Atoms        4. Molecules
@@ -1023,7 +1023,7 @@ pre.scroll-box { max-height: 420px; padding: 10px; font-size: 0.78rem; white-spa
 .brand-logo { --mark-size: var(--btn-h); }
 .brand-name { display: inline-flex; align-items: baseline; font-size: 1.25rem; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; }
 .brand-name strong { font-weight: 800; }
-.brand-name span { color: var(--text); font-weight: 800; margin-left: 3px; }
+.brand-name span { color: var(--text); font-weight: 800; }
 .version-tag { flex: 0 0 auto; height: var(--btn-h); min-height: var(--btn-h); padding: 0 12px; border-width: 3px; border-radius: var(--btn-r); box-shadow: var(--shadow-sm); font-family: var(--font-mono); font-size: 0.74rem; }
 .pve-search { position: relative; flex: 1 1 auto; max-width: 440px; min-width: 0; }
 .pve-search input { width: 100%; height: var(--btn-h); min-height: var(--btn-h); border-radius: var(--btn-r); box-shadow: var(--shadow-sm); }

@@ -1,4 +1,4 @@
-name: Build & Release TimelyVE (Timely Cloud Hypervisor + NAS)
+name: Build & Release TimelyVE (Hypervisor + NAS)
 
 on:
   push:
@@ -31,19 +31,19 @@ jobs:
       - name: Build optimized release binaries
         run: cargo build --release
 
-      - name: Package timely-cloud .deb and stage timely-installer
+      - name: Package timelyve .deb and stage timely-installer
         id: pkg
         shell: bash
         run: |
-          mkdir -p build packaging/timely-cloud/usr/bin
+          mkdir -p build packaging/timelyve/usr/bin
           for bin in timely timely-proxy timely-daemon timely-statd timely-ha timely-guests; do
-            cp "target/release/${bin}" "packaging/timely-cloud/usr/bin/${bin}"
-            chmod 0755 "packaging/timely-cloud/usr/bin/${bin}"
+            cp "target/release/${bin}" "packaging/timelyve/usr/bin/${bin}"
+            chmod 0755 "packaging/timelyve/usr/bin/${bin}"
           done
           cp target/release/timely-installer build/timely-installer
           chmod 0755 build/timely-installer
-          chmod 0755 packaging/timely-cloud/DEBIAN/p* packaging/timely-cloud/usr/lib/timely-cloud/* packaging/timely-cloud/usr/sbin/timely-banner packaging/timely-cloud/etc/network/if-up.d/timely-banner
-          sed -i 's/\r$//' packaging/timely-cloud/DEBIAN/p* packaging/timely-cloud/usr/lib/timely-cloud/* packaging/timely-cloud/usr/sbin/timely-banner packaging/timely-cloud/etc/network/if-up.d/timely-banner packaging/timely-cloud/etc/sysctl.d/99-timely-console.conf packaging/timely-cloud/etc/systemd/system/getty@tty1.service.d/override.conf packaging/timely-cloud/lib/systemd/system/timely-banner.service
+          chmod 0755 packaging/timelyve/DEBIAN/p* packaging/timelyve/usr/lib/timelyve/* packaging/timelyve/usr/sbin/timely-banner packaging/timelyve/etc/network/if-up.d/timely-banner
+          sed -i 's/\r$//' packaging/timelyve/DEBIAN/p* packaging/timelyve/usr/lib/timelyve/* packaging/timelyve/usr/sbin/timely-banner packaging/timelyve/etc/network/if-up.d/timely-banner packaging/timelyve/etc/sysctl.d/99-timely-console.conf packaging/timelyve/etc/systemd/system/getty@tty1.service.d/override.conf packaging/timelyve/lib/systemd/system/timely-banner.service
 
           CARGO_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -65,16 +65,16 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/timely-cloud/DEBIAN/control
+          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/timelyve/DEBIAN/control
 
-          dpkg-deb --build --root-owner-group packaging/timely-cloud "build/timely-cloud_${VERSION}_amd64.deb"
-          dpkg-deb --info "build/timely-cloud_${VERSION}_amd64.deb"
-          ls -lh target/release/timely-* "build/timely-cloud_${VERSION}_amd64.deb"
+          dpkg-deb --build --root-owner-group packaging/timelyve "build/timelyve_${VERSION}_amd64.deb"
+          dpkg-deb --info "build/timelyve_${VERSION}_amd64.deb"
+          ls -lh target/release/timely-* "build/timelyve_${VERSION}_amd64.deb"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: timely-cloud-artifacts
+          name: timelyve-artifacts
           path: |
             build/*.deb
             build/timely-installer
@@ -103,14 +103,14 @@ jobs:
       - name: Download Rust binaries & .deb
         uses: actions/download-artifact@v4
         with:
-          name: timely-cloud-artifacts
+          name: timelyve-artifacts
           path: build
 
       - name: Build Ultra-Lightweight Native Offline ISO
         shell: bash
         run: |
           VERSION="${{ needs.build-deb.outputs.version }}"
-          DEB_FILE=$(ls build/timely-cloud_*_amd64.deb | head -n1)
+          DEB_FILE=$(ls build/timelyve_*_amd64.deb | head -n1)
           chmod +x installer/build-native-iso.sh build/timely-installer
           sudo bash installer/build-native-iso.sh "$VERSION" "$DEB_FILE" build/timely-installer build
           sudo chown -R "$(id -u):$(id -g)" build
@@ -118,7 +118,7 @@ jobs:
       - name: Upload Native ISO artifact
         uses: actions/upload-artifact@v4
         with:
-          name: timely-cloud-iso
+          name: timelyve-iso
           path: |
             build/*.iso
             build/SHA256SUMS
@@ -158,8 +158,8 @@ jobs:
             echo ""
             echo ""
             echo "### Artifacts"
-            echo "- \`timely-cloud_${{ needs.build-deb.outputs.version }}_amd64.deb\` (also published to the official APT repo)"
-            echo "- \`timely-cloud-${{ needs.build-deb.outputs.version }}-amd64.iso\` (offline SquashFS installer)"
+            echo "- \`timelyve_${{ needs.build-deb.outputs.version }}_amd64.deb\` (also published to the official APT repo)"
+            echo "- \`timelyve-${{ needs.build-deb.outputs.version }}-amd64.iso\` (offline SquashFS installer)"
             echo "- \`SHA256SUMS\`"
           } > build/RELEASE_NOTES.md
 
@@ -186,7 +186,7 @@ jobs:
       - name: Download built .deb package
         uses: actions/download-artifact@v4
         with:
-          name: timely-cloud-artifacts
+          name: timelyve-artifacts
           path: build
 
       - name: Build Debian APT repository index (flat repo)
@@ -195,7 +195,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y dpkg-dev apt-utils
           mkdir -p apt-site/apt
-          cp build/timely-cloud_*_amd64.deb apt-site/apt/
+          cp build/timelyve_*_amd64.deb apt-site/apt/
           (
             cd apt-site/apt
             dpkg-scanpackages -m . /dev/null > Packages

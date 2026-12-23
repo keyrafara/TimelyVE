@@ -1,5 +1,5 @@
 #!/bin/sh
-# Timely Cloud management-bridge network self-heal (ISO + .deb installs).
+# TimelyVE management-bridge network self-heal (ISO + .deb installs).
 #
 # Two failure modes this fixes, both seen on Hyper-V Default Switch:
 #  1. vmbr0 gets a random locally-administered MAC instead of the NIC
