@@ -3220,18 +3220,10 @@ pub fn clone_container_opts(
             .lines()
             .filter(|l| {
                 let t = l.trim();
-                let is_net_reset = (1..=7).any(|i| {
-                    t.starts_with(&format!("lxc.net.{i}.hwaddr"))
-                        || t.starts_with(&format!("lxc.net.{i}.veth.pair"))
-                });
                 t != "# timely-template"
                     && t != "# timely-protection: 1"
-                    && !t.starts_with("# timely-ctid:")
-                    && !t.starts_with("lxc.net.0.veth.pair")
-                    && !t.starts_with("lxc.net.0.hwaddr")
                     && !t.starts_with("lxc.uts.name")
                     && !t.starts_with("lxc.rootfs.path")
-                    && !is_net_reset
             })
             .map(String::from)
             .collect();
@@ -3491,6 +3483,7 @@ fn use_known_environment_key(lines: &mut [String]) -> bool {
 /// Repairs what LXC cannot read in an existing config, e.g. one that a version
 /// up to timely-cloud 1.0.9 has saved or that comes from a backup or snapshot of that time.
 fn repair_ct_config(name: &str) {
+    let _lock = crate::state::lock();
     let path = format!("/var/lib/lxc/{name}/config");
     let Ok(raw) = fs::read_to_string(&path) else { return };
     let mut lines: Vec<String> = raw.lines().map(String::from).collect();
