@@ -349,7 +349,7 @@ export async function handleNodeClick(e, ctx) {
       return true;
     }
     if (e.target.id === "apply-net-btn") {
-      try { await api("/network/apply", "POST"); flash("Network configuration applied (ifreload -a)."); await refreshAll(); }
+      try { const r = await api("/network/apply", "POST"); flash(r.guests_without_network?.length ? r.message : "Network configuration applied (ifreload -a).", Boolean(r.guests_without_network?.length)); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
       return true;
     }

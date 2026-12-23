@@ -896,7 +896,17 @@ pub fn delete_interface(name: &str) -> Result<(), String> {
     crate::state::save_text(NET_STAGED, &format!("{}\n", out.join("\n"))).map_err(|e| e.to_string())
 }
 
-pub fn apply_network() -> Result<(), String> {
+/// Returns the guests whose bridge the change took away.
+pub fn apply_network() -> Result<Vec<String>, String> {
+    let (res, lost) = crate::guest_ports::across(reload_network);
+    match res {
+        Ok(()) => Ok(lost),
+        Err(e) if lost.is_empty() => Err(e),
+        Err(e) => Err(format!("{e}. These guests have lost their bridge: {}", lost.join(", "))),
+    }
+}
+
+fn reload_network() -> Result<(), String> {
     let bak_path = "/etc/network/interfaces.timely.bak";
     let had_bak = if std::path::Path::new(NET_STAGED).exists() {
         let backed = std::path::Path::new(NET_ACTIVE).exists() && fs::copy(NET_ACTIVE, bak_path).is_ok();
