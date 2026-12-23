@@ -5,6 +5,8 @@
 # slimmed: no ZFS DKMS compile, no X/Chromium kiosk (TUI installer on tty1).
 # Usage: build-timely-iso.sh [version] [deb-path] [installer-bin] [out-dir]
 set -euo pipefail
+# shellcheck source=installer/image-secrets.sh
+. "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
 
 VERSION="${1:-1.0.4+timely}"
 DEB_PATH="${2:-build/timely-cloud_${VERSION}_amd64.deb}"
@@ -135,9 +137,6 @@ export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 apt-get install -y /tmp/timely-cloud.deb
 rm -f /tmp/timely-cloud.deb
-# Fresh installs get their admin.conf + TLS from the installer/first boot,
-# not baked into the image.
-rm -f /etc/cero-ve/admin.conf /etc/cero-ve/tls/cert.pem /etc/cero-ve/tls/key.pem
 # First-boot: generate a per-machine TLS cert (never baked into the image)
 # and refresh the console banner with the real IP, before the panel starts.
 cat > /usr/local/sbin/timely-firstboot <<'FB'
@@ -187,7 +186,9 @@ umount_chroot "$BASE_ROOT"
 rm -f "${BASE_ROOT}/etc/resolv.conf" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-proxy" "${BASE_ROOT}/etc/apt/apt.conf.d/99build-sandbox"
 
 echo "=== [2/4] Compressing base image ==="
+scrub_image_secrets "$BASE_ROOT"
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_secrets "${ISO_ROOT}/live/cero-ve-base.squashfs"
 rm -rf "$BASE_ROOT" || true
 
 echo "=== [3/4] Bootstrapping live installer environment ==="
@@ -241,7 +242,9 @@ EOF
 rm -f "${LIVE_ROOT}/etc/resolv.conf" "${LIVE_ROOT}/etc/apt/apt.conf.d/99build-proxy" "${LIVE_ROOT}/etc/apt/apt.conf.d/99build-sandbox"
 cp "${LIVE_ROOT}"/boot/vmlinuz-* "${ISO_ROOT}/live/vmlinuz"
 cp "${LIVE_ROOT}"/boot/initrd.img-* "${ISO_ROOT}/live/initrd.img"
+scrub_image_secrets "$LIVE_ROOT"
 mksquashfs "$LIVE_ROOT" "${ISO_ROOT}/live/filesystem.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_secrets "${ISO_ROOT}/live/filesystem.squashfs"
 rm -rf "$LIVE_ROOT" || true
 
 echo "=== [4/4] Building hybrid BIOS+UEFI ISO ==="

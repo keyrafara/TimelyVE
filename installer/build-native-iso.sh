@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=installer/image-secrets.sh
+. "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
 
 # TimelyVE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
 VERSION="${1:-0.2.0}"
@@ -117,7 +119,9 @@ CHROOT_CERO
 umount_chroot "$BASE_ROOT"
 
 echo "=== [2/4] Compressing Ultra-Lightweight Base Image ==="
+scrub_image_secrets "$BASE_ROOT"
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/live/cero-ve-base.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_secrets "${ISO_ROOT}/live/cero-ve-base.squashfs"
 rm -rf "$BASE_ROOT"
 
 echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI Installer) ==="
@@ -193,7 +197,9 @@ EOF
 cp "${LIVE_ROOT}"/boot/vmlinuz-* "${ISO_ROOT}/live/vmlinuz"
 cp "${LIVE_ROOT}"/boot/initrd.img-* "${ISO_ROOT}/live/initrd.img"
 
+scrub_image_secrets "$LIVE_ROOT"
 mksquashfs "$LIVE_ROOT" "${ISO_ROOT}/live/filesystem.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_secrets "${ISO_ROOT}/live/filesystem.squashfs"
 rm -rf "$LIVE_ROOT"
 
 echo "=== [4/4] Building Hybrid BIOS+UEFI Bootable ISO ==="
