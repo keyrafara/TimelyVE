@@ -1691,7 +1691,7 @@ pub fn create_user(req: CreateUserRequest) -> Result<(UserView, Option<String>, 
         totp_secret: totp_secret.clone(),
         recovery_codes: stored_recovery,
     };
-    // Versions up to 1.0.9 left these behind when a user was removed.
+    // Versions up to timely-cloud 1.0.9 left these behind when a user was removed.
     drop_user_keys(&username)?;
     list.push(rec.clone());
     save_users(&list)?;

@@ -92,8 +92,6 @@ fn dns_servers_csv(resolv_conf: &str) -> String {
     if ips.is_empty() { "1.1.1.1,8.8.8.8".into() } else { ips.join(",") }
 }
 
-/// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
-/// and DHCP-only dnsmasq (`--port=0`) are active for NAT containers.
 /// Interfaces with a default route, from the text of /proc/net/route.
 fn default_route_interfaces(table: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -136,6 +134,8 @@ pub fn keep_nat_forwarding() {
     }
 }
 
+/// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
+/// and DHCP-only dnsmasq (`--port=0`) are active for NAT containers.
 pub fn ensure_nat_bridge() -> Result<(), String> {
     let bridge = nat_bridge();
     let bridge = bridge.as_str();

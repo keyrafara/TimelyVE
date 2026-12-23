@@ -2727,7 +2727,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     cmd.args([
         "-name", &safe_vm_name,
         // Guest Host identity: fastfetch/DMI shows "Host: TimelyVE"
-        "-smbios", "type=0,vendor=Timely,version=1.0.4",
+        "-smbios", "type=0,vendor=Timely,version=1.0.0",
         "-smbios", "type=1,manufacturer=Timely,product=TimelyVE,family=TimelyVE",
         "-smbios", "type=2,manufacturer=Timely,product=TimelyVE",
         "-machine", &machine_arg,
@@ -4357,7 +4357,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
     if !disk.exists() {
         return Err(format!("Disk for VM {id} not found"));
     }
-    // From the disk itself: up to 1.0.9 the config could grow without the disk,
+    // From the disk itself: up to timely-cloud 1.0.9 the config could grow without the disk,
     // and a size below the real one would cut off data.
     const GIB: u64 = 1024 * 1024 * 1024;
     let new_bytes = image_virtual_bytes(&disk)?.saturating_add(add * GIB);
@@ -4497,7 +4497,7 @@ mod tests {
         };
         let hello = "{\"QMP\": {}}\n{\"return\": {}}\n";
         assert_eq!(talk(&format!("{hello}{{\"event\": \"RESUME\"}}\n{{\"return\": {{}}}}\n")), (Ok(serde_json::json!({})), 2));
-        // Only the first command was answered: 1.0.9 took this for success.
+        // Only the first command was answered: timely-cloud 1.0.9 took this for success.
         assert!(talk(hello).0.is_err());
         let (res, _) = talk(&format!("{hello}{{\"error\": {{\"desc\": \"no space\"}}}}\n"));
         assert_eq!(res.unwrap_err(), "no space");

@@ -2,7 +2,7 @@
 //!
 //! Container settings that LXC has no key for live in comments such as
 //! `# timely-ctid: 105`. The same comments with another word in front come
-//! from 1.0.5 or older: ignoring them would silently lose the ID, the
+//! from timely-cloud 1.0.5 or older: ignoring them would silently lose the ID, the
 //! protection flag or the network mode, so the operation is refused. Only release
 //! 1.0.6 converts them.
 
@@ -36,7 +36,7 @@ pub fn foreign_prefix(cfg: &str) -> Option<&str> {
 }
 
 fn refusal(what: &str) -> String {
-    format!("{what} was written by version 1.0.5 or older and cannot be used here; nothing was changed. Only version 1.0.6 can restore or convert it")
+    format!("{what} was written by timely-cloud 1.0.5 or older and cannot be used here; nothing was changed. Only timely-cloud 1.0.6 can restore or convert it")
 }
 
 /// Container settings (LXC config or `pct.conf`), when they are in the current form.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the TimelyVE .deb. Up to 1.0.10 the package was called timely-cloud.
+# Build the TimelyVE .deb. Before 1.0.0 the package was called timely-cloud.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,22 +21,16 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * TimelyVE release.
-  * The product and the package are called TimelyVE and timelyve. Installing
-    this package replaces timely-cloud; guests, data and settings stay.
-  * Console: the terminal fills its view, full-screen programs work and are
-    still there after opening it again, special characters arrive intact.
-  * Hosts without a hwaddress line for vmbr0 no longer lose their gateway
-    shortly after boot.
-  * The migration from the names used up to 1.0.5 is removed. Servers with
-    1.0.5 or older have to install 1.0.6 first; this version refuses them.
-  * Container backups made before the upgrade to 1.0.6 are refused; only
-    1.0.6 can restore them.
-  * Restarting the HA service no longer ends VMs it started.
-  * WebAuthn/FIDO2 + two-step TFA login, SPICE ticket proxy, ESXi import,
-    PBS jobs, CA pinning, LDAP/AD sync, PVE9 API batch 12.
-  * TimelyVE UI/brand, verified scheduled backups, node-power
-    type-name confirmation, guest IP/CGNAT rows, first-boot SSH on CT.
+  * First release under the name TimelyVE. The package timelyve replaces
+    timely-cloud 1.0.6 to 1.0.9; guests, data and settings stay.
+  * Saving the network settings of a container keeps its config readable;
+    configs damaged by earlier versions are repaired.
+  * Guests behind NAT keep their network on hosts whose vmbr0 uses DHCP.
+  * Disks of running VMs are really resized.
+  * Permissions, HA, schedules and tokens go with a removed guest or user.
+  * Settings are saved in one step and never over a damaged file.
+  * Consoles fill their view and full-screen programs work in them.
+  * Users with access to single guests see no data of the host.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

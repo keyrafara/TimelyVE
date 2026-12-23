@@ -3409,7 +3409,7 @@ fn put_net_types_first(lines: &mut Vec<String>) -> bool {
     changed
 }
 
-/// Versions up to 1.0.9 wrote variables under a key that LXC 5 and 6 do not
+/// Up to timely-cloud 1.0.9 the panel wrote variables under a key that LXC 5 and 6 do not
 /// know, and refuse to read the config for.
 fn use_known_environment_key(lines: &mut [String]) -> bool {
     let mut changed = false;
@@ -3425,7 +3425,7 @@ fn use_known_environment_key(lines: &mut [String]) -> bool {
 }
 
 /// Repairs what LXC cannot read in an existing config, e.g. one that a version
-/// up to 1.0.9 has saved or that comes from a backup or snapshot of that time.
+/// up to timely-cloud 1.0.9 has saved or that comes from a backup or snapshot of that time.
 fn repair_ct_config(name: &str) {
     let path = format!("/var/lib/lxc/{name}/config");
     let Ok(raw) = fs::read_to_string(&path) else { return };
@@ -4878,7 +4878,7 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
             let changed = put_net_types_first(&mut lines);
             (changed, lines.join("\n"))
         };
-        // As saved by 1.0.9, with a second interface that is in order.
+        // As saved by timely-cloud 1.0.9, with a second interface that is in order.
         let broken = "lxc.uts.name = a\nlxc.net.0.ipv4.address = 10.0.0.2/24\nlxc.net.0.veth.pair = veth100i0\n# x\nlxc.net.1.type = veth\nlxc.net.1.link = b\nlxc.net.0.type = veth\nlxc.net.0.link = vmbr1";
         let good = "lxc.uts.name = a\nlxc.net.0.type = veth\nlxc.net.0.ipv4.address = 10.0.0.2/24\nlxc.net.0.veth.pair = veth100i0\n# x\nlxc.net.1.type = veth\nlxc.net.1.link = b\nlxc.net.0.link = vmbr1";
         assert_eq!(fix(broken), (true, good.to_string()));

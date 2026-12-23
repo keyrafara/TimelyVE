@@ -1,21 +1,22 @@
 #!/bin/sh
-# Up to 1.0.5 the panel had another package name and other paths. This version
+# Up to timely-cloud 1.0.5 the panel had another package name and other paths. This version
 # cannot move such a server: it would start empty beside the existing guests.
-# Release 1.0.6 can, so ask for that one before anything is changed.
+# timely-cloud 1.0.6 can, so ask for that one before anything is changed.
 set -e
 [ "$1" = install ] || [ "$1" = upgrade ] || exit 0
 
 stop() {
   echo "timelyve: $1" >&2
   echo "This version cannot take over such a server. Nothing was changed." >&2
-  echo "Install 1.0.6+timely first, it moves the server to the current names." >&2
-  echo "Then install this version. https://github.com/keyrafara/TimelyVE/releases" >&2
+  echo "Install timely-cloud 1.0.6 first, it moves the server to the current names." >&2
+  echo "Then install this version. timely-cloud 1.0.6 is no longer listed, ask for" >&2
+  echo "it on https://github.com/keyrafara/TimelyVE/issues" >&2
   exit 1
 }
 
 # A file the earlier package has as well.
 owner="$(dpkg -S /usr/sbin/timely-dhcp 2>/dev/null | cut -d: -f1 | head -n1)" || true
-# Up to 1.0.10 the package was called timely-cloud; it has the same data.
+# Before 1.0.0 the package was called timely-cloud; it has the same data.
 if [ -n "$owner" ] && [ "$owner" != timelyve ] && [ "$owner" != timely-cloud ]; then
   stop "the package '$owner', an earlier version of this panel, is installed."
 fi
