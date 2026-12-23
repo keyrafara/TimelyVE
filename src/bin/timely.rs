@@ -195,6 +195,7 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         Some("delete") => {
             let id = parse_id(args.get(1))?;
             delete_vm(id)?;
+            timely_core::forget::guest(&timely_core::forget::GuestRef::Vm(id));
             println!("Deleted VM {id}");
             Ok(())
         }
@@ -346,7 +347,11 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
         Some(act @ ("start" | "stop" | "reboot" | "restart" | "kill" | "destroy" | "delete")) => {
             let name = args.get(1).ok_or("Missing container name")?;
             let real_act = match act { "delete" => "destroy", "restart" => "reboot", a => a };
+            let ctid = timely_core::lxc::ct_id(name);
             container_action(name, real_act)?;
+            if real_act == "destroy" {
+                timely_core::forget::guest(&timely_core::forget::GuestRef::Ct(name.clone(), ctid));
+            }
             println!("CT '{name}' {real_act} ok");
             Ok(())
         }

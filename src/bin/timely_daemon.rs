@@ -57,6 +57,7 @@ use timely_core::cluster::{
     UpsertHaAffinityRequest, UpsertHaGroupRequest, UpsertHaRequest,
 };
 use timely_core::console::{has_visible_text, ConsoleHistory, Utf8Stream};
+use timely_core::forget::GuestRef;
 use timely_core::esxi::{
     delete_esxi_source, import_esxi_vm, list_esxi_sources, list_esxi_vms, upsert_esxi_source,
     ImportEsxiVmRequest, UpsertEsxiSourceRequest,
@@ -3235,6 +3236,7 @@ async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
         if let Some((name, ip)) = vm_guest {
             let _ = tokio::task::spawn_blocking(move || timely_core::nat::delete_rules_for_guest(&name, &ip)).await;
         }
+        let _ = tokio::task::spawn_blocking(move || timely_core::forget::guest(&GuestRef::Vm(id))).await;
     }
     state.tasks.record_instant("vm-delete", &format!("vm-{id}"), &res).await;
     match res {
@@ -3605,7 +3607,12 @@ async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((
     if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), need_priv).await {
         return e.into_response();
     }
+    let ctid = if action == "destroy" { timely_core::lxc::ct_id(&name) } else { None };
     let res = container_action(&name, &action);
+    if action == "destroy" && res.is_ok() {
+        let name = name.clone();
+        let _ = tokio::task::spawn_blocking(move || timely_core::forget::guest(&GuestRef::Ct(name, ctid))).await;
+    }
     state.tasks.record_instant(&format!("ct-{action}"), &name, &res).await;
     match res {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
@@ -5739,6 +5746,12 @@ async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Js
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let res = proxy_peer_api(&req.node, &req.method, &req.path, req.body, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await;
     record_audit(&info.username, "peer-proxy", &format!("{}:{}", req.node, req.path), res.is_ok(), &req.method);
+    if res.is_ok() {
+        // This node may be the one that hands the settings to the others.
+        if let Some(guest) = GuestRef::removed_by(&method_upper, &req.path) {
+            let _ = tokio::task::spawn_blocking(move || timely_core::forget::guest(&guest)).await;
+        }
+    }
     match res {
         Ok(val) => Json(val).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),

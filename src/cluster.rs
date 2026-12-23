@@ -763,6 +763,30 @@ pub fn delete_ha_resource(vmid: u32) -> Result<Vec<HaResource>, String> {
     Ok(list)
 }
 
+/// Remove a guest from HA and from the affinity rules.
+pub fn forget_ha_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    use crate::forget::GuestRef;
+    let mut list = list_ha_resources();
+    let before = list.len();
+    list.retain(|r| match guest {
+        GuestRef::Vm(id) => r.resource_type == "ct" || r.vmid != *id,
+        GuestRef::Ct(name, id) => r.resource_type != "ct" || (r.ct_name != *name && Some(r.vmid) != *id),
+    });
+    if list.len() != before {
+        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        fs::write(ha_path(), json).map_err(|e| e.to_string())?;
+    }
+    let mut rules = list_ha_affinity();
+    let before: usize = rules.iter().map(|r| r.resources.len()).sum();
+    rules.iter_mut().for_each(|r| r.resources.retain(|s| !guest.has_scope(s)));
+    if rules.iter().map(|r| r.resources.len()).sum::<usize>() != before {
+        rules.retain(|r| !r.resources.is_empty());
+        let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
+        fs::write(ha_affinity_path(), json).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Background HA watchdog: checks cluster quorum, optionally pets /dev/watchdog (softdog),
 /// enforces HA Groups + PVE 9 Affinity Rules + CRS load-aware peer selection,
 /// auto-restarts local HA VMs & LXC CTs, and performs cross-node failover for dead peers.

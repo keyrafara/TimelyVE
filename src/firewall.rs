@@ -246,6 +246,27 @@ pub fn delete_rule(id: u32) -> Result<Vec<FirewallRule>, String> {
     Ok(rules)
 }
 
+/// Remove the rules and options of a guest.
+pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let mut rules = list_rules();
+    let mut options = list_all_guest_fw_options();
+    let before = (rules.len(), options.len());
+    rules.retain(|r| !guest.has_scope(&r.scope));
+    options.retain(|scope, _| !guest.has_scope(scope));
+    if rules.len() != before.0 {
+        let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
+        fs::write(fw_path(), json).map_err(|e| e.to_string())?;
+    }
+    if options.len() != before.1 {
+        let json = serde_json::to_string_pretty(&options).map_err(|e| e.to_string())?;
+        fs::write(guest_fw_options_path(), json).map_err(|e| e.to_string())?;
+    }
+    if (rules.len(), options.len()) != before && get_fw_options().enabled {
+        apply_nftables()?;
+    }
+    Ok(())
+}
+
 pub fn update_rule(id: u32, req: UpdateFirewallRuleRequest) -> Result<Vec<FirewallRule>, String> {
     ensure_dirs()?;
     let mut rules = list_rules();
