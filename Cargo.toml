@@ -1,6 +1,6 @@
 [package]
 name = "cero-ve"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "TimelyVE: Timely Cloud multi-daemon 100% Rust hypervisor panel on Debian 13 / Ubuntu"
