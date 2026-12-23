@@ -1,6 +1,9 @@
 use std::env;
 use std::process::{Command, ExitCode};
 
+use timely_core::busy;
+use timely_core::forget::GuestRef;
+use timely_core::new_guest::take_notes;
 use timely_core::auth::list_audit_log;
 use timely_core::backup::{
     create_ct_backup, create_vm_backup, encrypt_new_backup, list_backups, list_schedules, restore_backup_opts,
@@ -117,6 +120,24 @@ async fn main() -> ExitCode {
     }
 }
 
+/// The same lock that the panel and HA take.
+async fn lock_guest(guest: &GuestRef, what: &str, beside_backup: bool) -> Result<Option<busy::GuestLock>, String> {
+    busy::begin_or_wait(guest, what, beside_backup).await
+}
+
+async fn follow_in_ha(guest: &GuestRef, start: bool) {
+    if let Some(note) = timely_core::cluster::follow_power_action(guest, start).await {
+        println!("{note}");
+    }
+}
+
+fn refuse_running(name: &str, running: bool, args: &[String]) -> Result<(), String> {
+    if running && !args.iter().any(|a| a == "--force") {
+        return Err(format!("{name} is running. Stop it first, or remove it with --force"));
+    }
+    Ok(())
+}
+
 async fn handle_vm(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
@@ -131,30 +152,37 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         }
         Some("start") => {
             let id = parse_id(args.get(1))?;
+            let guest = GuestRef::Vm(id);
+            let _lock = lock_guest(&guest, "a start", true).await?;
+            follow_in_ha(&guest, true).await;
             start_vm(id)?;
             println!("Started VM {id}");
             Ok(())
         }
         Some("stop") => {
             let id = parse_id(args.get(1))?;
+            follow_in_ha(&GuestRef::Vm(id), false).await;
             stop_vm(id, true)?;
             println!("Stopped VM {id}");
             Ok(())
         }
         Some("shutdown") => {
             let id = parse_id(args.get(1))?;
+            follow_in_ha(&GuestRef::Vm(id), false).await;
             qmp_shutdown(id).await?;
             println!("Sent ACPI shutdown to VM {id}");
             Ok(())
         }
         Some(act @ ("pause" | "resume" | "reset" | "hibernate")) => {
             let id = parse_id(args.get(1))?;
+            let _lock = if act == "hibernate" { lock_guest(&GuestRef::Vm(id), "hibernation", false).await? } else { None };
             println!("{}", qmp_simple_action(id, act).await?);
             Ok(())
         }
         Some("move-disk") => {
             let id = parse_id(args.get(1))?;
             let dst = args.get(2).ok_or("Usage: timely vm move-disk <vmid> <storage>")?;
+            let _lock = lock_guest(&GuestRef::Vm(id), "a disk move", false).await?;
             println!("{}", move_vm_disk(id, dst)?);
             Ok(())
         }
@@ -194,14 +222,18 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         }
         Some("delete") => {
             let id = parse_id(args.get(1))?;
+            let guest = GuestRef::Vm(id);
+            let _lock = lock_guest(&guest, "a removal", false).await?;
+            refuse_running(&format!("VM {id}"), timely_core::kvm::read_running_pid(id).is_some(), args)?;
             delete_vm(id)?;
-            timely_core::forget::guest(&timely_core::forget::GuestRef::Vm(id));
+            timely_core::forget::guest(&guest);
             println!("Deleted VM {id}");
             Ok(())
         }
         Some("snapshot") => {
             let id = parse_id(args.get(1))?;
             let snap = args.get(2).ok_or("Usage: timely vm snapshot <vmid> <snapname>")?;
+            let _lock = lock_guest(&GuestRef::Vm(id), "a snapshot", false).await?;
             create_snapshot(id, snap)?;
             println!("Created snapshot '{snap}' on VM {id}");
             Ok(())
@@ -210,19 +242,22 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             let id = parse_id(args.get(1))?;
             let new_name = args.get(2).ok_or("Usage: timely vm clone <vmid> <new_name> [target_vmid]")?;
             let tid = args.get(3).and_then(|s| s.parse::<u32>().ok());
+            let _lock = lock_guest(&GuestRef::Vm(id), "a clone", false).await?;
             let v = clone_vm(id, new_name, tid)?;
-            println!("Cloned VM {id} -> {} ({})", v.config.id, v.config.name);
+            println!("Cloned VM {id} -> {} ({}){}", v.config.id, v.config.name, take_notes(&GuestRef::Vm(v.config.id)));
             Ok(())
         }
         Some("migrate") => {
             let id = parse_id(args.get(1))?;
             let node = args.get(2).ok_or("Usage: timely vm migrate <vmid> <node> [--online]")?;
             let online = args.iter().any(|a| a == "--online");
+            let _lock = lock_guest(&GuestRef::Vm(id), "a migration", false).await?;
             println!("{}", migrate_vm_to_peer(id, node, online).await?);
             Ok(())
         }
         Some("backup") => {
             let id = parse_id(args.get(1))?;
+            let _lock = lock_guest(&GuestRef::Vm(id), "a backup", false).await?;
             let f = encrypt_new_backup(None, create_vm_backup(id).await?).await?;
             println!("Created backup: {f}");
             Ok(())
@@ -347,10 +382,21 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
         Some(act @ ("start" | "stop" | "reboot" | "restart" | "kill" | "destroy" | "delete")) => {
             let name = args.get(1).ok_or("Missing container name")?;
             let real_act = match act { "delete" => "destroy", "restart" => "reboot", a => a };
-            let ctid = timely_core::lxc::ct_id(name);
+            let guest = GuestRef::Ct(name.clone(), timely_core::lxc::ct_id(name));
+            let _lock = match real_act {
+                "destroy" => lock_guest(&guest, "a removal", false).await?,
+                "start" | "reboot" => lock_guest(&guest, "a start", true).await?,
+                _ => None,
+            };
+            match real_act {
+                "start" => follow_in_ha(&guest, true).await,
+                "stop" | "kill" => follow_in_ha(&guest, false).await,
+                "destroy" => refuse_running(&format!("CT {name}"), timely_core::lxc::is_ct_running_live(name), args)?,
+                _ => {}
+            }
             container_action(name, real_act)?;
             if real_act == "destroy" {
-                timely_core::forget::guest(&timely_core::forget::GuestRef::Ct(name.clone(), ctid));
+                timely_core::forget::guest(&guest);
             }
             println!("CT '{name}' {real_act} ok");
             Ok(())
@@ -366,17 +412,20 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
                 }
                 Some("delete") => {
                     let sid = args.get(3).ok_or("Usage: timely ct snapshot <name> delete <snap>")?;
+                    let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "the removal of a snapshot", false).await?;
                     delete_ct_snapshot(name, sid)?;
                     println!("Deleted snapshot '{sid}' on CT '{name}'");
                     Ok(())
                 }
                 Some("create") => {
                     let sid = args.get(3).map(String::as_str);
+                    let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "a snapshot", false).await?;
                     create_ct_snapshot_named(name, sid)?;
                     println!("Created snapshot on CT '{name}'");
                     Ok(())
                 }
                 Some(sid) => {
+                    let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "a snapshot", false).await?;
                     create_ct_snapshot_named(name, Some(sid))?;
                     println!("Created snapshot '{sid}' on CT '{name}'");
                     Ok(())
@@ -400,23 +449,27 @@ async fn handle_ct(args: &[String]) -> Result<(), String> {
                 .get(2)
                 .and_then(|s| s.trim_start_matches('+').parse().ok())
                 .ok_or("Invalid GB value")?;
+            let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "a disk resize", false).await?;
             println!("{}", resize_ct_disk(name, gb)?);
             Ok(())
         }
         Some("clone") => {
             let src = args.get(1).ok_or("Usage: timely ct clone <src> <dst>")?;
             let dst = args.get(2).ok_or("Usage: timely ct clone <src> <dst>")?;
-            println!("{}", clone_container(src, dst)?);
+            let _lock = lock_guest(&GuestRef::Ct(src.clone(), None), "a clone", false).await?;
+            println!("{}{}", clone_container(src, dst)?, take_notes(&GuestRef::Ct(dst.clone(), None)));
             Ok(())
         }
         Some("migrate") => {
             let name = args.get(1).ok_or("Usage: timely ct migrate <name> <node>")?;
             let node = args.get(2).ok_or("Usage: timely ct migrate <name> <node>")?;
+            let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "a migration", false).await?;
             println!("{}", migrate_ct_to_peer(name, node, true).await?);
             Ok(())
         }
         Some("backup") => {
             let name = args.get(1).ok_or("Missing container name")?;
+            let _lock = lock_guest(&GuestRef::Ct(name.clone(), None), "a backup", false).await?;
             let f = encrypt_new_backup(None, create_ct_backup(name).await?).await?;
             println!("Created CT backup: {f}");
             Ok(())

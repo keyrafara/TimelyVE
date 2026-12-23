@@ -57,6 +57,7 @@ use timely_core::cluster::{
     UpsertHaAffinityRequest, UpsertHaGroupRequest, UpsertHaRequest,
 };
 use timely_core::console::{has_visible_text, ConsoleHistory, Utf8Stream};
+use timely_core::busy;
 use timely_core::forget::GuestRef;
 use timely_core::esxi::{
     delete_esxi_source, import_esxi_vm, list_esxi_sources, list_esxi_vms, upsert_esxi_source,
@@ -841,6 +842,7 @@ async fn main() {
         .route("/api/v1/storage/volumes/{name}", delete(api_delete_orphan_volume))
         .route("/api/v1/storage/snippets", get(api_list_snippets).post(api_save_snippet))
         .route("/api/v1/storage/snippets/{name}", get(api_read_snippet).delete(api_delete_snippet))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), one_operation_per_guest))
         .layer(axum::middleware::from_fn(|req: axum::extract::Request, next: axum::middleware::Next| timely_core::tasks::with_acting_user(next.run(req))))
         .layer(axum::middleware::from_fn(security_middleware))
         .with_state(state);
@@ -1114,6 +1116,27 @@ fn peer_host_by_name(node_name: &str) -> Result<String, String> {
         return Err(format!("Peer node '{node_name}' has invalid endpoint"));
     }
     Ok(host)
+}
+
+/// Hold the lock of a guest while a request works on it.
+async fn one_operation_per_guest(State(state): State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let Some((guest, what, beside_backup)) = busy::of_request(req.method().as_str(), req.uri().path()) else {
+        return next.run(req).await;
+    };
+    match busy::begin_or_wait(&guest, what, beside_backup).await {
+        Ok(_lock) => next.run(req).await,
+        Err(e) => {
+            // Only for those who may see the guest.
+            let object = match &guest {
+                GuestRef::Vm(id) => format!("/vms/{id}"),
+                GuestRef::Ct(name, _) => format!("/cts/{name}"),
+            };
+            match require_priv(&state, req.headers(), &object, "VM.Audit").await {
+                Ok(_) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+                Err(denied) => denied.into_response(),
+            }
+        }
+    }
 }
 
 /// For what concerns the whole host: hardware, logs, services, addresses.
@@ -3474,15 +3497,20 @@ async fn api_backup_vm(
     if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
+    let mode = q.mode.unwrap_or_else(|| "snapshot".into());
+    let lock = match busy::begin(&GuestRef::Vm(id), timely_core::backup::backup_label(&mode)) {
+        Ok(lock) => lock,
+        Err(e) => return (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+    };
     let tasks = state.tasks.clone();
     let tid = tasks.start("backup", &format!("vm-{id}")).await;
     let st = q.storage;
     let comp = q.compression.unwrap_or_else(|| "zstd".into());
-    let mode = q.mode.unwrap_or_else(|| "snapshot".into());
     let tid_ret = tid.clone();
     let tid_h = tid.clone();
     let tasks_h = tasks.clone();
     let jh = tokio::spawn(async move {
+        let _lock = lock;
         match async { encrypt_new_backup(st.as_deref(), create_vm_backup_opts(id, st.as_deref(), &comp, &mode).await?).await }.await {
             Ok(archive) => tasks.finish(&tid, true, format!("Created {archive} ({mode})")).await,
             Err(e) => tasks.finish(&tid, false, e).await,
@@ -5410,6 +5438,10 @@ async fn api_backup_ct(
     }
     let comp = q.compression.unwrap_or_else(|| "zstd".into());
     let mode = q.mode.unwrap_or_else(|| "snapshot".into());
+    let _lock = match busy::begin(&GuestRef::Ct(name.clone(), None), timely_core::backup::backup_label(&mode)) {
+        Ok(lock) => lock,
+        Err(e) => return (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+    };
     let was_running = mode == "stop"
         && list_containers()
             .unwrap_or_default()
@@ -5500,7 +5532,7 @@ async fn api_rollback_ct_snap(
         .unwrap_or_else(|e| Err(format!("ct-rollback panicked: {e}")));
     state
         .tasks
-        .record_instant("ct-rollback", &format!("ct/{name}@{snap}"), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
+        .record_result("ct-rollback", &format!("ct/{name}@{snap}"), &res)
         .await;
     match res {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
@@ -5862,6 +5894,14 @@ struct BulkClusterRequest {
     target_node: Option<String>,
 }
 
+async fn bulk_lock(guest: &GuestRef, action: &str) -> Result<Option<busy::GuestLock>, String> {
+    match action {
+        "start" => busy::begin_or_wait(guest, "a start", true).await,
+        "migrate" => busy::begin_or_wait(guest, "a migration", false).await,
+        _ => Ok(None),
+    }
+}
+
 async fn api_cluster_bulk(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5883,7 +5923,7 @@ async fn api_cluster_bulk(
             errs.push(format!("VM {vid}: ACL denied"));
             continue;
         }
-        let guest = GuestRef::Ct(cname.clone(), timely_core::lxc::ct_id(&cname));
+        let guest = GuestRef::Vm(vid);
         let _lock = match bulk_lock(&guest, &act).await {
             Ok(lock) => lock,
             Err(e) => {
@@ -5912,7 +5952,7 @@ async fn api_cluster_bulk(
             errs.push(format!("CT {cname}: ACL denied"));
             continue;
         }
-        let guest = GuestRef::Vm(vid);
+        let guest = GuestRef::Ct(cname.clone(), timely_core::lxc::ct_id(&cname));
         let _lock = match bulk_lock(&guest, &act).await {
             Ok(lock) => lock,
             Err(e) => {
