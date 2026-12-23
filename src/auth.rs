@@ -495,6 +495,7 @@ pub fn sync_realm(
         let mut existing = load_users();
         for u in &users_found {
             if !existing.iter().any(|x| x.username == *u) {
+                drop_user_keys(u)?;
                 let locked_hash = hash_password(&random_hex(24))?;
                 existing.push(UserRecord {
                     username: u.clone(),
@@ -1734,6 +1735,8 @@ pub fn create_user(req: CreateUserRequest) -> Result<(UserView, Option<String>, 
         totp_secret: totp_secret.clone(),
         recovery_codes: stored_recovery,
     };
+    // Versions up to 1.0.9 left these behind when a user was removed.
+    drop_user_keys(&username)?;
     list.push(rec.clone());
     save_users(&list)?;
     Ok((
@@ -1904,9 +1907,76 @@ pub fn delete_user(username: &str) -> Result<(), String> {
     if username == "root" {
         return Err("Cannot delete built-in root user".into());
     }
+    // First what belongs to the user: if this fails, the user is still
+    // there and removing can be repeated.
+    drop_user_keys(username)?;
+    let mut acls = list_acls();
+    let before = acls.len();
+    acls.retain(|a| a.user != username);
+    if acls.len() != before {
+        save_acls(&acls)?;
+    }
+    let mut groups = list_groups();
+    if groups.iter().any(|g| g.members.iter().any(|m| m == username)) {
+        groups.iter_mut().for_each(|g| g.members.retain(|m| m != username));
+        save_groups(&groups)?;
+    }
     let mut list = load_users();
     list.retain(|u| u.username != username);
     save_users(&list)
+}
+
+/// API tokens and passkeys only name the user. Left behind, they would work
+/// again for the next user with that name.
+fn drop_user_keys(username: &str) -> Result<(), String> {
+    let mut tokens = load_tokens();
+    let before = tokens.len();
+    tokens.retain(|t| t.user != username);
+    if tokens.len() != before {
+        save_tokens(&tokens)?;
+    }
+    let mut creds = load_webauthn_creds();
+    let before = creds.len();
+    creds.retain(|c| c.username != username);
+    if creds.len() != before {
+        save_webauthn_creds(&creds)?;
+    }
+    Ok(())
+}
+
+fn save_acls(list: &[AclEntry]) -> Result<(), String> {
+    let _ = fs::create_dir_all("/etc/timely");
+    fs::write(ACL_FILE, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+fn save_groups(list: &[UserGroup]) -> Result<(), String> {
+    let _ = fs::create_dir_all("/etc/timely");
+    fs::write(GROUPS_FILE, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+/// Remove the permissions on a guest and its place in resource pools.
+pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    let mut acls = list_acls();
+    let before = acls.len();
+    acls.retain(|a| !guest.owns_path(&a.path));
+    if acls.len() != before {
+        save_acls(&acls)?;
+    }
+    let mut pools = list_resource_pools();
+    let before = serde_json::to_string(&pools).unwrap_or_default();
+    for pool in &mut pools {
+        match guest {
+            crate::forget::GuestRef::Vm(id) => pool.vms.retain(|v| v != id),
+            crate::forget::GuestRef::Ct(name, _) => pool.cts.retain(|c| c != name),
+        }
+    }
+    if serde_json::to_string(&pools).unwrap_or_default() != before {
+        fs::write(RPOOLS_FILE, serde_json::to_string_pretty(&pools).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn load_tokens() -> Vec<ApiTokenRecord> {

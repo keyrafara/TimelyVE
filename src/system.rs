@@ -295,6 +295,16 @@ pub fn list_notes() -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Remove the notes of a guest, e.g. `vm:100`.
+pub fn forget_note(guest: &str) -> Result<(), String> {
+    for key in [guest.to_string(), format!("timely-notes:{guest}")] {
+        if list_notes().contains_key(&key) {
+            save_note(&key, String::new())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn save_note(key: &str, text: String) -> Result<(), String> {
     if key.len() > 120 {
         return Err("Invalid note key".into());

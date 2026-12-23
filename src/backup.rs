@@ -2751,6 +2751,21 @@ pub fn delete_schedule(id: u64) -> Result<(), String> {
     save_schedules(&list)
 }
 
+/// Remove the schedules that back up only this guest.
+pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    use crate::forget::GuestRef;
+    let mut list = list_schedules();
+    let before = list.len();
+    list.retain(|s| {
+        s.selection_mode != "include"
+            || match guest {
+                GuestRef::Vm(id) => s.target_type != "vm" || s.vmid != Some(*id),
+                GuestRef::Ct(name, _) => s.target_type != "ct" || s.ct_name.as_deref() != Some(name),
+            }
+    });
+    if list.len() == before { Ok(()) } else { save_schedules(&list) }
+}
+
 pub fn schedule_is_due(now: u64, last_run: u64, interval_hours: u64, start_time: &str) -> bool {
     let interval_secs = interval_hours.max(1).saturating_mul(3600);
     let st = start_time.trim();
