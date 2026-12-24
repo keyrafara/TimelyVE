@@ -1,0 +1,14 @@
+[Unit]
+Description=TimelyVE host identity shown to containers
+# Before any container can start, also without the panel. The files come from
+# /usr/lib/tmpfiles.d/timelyve.conf.
+Before=systemd-tmpfiles-setup.service
+
+[Mount]
+What=tmpfs
+Where=/run/timely/dmi
+Type=tmpfs
+Options=size=64k,mode=0755,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target

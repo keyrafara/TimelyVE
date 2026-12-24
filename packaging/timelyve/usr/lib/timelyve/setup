@@ -79,21 +79,7 @@ if [ ! -f /etc/timely/admin.conf ]; then
 fi
 
 # Guest Host identity: every CT shows "Host: TimelyVE" (fastfetch/DMI).
-# The daemon also self-heals this on CT create/start; installing it here
-# covers fresh .deb/.iso installs before the first guest exists.
-mkdir -p /var/lib/timely/dmi
-printf 'TimelyVE\n' > /var/lib/timely/dmi/product_name
-printf 'Timely\n' > /var/lib/timely/dmi/sys_vendor
-printf '\n' > /var/lib/timely/dmi/product_version
-if [ -f /usr/share/lxc/config/common.conf ] && ! grep -q 'timely/dmi/product_name' /usr/share/lxc/config/common.conf; then
-  cat >> /usr/share/lxc/config/common.conf <<'DMI_EOF'
-
-# TimelyVE guest Host identity (managed by TimelyVE)
-lxc.mount.entry = /var/lib/timely/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0
-lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0
-lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0
-DMI_EOF
-fi
+/usr/bin/timely setup guest-identity || true
 
 # Guest networking on a host bridge: bridged frames must not be pushed
 # through iptables FORWARD DROP, and multicast snooping must not eat
@@ -171,6 +157,7 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl enable "$unit.service" || true
   done
   [ "$IS_UBUNTU" -eq 1 ] || systemctl enable timely-banner.service || true
+  systemctl enable run-timely-dmi.mount || true
   if [ ! -s /var/lib/timely/cluster.json ]; then
     systemctl disable corosync.service 2>/dev/null || true
   fi
@@ -181,6 +168,9 @@ if command -v systemctl >/dev/null 2>&1; then
       systemctl stop corosync.service 2>/dev/null || true
     fi
     systemctl daemon-reload || true
+    # The files for containers, on a file system of their own.
+    systemctl start run-timely-dmi.mount || true
+    systemd-tmpfiles --create timelyve.conf || true
     [ "$IS_UBUNTU" -eq 1 ] || /usr/sbin/timely-banner >/dev/null 2>&1 || true
     if [ "${TIMELY_GUESTS_LIVE:-1}" = 1 ]; then
       systemctl start lxcfs.service 2>/dev/null || true

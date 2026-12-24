@@ -1787,21 +1787,50 @@ pub fn shift_dir_uids(root: &Path, offset: u32) {
     let _ = (root, offset);
 }
 
-/// Guest Host identity: every CT shows "Host: TimelyVE" (fastfetch/DMI)
-/// on any host, fresh install or not. Bind-mounts DMI identity files over
-/// /sys/devices/virtual/dmi/id/* via LXC common.conf; idempotent and
-/// self-healing if an lxc package update overwrites common.conf.
+/// Files that containers see instead of the identity of the host, so that
+/// tools show "Host: TimelyVE". They are on a small file system in memory: a
+/// container lists the file system behind every mount, and with files from the
+/// disk that was the whole disk of the host.
+const DMI_DIR: &str = "/run/timely/dmi";
+const DMI_FILES: [(&str, &str); 3] = [("product_name", "TimelyVE\n"), ("sys_vendor", "Timely\n"), ("product_version", "\n")];
+const DMI_COMMENT: &str = "# TimelyVE guest Host identity (managed by TimelyVE)";
+
+/// The settings of all containers with one set of our lines. Lines of earlier
+/// versions go, wherever the files were. `optional`, because a container has
+/// to start also when a file is missing.
+fn with_dmi_lines(text: &str) -> String {
+    let is_old = |line: &str| {
+        let Some((key, value)) = line.split_once('=') else { return false };
+        let mut cols = value.split_whitespace();
+        let (Some(from), Some(to)) = (cols.next(), cols.next()) else { return false };
+        key.trim() == "lxc.mount.entry" && DMI_FILES.iter().any(|(f, _)| from.ends_with(&format!("/dmi/{f}")) && to == format!("sys/devices/virtual/dmi/id/{f}"))
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<&str> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let heading = line.starts_with('#') && line.contains("guest Host identity") && lines.get(i + 1).is_none_or(|next| is_old(next));
+        if !is_old(line) && !heading {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let mut new = format!("{}\n\n{DMI_COMMENT}\n", out.join("\n"));
+    for (f, _) in DMI_FILES {
+        new.push_str(&format!("lxc.mount.entry = {DMI_DIR}/{f} sys/devices/virtual/dmi/id/{f} none bind,ro,create=file,optional 0 0\n"));
+    }
+    new
+}
+
+/// At every start of the daemon and of a container: an update of LXC brings
+/// its own settings back.
 pub fn ensure_guest_dmi() {
-    let dmi_dir = Path::new("/var/lib/timely/dmi");
-    if fs::create_dir_all(dmi_dir).is_err() {
+    if fs::create_dir_all(DMI_DIR).is_err() {
         return;
     }
-    for (file, value) in [
-        ("product_name", "TimelyVE\n"),
-        ("sys_vendor", "Timely\n"),
-        ("product_version", "\n"),
-    ] {
-        let path = dmi_dir.join(file);
+    for (file, value) in DMI_FILES {
+        let path = Path::new(DMI_DIR).join(file);
         if fs::read_to_string(&path).unwrap_or_default() != value {
             let _ = fs::write(&path, value);
         }
@@ -4682,6 +4711,22 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_set_of_identity_lines_replaces_all_earlier_ones() {
+        let line = |dir: &str, f: &str| format!("lxc.mount.entry = {dir}/dmi/{f} sys/devices/virtual/dmi/id/{f} none bind,ro,create=file 0 0\n");
+        let set = |dir: &str| ["product_name", "sys_vendor", "product_version"].map(|f| line(dir, f)).concat();
+        let own = "lxc.tty.max = 4\n# mine\nlxc.mount.entry = /srv/dmi/notes srv/notes none bind 0 0\n";
+        let old = format!("{own}\n# Old guest Host identity (managed by it)\n{}\n{DMI_COMMENT}\n{}lxc.cap.drop = sys_rawio\n", set("/srv/data"), set("/var/lib/timely"));
+        let new = with_dmi_lines(&old);
+        assert_eq!(new.matches("dmi/id/").count(), 3);
+        assert_eq!(new.matches("guest Host identity").count(), 1);
+        assert_eq!(new.matches("bind,ro,create=file,optional").count(), 3);
+        assert!(new.starts_with(own) && new.contains("lxc.cap.drop = sys_rawio\n") && !new.contains("/var/lib/timely"));
+        assert_eq!(with_dmi_lines(&new), new);
+        assert!(with_dmi_lines("a = b\n").starts_with("a = b\n\n"));
+    }
+
 
     #[test]
     fn guest_ipv4_fallback_parses_lease_and_neigh() {

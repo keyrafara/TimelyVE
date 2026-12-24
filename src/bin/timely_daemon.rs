@@ -554,6 +554,7 @@ async fn main() {
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
     timely_core::set_aside::recover();
+    timely_core::lxc::ensure_guest_dmi();
     timely_core::lxc::repair_ct_configs();
     std::thread::spawn(|| loop {
         timely_core::workdir::remove_leftovers();
