@@ -88,10 +88,17 @@ pub struct LoginLimiter {
     clients: HashMap<ClientKey, Failures>,
     /// Where changes are written to.
     file: Option<std::path::PathBuf>,
+    saved_at: Option<std::time::Instant>,
 }
 
 /// Survives a restart of the daemon, not one of the host.
 const FILE: &str = "/run/timely/login-failures.json";
+
+/// Anyone can cause failures. Of a flood only the users with the most are
+/// written, which are those that are being guessed.
+const MAX_SAVED: usize = 512;
+/// With more users than this the file is written once a second at most.
+const SAVED_AT_ONCE: usize = 32;
 
 type Saved = Vec<(ClientKey, String, Factor, Vec<u64>)>;
 
@@ -116,18 +123,23 @@ impl LoginLimiter {
     }
 
     /// After every change, so that ending the daemon does not give new attempts.
-    fn save(&self) {
-        if let Some(file) = &self.file {
-            self.save_to(file);
+    fn save(&mut self) {
+        let Some(file) = &self.file else { return };
+        let many = self.clients.values().map(|f| f.0.len()).sum::<usize>() > SAVED_AT_ONCE;
+        if many && self.saved_at.is_some_and(|t| t.elapsed().as_secs() < 1) {
+            return;
         }
+        self.save_to(file);
+        self.saved_at = Some(std::time::Instant::now());
     }
 
     fn save_to(&self, path: &std::path::Path) {
-        let saved: Saved = self
-            .clients
-            .iter()
-            .flat_map(|(client, f)| f.0.iter().map(|((user, factor), times)| (*client, user.clone(), *factor, times.clone())))
-            .collect();
+        let mut all: Vec<_> = self.clients.iter().flat_map(|(client, f)| f.0.iter().map(move |(key, times)| (client, key, times))).collect();
+        if all.len() > MAX_SAVED {
+            all.sort_by_key(|(_, _, times)| std::cmp::Reverse((times.len(), times.last().copied())));
+            all.truncate(MAX_SAVED);
+        }
+        let saved: Saved = all.into_iter().map(|(client, (user, factor), times)| (*client, user.clone(), *factor, times.clone())).collect();
         if let Err(e) = serde_json::to_string(&saved).map_err(|e| e.to_string()).and_then(|json| crate::state::save_secret_text(path, &json)) {
             eprintln!("{e}");
         }
@@ -224,6 +236,34 @@ mod tests {
         // The window is over.
         assert!(LoginLimiter::load_from(&file, 1000 + WINDOW_SECS).reserve(client, "ann", Password, 1000 + WINDOW_SECS).is_some());
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_flood_of_failures_keeps_the_file_small() {
+        let file = std::env::temp_dir().join(format!("timely-login-{}", crate::auth::random_hex(4)));
+        let mut l = LoginLimiter::default();
+        let target = ClientKey::parse("10.0.0.1");
+        for _ in 0..MAX_PER_USER {
+            l.reserve(target, "root", Password, 1000);
+        }
+        // The longest names, of characters that take the most space.
+        let long = "\u{1}".repeat(MAX_USERNAME_LEN - 6);
+        for i in 0..20_000u32 {
+            let ip = std::net::Ipv4Addr::from(0x0b00_0000 + i / 50).to_string();
+            l.reserve(ClientKey::parse(&ip), &format!("{long}{i}"), Password, 1001);
+        }
+        l.save_to(&file);
+        assert!(std::fs::metadata(&file).unwrap().len() < 1_000_000);
+        // The user that is being guessed stays limited.
+        assert!(LoginLimiter::load_from(&file, 1002).reserve(target, "root", Password, 1002).is_none());
+        // Many changes at once are one write.
+        l.file = Some(file.clone());
+        l.reserve(target, "ann", Password, 1002);
+        let _ = std::fs::remove_file(&file);
+        for i in 0..100 {
+            l.reserve(ClientKey::Shared, &format!("u{i}"), Password, 1002);
+        }
+        assert!(!file.exists());
     }
 
     #[test]
