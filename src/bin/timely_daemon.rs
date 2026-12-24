@@ -2643,7 +2643,7 @@ async fn end_console_session(session: &Arc<ConsoleSession>, target: &str, keep_s
         let cols = *session.cols.lock().await;
         console_retained().lock().await.insert((session.owner.clone(), target.to_string()), (history, cols));
     }
-    console_session_output(session, "\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m\r\n".to_string()).await;
+    console_session_output(session, "\r\n\x1b[33m[Console disconnected - click Reconnect]\x1b[0m\r\n".to_string()).await;
     let mut map = console_sessions().lock().await;
     if map.get(target).is_some_and(|cur| Arc::ptr_eq(cur, session)) {
         map.remove(target);
@@ -3017,7 +3017,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     if !is_owner {
         let view = console_view_note(session_cols, *session.rows.lock().await);
         let note = format!(
-            "{view}\x1b[33m[Anda hanya melihat - sesi console ini milik \"{owner}\". Ketikan Anda tidak akan terkirim.]\x1b[0m\r\n",
+            "{view}\x1b[33m[View only - this console session belongs to \"{owner}\". What you type is not sent.]\x1b[0m\r\n",
             owner = session.owner
         );
         if ws_tx.send(Message::Text(note.into())).await.is_err() { return; }
