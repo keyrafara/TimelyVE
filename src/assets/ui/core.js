@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261225b";
+import { showToast } from "./components.js?v=20261226a";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -1226,6 +1226,13 @@ const I18N_ID = {
   "ZFS Dataset": "Dataset ZFS",
   "ZFS Snapshots": "Snapshot ZFS",
   "Zone": "Zona",
+  "TimelyVE serves DHCP and DNS to guests here.": "TimelyVE melayani DHCP dan DNS untuk guest di sini.",
+  "TimelyVE serves DHCP to guests here. The DNS server of this host answers them.": "TimelyVE melayani DHCP untuk guest di sini. DNS-nya dijawab server DNS host ini.",
+  "TimelyVE serves DHCP to guests here. Port 53 is not available for their DNS, so they use the DNS servers of this host.": "TimelyVE melayani DHCP untuk guest di sini. Port 53 tidak tersedia untuk DNS guest, jadi mereka memakai server DNS milik host.",
+  "Another DHCP server serves this bridge, so TimelyVE serves no DHCP and DNS here.": "Server DHCP lain melayani bridge ini, jadi TimelyVE tidak melayani DHCP dan DNS di sini.",
+  "Another DHCP server was here. TimelyVE takes over when it has been gone for five minutes.": "Tadi ada server DHCP lain di sini. TimelyVE mengambil alih setelah server itu hilang lima menit.",
+  "TimelyVE does not manage this bridge and leaves it alone.": "Bridge ini tidak dikelola TimelyVE, jadi dibiarkan apa adanya.",
+  "The DHCP server for guests could not be started.": "Server DHCP untuk guest tidak bisa dijalankan.",
 };
 
 export function applyDomI18n(root = document) {

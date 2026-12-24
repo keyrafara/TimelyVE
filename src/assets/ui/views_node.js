@@ -1,6 +1,23 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261225b";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261225b";
-import { renderShellPane } from "./console.js?v=20261225b";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261226a";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261226a";
+import { renderShellPane } from "./console.js?v=20261226a";
+
+// What TimelyVE does for guests on a bridge, or why it does nothing.
+const GUEST_SERVICE = {
+  "dhcp-dns": "TimelyVE serves DHCP and DNS to guests here.",
+  "dhcp-host-dns": "TimelyVE serves DHCP to guests here. The DNS server of this host answers them.",
+  "dhcp-upstream-dns": "TimelyVE serves DHCP to guests here. Port 53 is not available for their DNS, so they use the DNS servers of this host.",
+  "other-dhcp": "Another DHCP server serves this bridge, so TimelyVE serves no DHCP and DNS here.",
+  "waiting": "Another DHCP server was here. TimelyVE takes over when it has been gone for five minutes.",
+  "not-ours": "TimelyVE does not manage this bridge and leaves it alone.",
+  "failed": "The DHCP server for guests could not be started.",
+};
+
+function guestServiceNote(n) {
+  const text = GUEST_SERVICE[n.guest_service];
+  if (!text) return "";
+  return `<div class="muted" style="max-width:340px;white-space:normal;font-size:11px;"><span>${esc(text)}</span>${n.guest_service_detail ? ` <code style="overflow-wrap:anywhere;">${esc(n.guest_service_detail)}</code>` : ""}</div>`;
+}
 
 export function renderNodeView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -113,7 +130,7 @@ export function renderNodeView(t, host, toolbar) {
             <button type="submit" class="btn-primary">Create VLAN</button>
           </form></template>
           <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-net" data-sort-col-idx="0">Name</th><th class="sortable-th" data-sort-tbody="tbl-net" data-sort-col-idx="1">Type</th><th class="sortable-th" data-sort-tbody="tbl-net" data-sort-col-idx="2">Active</th><th class="sortable-th" data-sort-tbody="tbl-net" data-sort-col-idx="3">Autostart</th><th>Ports / Slaves</th><th>CIDR (IPv4 / IPv6)</th><th>Gateway</th><th>MTU / Comment</th><th>Action</th></tr></thead>
-          <tbody id="tbl-net">${state.interfaces.map((n) => `<tr data-net-row-edit="${esc(n.name)}"><td><strong>${esc(n.name)}</strong></td><td>${esc(n.kind)}</td><td><span class="status-tag status-${n.state === "UP" ? "running" : "stopped"}">${esc(n.state)}</span></td><td>${n.autostart ? "Yes" : "No"}${n.vlan_aware ? " · VLAN" : ""}</td><td><code>${esc(n.ports || "-")}</code></td><td><code>${esc([...(n.ipv4 || []), ...(n.ipv6 || [])].join(", ") || "-")}</code></td><td><code>${esc(n.gateway || "-")}</code></td><td>${n.mtu || "-"}${n.comment ? ` · ${esc(n.comment)}` : ""}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-net-edit="${esc(n.name)}">Edit</button>${n.name === "vmbr0" ? "" : `<button type="button" class="btn-danger btn-xs" data-net-del="${esc(n.name)}">Remove</button>`}</div></td></tr>`).join("") || `<tr><td colspan="9">No interfaces detected.</td></tr>`}</tbody></table></div>
+          <tbody id="tbl-net">${state.interfaces.map((n) => `<tr data-net-row-edit="${esc(n.name)}"><td><strong>${esc(n.name)}</strong>${guestServiceNote(n)}</td><td>${esc(n.kind)}</td><td><span class="status-tag status-${n.state === "UP" ? "running" : "stopped"}">${esc(n.state)}</span></td><td>${n.autostart ? "Yes" : "No"}${n.vlan_aware ? " · VLAN" : ""}</td><td><code>${esc(n.ports || "-")}</code></td><td><code>${esc([...(n.ipv4 || []), ...(n.ipv6 || [])].join(", ") || "-")}</code></td><td><code>${esc(n.gateway || "-")}</code></td><td>${n.mtu || "-"}${n.comment ? ` · ${esc(n.comment)}` : ""}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-net-edit="${esc(n.name)}">Edit</button>${n.name === "vmbr0" ? "" : `<button type="button" class="btn-danger btn-xs" data-net-del="${esc(n.name)}">Remove</button>`}</div></td></tr>`).join("") || `<tr><td colspan="9">No interfaces detected.</td></tr>`}</tbody></table></div>
           ${state.openDrawer === "edit-net" && state.editingNet ? `<form id="edit-net-form" class="drawer-form field-row" style="margin-top:10px;align-items:end;"><input type="hidden" name="name" value="${esc(state.editingNet.name)}" /><div class="field-group" style="margin:0;"><label>Edit ${esc(state.editingNet.name)} IPv4/CIDR</label><input name="cidr" value="${esc((state.editingNet.ipv4 || [])[0] || "")}" placeholder="192.168.100.10/24" /></div><div class="field-group" style="margin:0;"><label>Gateway (IPv4)</label><input name="gateway" value="${esc(state.editingNet.gateway || "")}" /></div><div class="field-group" style="margin:0;"><label>IPv6/CIDR</label><input name="ipv6_cidr" value="${esc((state.editingNet.ipv6 || [])[0] || "")}" placeholder="fd00::10/64" /></div><div class="field-group" style="margin:0;"><label>Gateway (IPv6)</label><input name="ipv6_gateway" value="${esc(state.editingNet.ipv6_gateway || "")}" placeholder="fd00::1" /></div><div class="field-group" style="margin:0;"><label>Bridge Ports</label><input name="ports" value="${esc(state.editingNet.ports || "")}" /></div><div class="field-group" style="margin:0;"><label>MTU</label><input name="mtu" type="number" min="576" max="65536" value="${state.editingNet.mtu || 1500}" style="width:86px;" /></div><div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" value="${esc(state.editingNet.comment || "")}" /></div><label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="dhcp" value="1" ${state.editingNet.dhcp ? "checked" : ""} /> DHCP</label><label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="autostart" value="1" ${state.editingNet.autostart !== false ? "checked" : ""} /> Autostart</label><label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="vlan_aware" value="1" ${state.editingNet.vlan_aware ? "checked" : ""} /> VLAN Aware</label><button type="submit" class="btn-primary">Stage Changes</button></form>` : ""}
         </section>`;
     } else if (state.tab === "shell") {
