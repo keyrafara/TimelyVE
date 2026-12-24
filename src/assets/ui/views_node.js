@@ -16,7 +16,8 @@ const GUEST_SERVICE = {
 function guestServiceNote(n) {
   const text = GUEST_SERVICE[n.guest_service];
   if (!text) return "";
-  return `<div class="muted" style="max-width:340px;white-space:normal;font-size:11px;"><span>${esc(text)}</span>${n.guest_service_detail ? ` <code style="overflow-wrap:anywhere;">${esc(n.guest_service_detail)}</code>` : ""}</div>`;
+  const small = "display:block;width:min(260px,60vw);white-space:normal;overflow-wrap:anywhere;font-size:11px;";
+  return `<p class="helper-text" style="margin:2px 0 0;${small}">${esc(text)}</p>${n.guest_service_detail ? `<code style="${small}">${esc(n.guest_service_detail)}</code>` : ""}`;
 }
 
 export function renderNodeView(t, host, toolbar) {
@@ -30,7 +31,7 @@ export function renderNodeView(t, host, toolbar) {
       const bridges = (state.interfaces || []).filter((n) => ["bridge", "vlan", "bond"].includes(n.kind) || /^vmbr|^vnet/.test(n.name || ""));
       html = `<section class="panel"><div class="panel-head"><h2>Host Bridges, VLANs &amp; Bonds</h2>${renderTableFilter("tbl-localnet-if", "Filter interfaces...")}</div>
         <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-localnet-if" data-sort-col-idx="0">Interface</th><th class="sortable-th" data-sort-tbody="tbl-localnet-if" data-sort-col-idx="1">Type</th><th class="sortable-th" data-sort-tbody="tbl-localnet-if" data-sort-col-idx="2">State</th><th>Ports / Slaves</th><th>CIDR</th></tr></thead>
-        <tbody id="tbl-localnet-if">${bridges.map((n) => `<tr><td><strong>${esc(n.name)}</strong></td><td><code>${esc(n.kind)}</code></td><td><span class="status-tag status-${n.state === "UP" ? "running" : "stopped"}">${esc(n.state)}</span></td><td><code>${esc(n.ports || "-")}</code></td><td><code>${esc([...(n.ipv4 || []), ...(n.ipv6 || [])].join(", ") || "-")}</code></td></tr>`).join("") || `<tr><td colspan="5">No local bridges/VLANs detected.</td></tr>`}</tbody></table></div></section>
+        <tbody id="tbl-localnet-if">${bridges.map((n) => `<tr><td><strong>${esc(n.name)}</strong>${guestServiceNote(n)}</td><td><code>${esc(n.kind)}</code></td><td><span class="status-tag status-${n.state === "UP" ? "running" : "stopped"}">${esc(n.state)}</span></td><td><code>${esc(n.ports || "-")}</code></td><td><code>${esc([...(n.ipv4 || []), ...(n.ipv6 || [])].join(", ") || "-")}</code></td></tr>`).join("") || `<tr><td colspan="5">No local bridges/VLANs detected.</td></tr>`}</tbody></table></div></section>
         <section class="panel"><div class="panel-head"><h2>SDN VNets</h2></div>
         <div class="table-wrap"><table><thead><tr><th>VNet</th><th>Zone</th><th>VNI / Tag</th><th>CIDR / DHCP</th></tr></thead>
         <tbody>${(state.sdn || []).map((v) => `<tr><td><strong>${esc(v.name)}</strong></td><td><code>${esc(v.zone_kind || v.zone)}</code></td><td><code>${v.zone_kind === "qinq" ? `S:${v.s_vlan}/C:${v.vni}` : v.vni}</code></td><td><code>${esc(v.cidr || "-")}${v.dhcp_range ? ` (DHCP ${esc(v.dhcp_range)})` : ""}</code></td></tr>`).join("") || `<tr><td colspan="4">No SDN VNets configured.</td></tr>`}</tbody></table></div></section>`;
