@@ -33,7 +33,7 @@ jobs:
             bash -n "$f"
           done
 
-      # The services have this directory from systemd. Tests of the locks use it.
+      # The services create this directory themselves, as root. Tests of the locks use it.
       - name: Create the runtime directory
         run: sudo install -d -o "$(id -un)" /run/timely
 
