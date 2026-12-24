@@ -1352,6 +1352,16 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     let new = crate::new_guest::claim_ct(&name, req.ctid)?;
     let assigned_id = new.id;
 
+    // Before a long download, not after it.
+    let on_zfs = req.storage.as_deref().is_some_and(|sid| crate::storage_pools::list_pools().iter().any(|p| p.id == sid && p.kind == "zfs"));
+    if !on_zfs {
+        crate::ct_image::check_host()?;
+        let image = crate::storage_pools::pool_root(req.storage.as_deref()).join("images").join(format!("ct-{name}.raw"));
+        if image.exists() {
+            return Err(format!("There is already a disk image {}. Move or remove it, or choose another name", image.display()));
+        }
+    }
+
     // Validate target storage pool compatibility before downloading/extracting template
     let target_pool = req
         .storage
@@ -1390,7 +1400,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         fs::create_dir_all(&orig_rootfs).map_err(|e| format!("mkdir rootfs failed: {e}"))?;
         let tpl_str = tpl_path.to_string_lossy().to_string();
         let mut out = Command::new("tar")
-            .args(["--numeric-owner", "--xattrs", "-xaf", &tpl_str, "-C", &orig_rootfs])
+            .args(["--numeric-owner", "--acls", "--xattrs", "--xattrs-include=*", "-xpaf", &tpl_str, "-C", &orig_rootfs])
             .output()
             .map_err(|e| format!("tar template extract failed: {e}"))?;
         if !out.status.success() {
@@ -1454,8 +1464,6 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     let _ = fs::create_dir_all(&images_dir);
     let raw_img = images_dir.join(format!("ct-{name}.raw"));
     let raw_str = raw_img.to_string_lossy().to_string();
-    let tmp_mnt = format!("/tmp/timely-ct-mnt-{name}");
-    let _ = fs::create_dir_all(&tmp_mnt);
 
     stage("provisioning");
     // Apply DNS, static network config (disabling template DHCP), & root password before packing into loop image
@@ -1545,8 +1553,8 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);
     }
 
-    let mut rootfs_path = orig_rootfs.clone();
-    let mut rootfs_spec = format!("dir:{orig_rootfs}");
+    let rootfs_path;
+    let rootfs_spec;
     let zfs_pool_name = target_pool
         .as_ref()
         .filter(|p| p.kind == "zfs" && !p.target.trim_matches('/').is_empty())
@@ -1582,38 +1590,13 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
             return Err(format!("Failed populating ZFS subvol {zfs_ds}"));
         }
     } else {
-        let _ = Command::new("modprobe").arg("loop").status();
-        let made_raw = Command::new("truncate")
-            .args(["-s", &format!("{disk_gb}G"), &raw_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            && Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-m", "1", &raw_str])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            && Command::new("mount")
-                .args(["-o", "loop", &raw_str, &tmp_mnt])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-
-        if made_raw {
-            let copied = copy_rootfs_tree(&orig_rootfs, &tmp_mnt).is_ok();
-            let _ = Command::new("umount").arg(&tmp_mnt).status();
-            let _ = fs::remove_dir(&tmp_mnt);
-            if copied {
-                let _ = fs::remove_dir_all(&orig_rootfs);
-                rootfs_path = raw_str.clone();
-                rootfs_spec = format!("loop:{raw_str}");
-            } else {
-                let _ = fs::remove_file(&raw_img);
-            }
-        } else {
-            let _ = fs::remove_file(&raw_img);
-            let _ = fs::remove_dir(&tmp_mnt);
+        if let Err(e) = crate::ct_image::from_dir(Path::new(&orig_rootfs), &raw_img, disk_gb) {
+            let _ = fs::remove_dir_all(&ct_dir);
+            return Err(format!("The disk of the container could not be made. {e}"));
         }
+        let _ = fs::remove_dir_all(&orig_rootfs);
+        rootfs_path = raw_str.clone();
+        rootfs_spec = format!("loop:{raw_str}");
     }
 
     // Apply Proxmox-style CT resource, network, autostart, and DNS settings to LXC config
@@ -1628,14 +1611,14 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
                 !t.starts_with("lxc.net.0.") && !(strip_aa && t.starts_with("lxc.apparmor.profile"))
             })
             .map(|l| {
-                if rootfs_path != orig_rootfs && l.trim().starts_with("lxc.rootfs.path") {
+                if l.trim().starts_with("lxc.rootfs.path") {
                     format!("lxc.rootfs.path = {rootfs_spec}")
                 } else {
                     l.to_string()
                 }
             })
             .collect();
-        if rootfs_path != orig_rootfs && !lines.iter().any(|l| l.trim().starts_with("lxc.rootfs.path")) {
+        if !lines.iter().any(|l| l.trim().starts_with("lxc.rootfs.path")) {
             lines.push(format!("lxc.rootfs.path = {rootfs_spec}"));
         }
         let mut cfg = format!("{}\n", lines.join("\n"));
@@ -1825,17 +1808,8 @@ pub fn ensure_guest_dmi() {
     }
     let common = Path::new("/usr/share/lxc/config/common.conf");
     if let Ok(cur) = fs::read_to_string(common) {
-        if !cur.contains("timely/dmi/product_name") {
-            let mut next = cur;
-            if !next.ends_with('\n') {
-                next.push('\n');
-            }
-            next.push_str(
-                "\n# TimelyVE guest Host identity (managed by TimelyVE)\n\
-                 lxc.mount.entry = /var/lib/timely/dmi/product_name sys/devices/virtual/dmi/id/product_name none bind,ro,create=file 0 0\n\
-                 lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file 0 0\n\
-                 lxc.mount.entry = /var/lib/timely/dmi/product_version sys/devices/virtual/dmi/id/product_version none bind,ro,create=file 0 0\n",
-            );
+        let next = with_dmi_lines(&cur);
+        if next != cur {
             if let Err(e) = crate::state::save_text(common, &next) { eprintln!("{e}"); }
         }
     }
@@ -2747,12 +2721,15 @@ impl Drop for ResizeLockGuard {
 
 static RESIZE_LOCKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+/// With owners, ACLs, hard links and extended attributes. tar only restores
+/// `user.*` of the latter if it is not told otherwise, and programs like ping
+/// lost their capabilities.
 pub fn copy_rootfs_tree(src: &str, dst: &str) -> Result<(), String> {
     if src.contains('\'') || dst.contains('\'') {
         return Err("Invalid rootfs path".into());
     }
     let pipe = format!(
-        "set -o pipefail; tar --numeric-owner --xattrs -C '{src}' -cf - . | tar --numeric-owner --xattrs -C '{dst}' -xf -"
+        "set -o pipefail; tar --numeric-owner --acls --xattrs --xattrs-include='*' --sparse -C '{src}' -cf - . | tar --numeric-owner --acls --xattrs --xattrs-include='*' -C '{dst}' -xpf -"
     );
     let tar_out = Command::new("bash").args(["-c", &pipe]).output();
     if let Ok(o) = tar_out {
@@ -2790,6 +2767,36 @@ pub fn compute_ct_target_gb(
         let base = if is_dir { used_gb.max(1) } else { cur_gb.max(1) };
         Ok(base.saturating_add(r).clamp(2, 4096))
     }
+}
+
+fn storage_root_of(path: &str) -> std::path::PathBuf {
+    crate::storage_pools::list_pools()
+        .into_iter()
+        .filter(|p| !p.mountpoint.is_empty() && Path::new(&p.mountpoint).is_absolute() && Path::new(path).starts_with(&p.mountpoint))
+        .max_by_key(|p| p.mountpoint.len())
+        .map(|p| std::path::PathBuf::from(p.mountpoint))
+        .filter(|root| root != Path::new("/"))
+        .unwrap_or_else(|| Path::new(DATA_ROOT).to_path_buf())
+}
+
+/// Give a container whose rootfs is a directory an image. The settings change
+/// after the copy was compared with the original, so an interruption at any
+/// time leaves a container that starts. The directory is still there then.
+fn move_rootfs_into_image(name: &str, rootfs: &str, image: &Path, size_gb: u64) -> Result<(), String> {
+    let cfg_path = format!("/var/lib/lxc/{name}/config");
+    let cfg = fs::read_to_string(&cfg_path).map_err(|e| format!("{cfg_path}: {e}"))?;
+    let spec = cfg.lines().find_map(|l| l.trim().strip_prefix("lxc.rootfs.path")?.trim_start().strip_prefix('=').map(str::trim)).unwrap_or("");
+    if spec.strip_prefix("dir:").unwrap_or(spec) != rootfs {
+        return Err(format!("The rootfs of '{name}' is '{spec}'. Only a plain directory can be converted"));
+    }
+    crate::ct_image::from_dir_checked(Path::new(rootfs), image, size_gb)?;
+    let lines: Vec<String> = cfg
+        .lines()
+        .map(|l| if l.trim().starts_with("lxc.rootfs.path") { format!("lxc.rootfs.path = loop:{}", image.display()) } else { l.to_string() })
+        .collect();
+    crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n"))).inspect_err(|_| {
+        let _ = fs::remove_file(image);
+    })
 }
 
 pub fn resize_ct_disk(name: &str, add_gb: u64) -> Result<String, String> {
@@ -2870,65 +2877,9 @@ pub fn resize_ct_volume_opts(
         let used_bytes = cached_dir_usage_bytes(&rootfs_path).unwrap_or(0);
         let used_gb = used_bytes.div_ceil(1024 * 1024 * 1024).max(1);
         let target_gb = compute_ct_target_gb(0, used_gb, size_gb, exact, true)?;
-        let images_dir = Path::new(DATA_ROOT).join("images");
-        let _ = fs::create_dir_all(&images_dir);
-        let raw_img = images_dir.join(format!("ct-{clean}.raw"));
-        let raw_str = raw_img.to_string_lossy().to_string();
-        let tmp_mnt = format!("/tmp/timely-ct-conv-{clean}");
-        let _ = fs::create_dir_all(&tmp_mnt);
-        let _ = Command::new("modprobe").arg("loop").status();
-
-        let trunc = Command::new("truncate")
-            .args(["-s", &format!("{target_gb}G"), &raw_str])
-            .output()
-            .map_err(|e| format!("truncate failed: {e}"))?;
-        if !trunc.status.success() {
-            let _ = fs::remove_dir(&tmp_mnt);
-            return Err(String::from_utf8_lossy(&trunc.stderr).trim().to_string());
-        }
-        let mkfs = Command::new("mkfs.ext4")
-            .args(["-q", "-F", "-m", "1", &raw_str])
-            .output()
-            .map_err(|e| format!("mkfs.ext4 failed: {e}"))?;
-        if !mkfs.status.success() {
-            let _ = fs::remove_file(&raw_img);
-            let _ = fs::remove_dir(&tmp_mnt);
-            return Err(String::from_utf8_lossy(&mkfs.stderr).trim().to_string());
-        }
-        let mnt = Command::new("mount")
-            .args(["-o", "loop", &raw_str, &tmp_mnt])
-            .output()
-            .map_err(|e| format!("mount loop failed: {e}"))?;
-        if !mnt.status.success() {
-            let _ = fs::remove_file(&raw_img);
-            let _ = fs::remove_dir(&tmp_mnt);
-            return Err(String::from_utf8_lossy(&mnt.stderr).trim().to_string());
-        }
-        let cp_res = copy_rootfs_tree(&rootfs_path, &tmp_mnt);
-        let _ = Command::new("umount").arg(&tmp_mnt).status();
-        let _ = fs::remove_dir(&tmp_mnt);
-        if let Err(err) = cp_res {
-            let _ = fs::remove_file(&raw_img);
-            return Err(err);
-        }
-
-        let cfg_path = format!("/var/lib/lxc/{clean}/config");
-        if let Ok(cfg) = fs::read_to_string(&cfg_path) {
-            let mut lines: Vec<String> = cfg
-                .lines()
-                .map(|l| {
-                    if l.trim().starts_with("lxc.rootfs.path") {
-                        format!("lxc.rootfs.path = loop:{raw_str}")
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect();
-            if !lines.iter().any(|l| l.trim().starts_with("lxc.rootfs.path")) {
-                lines.push(format!("lxc.rootfs.path = loop:{raw_str}"));
-            }
-            crate::state::save_text(&cfg_path, &format!("{}\n", lines.join("\n")))?;
-        }
+        // On the storage the container is on already.
+        let raw_img = storage_root_of(&rootfs_path).join("images").join(format!("ct-{clean}.raw"));
+        move_rootfs_into_image(&clean, &rootfs_path, &raw_img, target_gb)?;
         let _ = fs::remove_dir_all(&rootfs_path);
         return Ok(format!(
             "Converted CT '{clean}' to resizable {target_gb} GiB .raw disk ({used_gb} GiB used)"
@@ -3345,36 +3296,7 @@ pub fn move_ct_volume_opts(
     } else if Path::new(&src_rootfs).is_dir() {
         let used_bytes = cached_dir_usage_bytes(&src_rootfs).unwrap_or(1_073_741_824);
         let alloc_gb = (used_bytes.div_ceil(1024 * 1024 * 1024).saturating_add(4)).clamp(8, 4096);
-        let tmp_mnt = format!("/tmp/timely-ct-move-{clean}");
-        let _ = fs::create_dir_all(&tmp_mnt);
-        let _ = Command::new("modprobe").arg("loop").status();
-        let ok = Command::new("truncate")
-            .args(["-s", &format!("{alloc_gb}G"), &dst_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            && Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-m", "1", &dst_str])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            && Command::new("mount")
-                .args(["-o", "loop", &dst_str, &tmp_mnt])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-        if !ok {
-            let _ = fs::remove_file(&dst_raw);
-            let _ = fs::remove_dir(&tmp_mnt);
-            return Err("Failed creating/mounting target .raw volume".into());
-        }
-        let cp_res = copy_rootfs_tree(&src_rootfs, &tmp_mnt);
-        let _ = Command::new("umount").arg(&tmp_mnt).status();
-        let _ = fs::remove_dir(&tmp_mnt);
-        if let Err(e) = cp_res {
-            let _ = fs::remove_file(&dst_raw);
-            return Err(e);
-        }
+        crate::ct_image::from_dir_checked(Path::new(&src_rootfs), &dst_raw, alloc_gb)?;
     } else {
         return Err(format!("CT rootfs {src_rootfs} not found"));
     }

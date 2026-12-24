@@ -3,6 +3,7 @@ pub mod backup;
 pub mod busy;
 pub mod cluster;
 pub mod console;
+pub mod ct_image;
 mod ct_volumes;
 pub mod enterprise;
 pub mod esxi;

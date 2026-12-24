@@ -1266,7 +1266,7 @@ pub async fn create_ct_backup_opts(
 
     let mp_paths: Vec<&str> = raw_mps.iter().map(|(_, rel)| rel.as_str()).collect();
     let mut tar = tokio::process::Command::new("tar");
-    tar.args(["--numeric-owner", "--one-file-system"]);
+    tar.args(["--numeric-owner", "--one-file-system"]).args(ATTRIBUTES);
     if running_ct {
         tar.args(live_ct_excludes(&mp_paths));
     }
@@ -1768,7 +1768,10 @@ async fn restore_raw_ct_archive(
         }
         return Err(format!("restore '{name}' failed: {e}"));
     }
-    Ok((format!("Restored LXC backup {clean}"), opts.target_id))
+    // Archives of this old format hold the directory of the container as it was.
+    let limited = fs::read_to_string(target.join("config")).is_ok_and(|c| c.lines().any(|l| l.trim().starts_with("lxc.rootfs.path") && l.trim().ends_with(".raw")));
+    let note = if limited { "" } else { ". Its files are in a directory without a size limit. Resize its disk to give it one" };
+    Ok((format!("Restored LXC backup {clean}{note}"), opts.target_id))
 }
 
 async fn restore_backup_from_path(
@@ -1852,6 +1855,10 @@ async fn restore_backup_from_path(
     Ok((format!("{msg}{}", crate::new_guest::take_notes(&guest)), id))
 }
 
+/// For tar, which leaves all of this out otherwise: programs in a restored
+/// container would have lost their capabilities.
+const ATTRIBUTES: [&str; 4] = ["--acls", "--xattrs", "--xattrs-include=security.capability", "--xattrs-include=user.*"];
+
 fn ct_id_in(config: &str) -> Option<u32> {
     config.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:")?.trim().parse().ok())
 }
@@ -1882,65 +1889,45 @@ async fn unpack_ct_archive(
     let _ = fs::create_dir_all(&images_dir);
     let raw_img = images_dir.join(format!("ct-{ct_name}.raw"));
     let raw_str = raw_img.to_string_lossy().to_string();
-    let tmp_mnt = PathBuf::from(format!("/tmp/timely-restore-mnt-{ct_name}-{}", now_secs()));
-    let tmp_mnt_str = tmp_mnt.to_string_lossy().to_string();
+    let mut image: Option<crate::ct_image::NewImage> = None;
 
-    // Try extracting directly into a sized sparse ext4 .raw loop image (falls back cleanly to dir rootfs)
+    // Straight into an image if the archive says how large it was. Without an
+    // image there is no container: a directory would have no size limit.
     let mut used_raw = false;
     let mut restore_volumes: Vec<RestoreVolume> = Vec::new();
     let mut final_disk_gb: Option<u64> = None;
     let target_extract_dir = if let Some(sz_gb) = target_gb {
         let alloc_gb = sz_gb.clamp(1, 4096);
-        let _ = fs::create_dir_all(&tmp_mnt);
-        let _ = tokio::process::Command::new("modprobe").arg("loop").status().await;
-        let ok_img = tokio::process::Command::new("truncate")
-            .args(["-s", &format!("{alloc_gb}G"), raw_str.as_str()])
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
-            && tokio::process::Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-m", "1", raw_str.as_str()])
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false)
-            && tokio::process::Command::new("mount")
-                .args(["-o", "loop", raw_str.as_str(), tmp_mnt_str.as_str()])
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false);
-        if ok_img {
-            used_raw = true;
-            final_disk_gb = Some(alloc_gb);
-            // Volumes can be larger than the rootfs: unpack straight into them.
-            match mount_restore_volumes(peek_pct.as_deref().unwrap_or(""), &tmp_mnt, &images_dir, &ct_name).await {
-                Ok(list) => restore_volumes = list,
-                Err(e) => {
-                    let _ = tokio::process::Command::new("umount").arg(&tmp_mnt).status().await;
-                    let _ = fs::remove_dir(&tmp_mnt);
-                    let _ = fs::remove_file(&raw_img);
-                    let _ = fs::remove_dir_all(&ct_dir);
-                    return Err(e);
-                }
+        let path = raw_img.clone();
+        let made = tokio::task::spawn_blocking(move || crate::ct_image::NewImage::create(&path, alloc_gb)).await.map_err(|e| e.to_string())?;
+        let new_image = made.map_err(|e| {
+            let _ = fs::remove_dir_all(&ct_dir);
+            format!("The disk of the container could not be made. {e}")
+        })?;
+        let tmp_mnt = new_image.dir().to_path_buf();
+        image = Some(new_image);
+        used_raw = true;
+        final_disk_gb = Some(alloc_gb);
+        // Volumes can be larger than the rootfs: unpack straight into them.
+        match mount_restore_volumes(peek_pct.as_deref().unwrap_or(""), &tmp_mnt, &images_dir, ct_name).await {
+            Ok(list) => restore_volumes = list,
+            Err(e) => {
+                drop(image);
+                let _ = fs::remove_dir_all(&ct_dir);
+                return Err(e);
             }
-            tmp_mnt.clone()
-        } else {
-            let _ = fs::remove_file(&raw_img);
-            let _ = fs::remove_dir(&tmp_mnt);
-            fs::create_dir_all(&rootfs_dir).map_err(|e| format!("mkdir rootfs failed: {e}"))?;
-            rootfs_dir.clone()
         }
+        tmp_mnt
     } else {
         fs::create_dir_all(&rootfs_dir).map_err(|e| format!("mkdir rootfs failed: {e}"))?;
         rootfs_dir.clone()
     };
 
     let out = tokio::process::Command::new("tar")
+        .args(ATTRIBUTES)
         .args([
             "--numeric-owner",
-            "-xaf",
+            "-xpaf",
             &archive_path.to_string_lossy(),
             "-C",
             &target_extract_dir.to_string_lossy(),
@@ -1955,11 +1942,7 @@ async fn unpack_ct_archive(
         for raw in raws {
             let _ = fs::remove_file(raw);
         }
-        if used_raw {
-            let _ = tokio::process::Command::new("umount").arg(&tmp_mnt).status().await;
-            let _ = fs::remove_dir(&tmp_mnt);
-            let _ = fs::remove_file(&raw_img);
-        }
+        drop(image);
         let _ = fs::remove_dir_all(&ct_dir);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -1995,16 +1978,25 @@ async fn unpack_ct_archive(
 
     // Extract pct.conf mp0..mp7 directories into separate allocated .raw loop volumes before packing rootfs
     let mut restored_mp_lines: Vec<String> = Vec::new();
+    // Images of volumes that were made here, to be removed if this fails.
+    let mut volume_images: Vec<PathBuf> = restore_volumes.iter().map(|v| v.raw.clone()).collect();
     for vol in parse_pct_volumes(&pct_raw) {
         let mp_raw = images_dir.join(format!("ct-{ct_name}-mp{}.raw", vol.idx));
-        let filled = restore_volumes.iter().any(|v| v.raw == mp_raw)
-            || dir_inside(&target_extract_dir, &vol.path).is_some_and(|src| {
-                let packed = matches!(pack_dir_into_raw(&src, &mp_raw, vol.size_gb), Ok(true));
-                if packed {
-                    let _ = fs::create_dir_all(&src);
-                }
-                packed
-            });
+        let filled = if restore_volumes.iter().any(|v| v.raw == mp_raw) {
+            true
+        } else if let Some(src) = dir_inside(&target_extract_dir, &vol.path) {
+            if let Err(e) = pack_volume(&src, &mp_raw, vol.size_gb) {
+                while restore_volumes.pop().is_some() {}
+                drop(image);
+                volume_images.iter().for_each(|raw| drop(fs::remove_file(raw)));
+                let _ = fs::remove_dir_all(&ct_dir);
+                return Err(format!("Volume mp{} could not be made. {e}", vol.idx));
+            }
+            volume_images.push(mp_raw.clone());
+            true
+        } else {
+            false
+        };
         if filled {
             restored_mp_lines.push(format!("lxc.mount.entry = {} {} ext4 loop,create=dir 0 0", mp_raw.display(), vol.path));
         }
@@ -2039,22 +2031,33 @@ async fn unpack_ct_archive(
                 .map(|g| g.max(min_fit_gb))
                 .unwrap_or_else(|| used_kb.div_ceil(1_048_576).saturating_add(4).max(8))
                 .clamp(1, 4096);
-            if matches!(pack_dir_into_raw(&src_clone, &raw_clone, auto_gb), Ok(true)) {
-                Some(auto_gb)
-            } else {
-                None
-            }
+            crate::ct_image::from_dir(&src_clone, &raw_clone, auto_gb).map(|()| {
+                let _ = fs::remove_dir_all(&src_clone);
+                auto_gb
+            })
         })
         .await
-        .ok()
-        .flatten();
-        if let Some(gb) = packed_gb {
-            used_raw = true;
-            final_disk_gb = Some(gb);
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        match packed_gb {
+            Ok(gb) => {
+                used_raw = true;
+                final_disk_gb = Some(gb);
+            }
+            Err(e) => {
+                volume_images.iter().for_each(|raw| drop(fs::remove_file(raw)));
+                let _ = fs::remove_dir_all(&ct_dir);
+                return Err(format!("The disk of the container could not be made. {e}"));
+            }
         }
-    } else {
-        let _ = tokio::process::Command::new("umount").arg(&tmp_mnt).status().await;
-        let _ = fs::remove_dir(&tmp_mnt);
+    }
+    if let Some(done) = image.take() {
+        let written = tokio::task::spawn_blocking(move || done.finish()).await.map_err(|e| e.to_string()).and_then(|r| r);
+        if let Err(e) = written {
+            volume_images.iter().for_each(|raw| drop(fs::remove_file(raw)));
+            let _ = fs::remove_dir_all(&ct_dir);
+            return Err(e);
+        }
     }
 
     let mut cfg = build_lxc_config_from_pct(&ct_name, &pct_raw);
@@ -2164,6 +2167,12 @@ async fn mount_restore_volumes(
 ) -> Result<Vec<RestoreVolume>, String> {
     let mut volumes = parse_pct_volumes(pct_conf);
     volumes.sort_by_key(|v| v.path.split('/').count());
+    for vol in &volumes {
+        let raw = images_dir.join(format!("ct-{ct_name}-mp{}.raw", vol.idx));
+        if raw.exists() {
+            return Err(format!("There is already a disk image {}. Move or remove it, or choose another name", raw.display()));
+        }
+    }
     let (rootfs, images_dir, ct_name) = (rootfs.to_path_buf(), images_dir.to_path_buf(), ct_name.to_string());
     tokio::task::spawn_blocking(move || {
         let mut out: Vec<RestoreVolume> = Vec::new();
@@ -2227,43 +2236,11 @@ async fn peek_vzdump_pct_conf(archive_path: &Path) -> Option<String> {
     None
 }
 
-fn pack_dir_into_raw(src_dir: &Path, raw_img: &Path, size_gb: u64) -> Result<bool, String> {
-    let raw_str = raw_img.to_string_lossy().to_string();
-    let src_str = src_dir.to_string_lossy().to_string();
-    let tmp_mnt = format!("/tmp/timely-pack-mnt-{}", now_secs());
-    let _ = fs::create_dir_all(&tmp_mnt);
-    let _ = std::process::Command::new("modprobe").arg("loop").status();
-    let alloc_gb = size_gb.clamp(1, 4096);
-    let ok = std::process::Command::new("truncate")
-        .args(["-s", &format!("{alloc_gb}G"), raw_str.as_str()])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        && std::process::Command::new("mkfs.ext4")
-            .args(["-q", "-F", "-m", "1", raw_str.as_str()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        && std::process::Command::new("mount")
-            .args(["-o", "loop", raw_str.as_str(), tmp_mnt.as_str()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-    if !ok {
-        let _ = fs::remove_file(raw_img);
-        let _ = fs::remove_dir(&tmp_mnt);
-        return Ok(false);
-    }
-    let copied = crate::lxc::copy_rootfs_tree(&src_str, &tmp_mnt).is_ok();
-    let _ = std::process::Command::new("umount").arg(&tmp_mnt).status();
-    let _ = fs::remove_dir(&tmp_mnt);
-    if copied {
-        let _ = fs::remove_dir_all(src_dir);
-        Ok(true)
-    } else {
-        let _ = fs::remove_file(raw_img);
-        Ok(false)
-    }
+/// Move a directory of an unpacked archive into a volume of its own. The empty
+/// directory stays as the mount point.
+fn pack_volume(dir: &Path, image: &Path, size_gb: u64) -> Result<(), String> {
+    crate::ct_image::from_dir(dir, image, size_gb)?;
+    fs::remove_dir_all(dir).and_then(|()| fs::create_dir_all(dir)).map_err(|e| e.to_string())
 }
 
 /// `8G`, `512M`, `1.5T` in whole GiB, rounded up.
