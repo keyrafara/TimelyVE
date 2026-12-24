@@ -100,8 +100,11 @@ pub fn remove_leftovers() {
 
 fn remove_leftover(path: &Path, quiet: std::time::Duration) -> bool {
     let Ok(file) = fs::File::open(path) else { return false };
+    let in_use = file.try_lock().is_err();
+    // Not kept by a program that is being started and has a copy of the file.
+    let _ = file.unlock();
     // An old container that was to be replaced is kept: nobody else has it.
-    if file.try_lock().is_err() || is_mounted_below(path) || path.join(".replaced").exists() {
+    if in_use || is_mounted_below(path) || path.join(".replaced").exists() {
         return false;
     }
     if last_change(path).elapsed().is_ok_and(|age| age < quiet) {
