@@ -1123,20 +1123,26 @@ async fn one_operation_per_guest(State(state): State<AppState>, req: axum::extra
     let Some((guest, what, beside_backup)) = busy::of_request(req.method().as_str(), req.uri().path()) else {
         return next.run(req).await;
     };
+    let user = require_auth(&state, req.headers()).await.ok();
+    if !takes_lock(user.as_ref(), &guest) {
+        // The handler says why not.
+        return next.run(req).await;
+    }
     match busy::begin_or_wait(&guest, what, beside_backup).await {
         Ok(_lock) => next.run(req).await,
-        Err(e) => {
-            // Only for those who may see the guest.
-            let object = match &guest {
-                GuestRef::Vm(id) => format!("/vms/{id}"),
-                GuestRef::Ct(name, _) => format!("/cts/{name}"),
-            };
-            match require_priv(&state, req.headers(), &object, "VM.Audit").await {
-                Ok(_) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
-                Err(denied) => denied.into_response(),
-            }
-        }
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
     }
+}
+
+/// Who may take the lock of a guest, and so keep others waiting: a user who can
+/// change it. Whoever no handler lets change it must not get in the way, and
+/// whoever one does must not get past the lock.
+fn takes_lock(user: Option<&SessionInfo>, guest: &GuestRef) -> bool {
+    let object = match guest {
+        GuestRef::Vm(id) => format!("/vms/{id}"),
+        GuestRef::Ct(name, _) => format!("/cts/{name}"),
+    };
+    user.is_some_and(|info| timely_core::auth::may_change_guest(info, &object)) && busy::is_known(guest)
 }
 
 /// For what concerns the whole host: hardware, logs, services, addresses.
@@ -3498,6 +3504,9 @@ async fn api_backup_vm(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     let mode = q.mode.unwrap_or_else(|| "snapshot".into());
+    if !busy::is_known(&GuestRef::Vm(id)) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("VM {id} not found") }))).into_response();
+    }
     let lock = match busy::begin(&GuestRef::Vm(id), timely_core::backup::backup_label(&mode)) {
         Ok(lock) => lock,
         Err(e) => return (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
@@ -5438,6 +5447,9 @@ async fn api_backup_ct(
     }
     let comp = q.compression.unwrap_or_else(|| "zstd".into());
     let mode = q.mode.unwrap_or_else(|| "snapshot".into());
+    if !busy::is_known(&GuestRef::Ct(name.clone(), None)) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("Container '{name}' not found") }))).into_response();
+    }
     let _lock = match busy::begin(&GuestRef::Ct(name.clone(), None), timely_core::backup::backup_label(&mode)) {
         Ok(lock) => lock,
         Err(e) => return (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
@@ -5895,6 +5907,9 @@ struct BulkClusterRequest {
 }
 
 async fn bulk_lock(guest: &GuestRef, action: &str) -> Result<Option<busy::GuestLock>, String> {
+    if !busy::is_known(guest) {
+        return Ok(None);
+    }
     match action {
         "start" => busy::begin_or_wait(guest, "a start", true).await,
         "migrate" => busy::begin_or_wait(guest, "a migration", false).await,
@@ -7378,6 +7393,43 @@ mod tests {
             assert_eq!(token(session(u, r)), "********");
         }
         assert!(cluster_view_for(&session("root", "Administrator"), None).is_none());
+    }
+
+    #[test]
+    fn only_who_can_change_a_guest_takes_its_lock() {
+        let vm = GuestRef::Vm(4_000_000_005);
+        let ct = GuestRef::Ct("zz-lock-test".into(), None);
+        let admin = session("zz-admin", "PVEAdmin");
+        // Nobody gets one for a guest that does not exist.
+        for guest in [&vm, &ct] {
+            assert!(!takes_lock(Some(&session("root", "Administrator")), guest));
+            assert!(!busy::is_known(guest), "a request left a file");
+        }
+        let _making = busy::begin(&vm, "its creation").unwrap();
+        assert!(takes_lock(Some(&session("root", "Administrator")), &vm));
+        assert!(takes_lock(Some(&admin), &vm));
+        // No login, only reading, and a user without rights on this guest.
+        assert!(!takes_lock(None, &vm));
+        assert!(!takes_lock(Some(&session("zz-reader", "PVEAuditor")), &vm));
+        assert!(!takes_lock(Some(&session("zz-user", "PVEVMUser")), &vm));
+        assert!(!takes_lock(Some(&SessionInfo { external: true, ..admin }), &vm));
+        let _ = std::fs::remove_file("/run/timely/locks/vm-4000000005");
+    }
+
+    /// A handler with a privilege that is missing in the list would let a user
+    /// who has nothing else change a guest without the lock.
+    #[test]
+    fn every_privilege_of_a_guest_handler_is_known_to_the_lock() {
+        let source = include_str!("timely_daemon.rs").split("mod tests {").next().unwrap();
+        let mut seen = 0;
+        for rest in source.split("\"VM.").skip(1) {
+            let name = format!("VM.{}", rest.split('"').next().unwrap());
+            if !matches!(name.as_str(), "VM.Audit" | "VM.Console" | "VM.Monitor") {
+                assert!(timely_core::auth::GUEST_CHANGES.contains(&name.as_str()), "{name}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 20);
     }
 
     #[test]

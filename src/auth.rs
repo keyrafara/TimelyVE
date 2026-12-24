@@ -854,6 +854,15 @@ pub fn has_privilege(info: &SessionInfo, object_path: &str, priv_name: &str) -> 
     })
 }
 
+/// The privileges that changes of a guest ask for.
+pub const GUEST_CHANGES: [&str; 8] =
+    ["VM.Allocate", "VM.Backup", "VM.Clone", "VM.Config.*", "VM.Config.CDROM", "VM.Migrate", "VM.PowerMgmt", "VM.Snapshot"];
+
+/// Whether the user can change the guest in any way.
+pub fn may_change_guest(info: &SessionInfo, object_path: &str) -> bool {
+    can_access_object(info, object_path, true) || GUEST_CHANGES.iter().any(|p| has_privilege(info, object_path, p))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub username: String,
