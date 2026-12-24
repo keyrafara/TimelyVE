@@ -1792,6 +1792,112 @@ const DMI_DIR: &str = "/run/timely/dmi";
 const DMI_FILES: [(&str, &str); 3] = [("product_name", "TimelyVE\n"), ("sys_vendor", "Timely\n"), ("product_version", "\n")];
 const DMI_COMMENT: &str = "# TimelyVE guest Host identity (managed by TimelyVE)";
 
+const COMMON_CONF: &str = "/usr/share/lxc/config/common.conf";
+/// Copied into every container that `lxc-create` makes.
+const DEFAULT_CONF: &str = "/etc/lxc/default.conf";
+/// Where the files have been. Servers that were set up early have other paths
+/// to the first one, see [`is_own_dmi_dir`].
+const DMI_DIRS: [&str; 2] = ["/var/lib/timely/dmi", DMI_DIR];
+
+fn dmi_line(file: &str) -> String {
+    format!("lxc.mount.entry = {DMI_DIR}/{file} sys/devices/virtual/dmi/id/{file} none bind,ro,create=file,optional 0 0")
+}
+
+/// Whether a directory is one of `own`, also under another path. One that does
+/// not exist, as in a backup from another server, counts if it has the same
+/// name and the line is not `optional`: LXC could not start the container.
+fn is_own_dmi_dir(dir: &Path, optional: bool, own: &[&Path]) -> bool {
+    if own.contains(&dir) {
+        return true;
+    }
+    match dir.canonicalize() {
+        Ok(real) => own.iter().any(|o| o.canonicalize().is_ok_and(|o| o == real)),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound && dir.is_absolute() && dir.ends_with("dmi") && !optional,
+    }
+}
+
+/// The file that a line mounts, if it is one of ours. Stricter than for
+/// [`COMMON_CONF`]: the files this is for belong to the administrator, who may
+/// show a container another identity.
+fn own_dmi_file(line: &str, own: &[&Path]) -> Option<&'static str> {
+    let (key, value) = line.split_once('=')?;
+    if key.trim() != "lxc.mount.entry" {
+        return None;
+    }
+    let cols: Vec<&str> = value.split_whitespace().collect();
+    let (dir, name) = cols.first()?.rsplit_once('/')?;
+    let (file, _) = DMI_FILES.into_iter().find(|(f, _)| *f == name)?;
+    if cols.get(1)?.strip_prefix("sys/devices/virtual/dmi/id/") != Some(file) {
+        return None;
+    }
+    let optional = cols.get(3).is_some_and(|o| o.split(',').any(|o| o == "optional"));
+    // The directory, not the file: an administrator may have linked that.
+    is_own_dmi_dir(Path::new(dir), optional, own).then_some(file)
+}
+
+/// Without our lines, which [`COMMON_CONF`] has for all containers. Settings
+/// that do not include it `keep` the identity: one present line for each file.
+/// `None` if nothing changes. All other lines stay as they are.
+fn without_own_dmi_lines(text: &str, keep: bool, own: &[&Path]) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let Some(file) = own_dmi_file(line, own) else {
+            out.push_str(line);
+            continue;
+        };
+        if keep && !kept.contains(&file) {
+            kept.push(file);
+            let present = dmi_line(file);
+            if line.trim() == present {
+                out.push_str(line);
+            } else {
+                out.push_str(&present);
+                out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+            }
+        }
+    }
+    (out != text).then_some(out)
+}
+
+/// Whether settings include the file `common`, also through other files. LXC
+/// takes a directory as all its `.conf` files.
+fn includes(text: &str, common: &Path) -> bool {
+    let Ok(common) = common.canonicalize() else { return false };
+    let named = |text: &str| -> Vec<std::path::PathBuf> {
+        text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "lxc.include").map(|(_, v)| v.trim().into()).collect()
+    };
+    let mut queue = named(text);
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
+    while let Some(path) = queue.pop() {
+        let Ok(path) = path.canonicalize() else { continue };
+        if path == common {
+            return true;
+        }
+        if seen.contains(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            queue.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "conf")));
+        } else {
+            queue.extend(named(&fs::read_to_string(&path).unwrap_or_default()));
+        }
+        seen.push(path);
+    }
+    false
+}
+
+/// New containers would get the old lines of an earlier version, and show the
+/// disk of the host again.
+fn tidy_default_conf(path: &Path, own: &[&Path]) {
+    let _lock = crate::state::lock();
+    let Some(next) = fs::read_to_string(path).ok().and_then(|cur| without_own_dmi_lines(&cur, false, own)) else { return };
+    match crate::state::save_text(path, &next) {
+        Ok(()) => eprintln!("{}: old lines for the host identity were removed; {COMMON_CONF} has them", path.display()),
+        Err(e) => eprintln!("{e}"),
+    }
+}
+
 /// The settings of all containers with one set of our lines. Lines of earlier
 /// versions go, wherever the files were. `optional`, because a container has
 /// to start also when a file is missing.
@@ -1815,7 +1921,8 @@ fn with_dmi_lines(text: &str) -> String {
     }
     let mut new = format!("{}\n\n{DMI_COMMENT}\n", out.join("\n"));
     for (f, _) in DMI_FILES {
-        new.push_str(&format!("lxc.mount.entry = {DMI_DIR}/{f} sys/devices/virtual/dmi/id/{f} none bind,ro,create=file,optional 0 0\n"));
+        new.push_str(&dmi_line(f));
+        new.push('\n');
     }
     new
 }
@@ -1832,7 +1939,8 @@ pub fn ensure_guest_dmi() {
             let _ = fs::write(&path, value);
         }
     }
-    let common = Path::new("/usr/share/lxc/config/common.conf");
+    tidy_default_conf(Path::new(DEFAULT_CONF), &DMI_DIRS.map(Path::new));
+    let common = Path::new(COMMON_CONF);
     if let Ok(cur) = fs::read_to_string(common) {
         let next = with_dmi_lines(&cur);
         if next != cur {
@@ -3430,17 +3538,32 @@ fn use_known_environment_key(lines: &mut [String]) -> bool {
 
 /// Repairs what LXC cannot read in an existing config, e.g. one that a version
 /// up to timely-cloud 1.0.9 has saved or that comes from a backup or snapshot of that time.
+/// Also moves the host identity off the disk of the host, see [`DMI_DIR`].
 fn repair_ct_config(name: &str) {
+    repair_ct_config_file(name, Path::new(&format!("/var/lib/lxc/{name}/config")), Path::new(COMMON_CONF), &DMI_DIRS.map(Path::new));
+}
+
+fn repair_ct_config_file(name: &str, path: &Path, common: &Path, own: &[&Path]) {
     let _lock = crate::state::lock();
-    let path = format!("/var/lib/lxc/{name}/config");
-    let Ok(raw) = fs::read_to_string(&path) else { return };
-    let mut lines: Vec<String> = raw.lines().map(String::from).collect();
+    let Ok(raw) = fs::read_to_string(path) else { return };
+    let mut done = Vec::new();
+    let mut text = raw;
+    let included = includes(&text, common);
+    if let Some(next) = without_own_dmi_lines(&text, !included, own) {
+        text = next;
+        done.push(if included { "old lines for the host identity were removed" } else { "old lines for the host identity were replaced" });
+    }
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let order = put_net_types_first(&mut lines);
-    if !use_known_environment_key(&mut lines) && !order {
+    if use_known_environment_key(&mut lines) || order {
+        text = lines.join("\n") + "\n";
+        done.push("settings that LXC could not read were repaired");
+    }
+    if done.is_empty() {
         return;
     }
-    match crate::state::save_text(&path, &(lines.join("\n") + "\n")) {
-        Ok(()) => eprintln!("CT '{name}': settings that LXC could not read were repaired"),
+    match crate::state::save_text(path, &text) {
+        Ok(()) => eprintln!("CT '{name}': {}", done.join(", ")),
         Err(e) => eprintln!("CT '{name}': settings could not be repaired: {e}"),
     }
 }
@@ -4722,6 +4845,134 @@ mod tests {
         assert!(new.starts_with(own) && new.contains("lxc.cap.drop = sys_rawio\n") && !new.contains("/var/lib/timely"));
         assert_eq!(with_dmi_lines(&new), new);
         assert!(with_dmi_lines("a = b\n").starts_with("a = b\n\n"));
+    }
+
+    fn dmi_set(dir: &str, options: &str) -> String {
+        DMI_FILES.map(|(f, _)| format!("lxc.mount.entry = {dir}/{f} sys/devices/virtual/dmi/id/{f} none {options} 0 0\n")).concat()
+    }
+
+    fn cleaned(text: &str, keep: bool) -> Option<String> {
+        without_own_dmi_lines(text, keep, &DMI_DIRS.map(Path::new))
+    }
+
+    /// Lines about these files that are not ours.
+    const OTHER_DMI: &str = "lxc.mount.entry = /etc/product_name sys/devices/virtual/dmi/id/product_name none bind,ro 0 0\n\
+        lxc.mount.entry = /nonexistent/x/product_name sys/devices/virtual/dmi/id/product_name none bind,ro 0 0\n\
+        lxc.mount.entry = /run/timely/dmi/product_name sys/devices/virtual/dmi/id/board_name none bind,ro 0 0\n\
+        lxc.mount.entry = /var/lib/timely/dmi/notes sys/devices/virtual/dmi/id/notes none bind 0 0\n\
+        lxc.mount.entry = /var/lib/timely/dmi/sub/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind 0 0\n\
+        #lxc.mount.entry = /var/lib/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind 0 0\n\
+        lxc.mount.auto = proc:mixed\n";
+
+    #[test]
+    fn own_identity_lines_leave_the_files_of_the_administrator() {
+        for dir in DMI_DIRS {
+            // As versions wrote them, and as somebody moved them by hand.
+            for options in ["bind,ro,create=file", "bind,ro,create=file,optional"] {
+                let old = format!("# mine\n{}\n  lxc.tty.max = 4\n{OTHER_DMI}", dmi_set(dir, options));
+                let new = cleaned(&old, false).unwrap();
+                assert_eq!(new, format!("# mine\n\n  lxc.tty.max = 4\n{OTHER_DMI}"), "{dir} {options}");
+                assert_eq!(cleaned(&new, false), None);
+            }
+        }
+        assert_eq!(cleaned(OTHER_DMI, false), None);
+        assert_eq!(cleaned(OTHER_DMI, true), None);
+        assert_eq!(cleaned("", true), None);
+        // Nothing else is touched, not even the end of the file.
+        assert_eq!(cleaned(&format!("a = b\r\n{}c = d", dmi_set(DMI_DIRS[0], "bind")), false).unwrap(), "a = b\r\nc = d");
+    }
+
+    #[test]
+    fn settings_without_the_common_ones_keep_the_identity() {
+        let present = dmi_set(DMI_DIR, "bind,ro,create=file,optional");
+        let old = format!("a = b\n{}{}c = d\n", dmi_set("/nonexistent/old/dmi", "bind,ro,create=file"), dmi_set(DMI_DIRS[0], "bind,ro,create=file"));
+        let new = cleaned(&old, true).unwrap();
+        assert_eq!(new, format!("a = b\n{present}c = d\n"));
+        assert_eq!(cleaned(&new, true), None);
+        assert_eq!(cleaned(&dmi_set(DMI_DIR, "bind,ro,create=file"), true).unwrap(), present);
+        // Only what was there.
+        let one = dmi_set(DMI_DIRS[0], "bind").lines().next().unwrap().to_string();
+        assert_eq!(cleaned(&one, true).unwrap(), dmi_line("product_name"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn own_identity_files_are_known_under_every_path() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("timely-dmi-{}", crate::auth::random_hex(6)));
+        // The data is in another place, and an earlier name links to it.
+        fs::create_dir_all(root.join("srv/data/dmi")).unwrap();
+        fs::create_dir_all(root.join("lib")).unwrap();
+        symlink(root.join("srv/data"), root.join("lib/present")).unwrap();
+        symlink("present", root.join("lib/earlier")).unwrap();
+        // The administrator has a directory of their own, with a link to our file.
+        fs::create_dir_all(root.join("mine/dmi")).unwrap();
+        for (file, value) in DMI_FILES {
+            fs::write(root.join("srv/data/dmi").join(file), value).unwrap();
+            symlink(root.join("srv/data/dmi").join(file), root.join("mine/dmi").join(file)).unwrap();
+        }
+        let own = root.join("lib/present/dmi");
+        let gone = |dir: &str, options: &str| {
+            let text = dmi_set(&root.join(dir).to_string_lossy(), options);
+            match without_own_dmi_lines(&text, false, &[&own]) {
+                Some(rest) => rest.is_empty(),
+                None => false,
+            }
+        };
+        let (plain, optional) = ("bind,ro,create=file", "bind,ro,create=file,optional");
+        for (dir, with_plain, with_optional) in [
+            ("lib/present/dmi", true, true),
+            ("lib/earlier/dmi", true, true),
+            ("srv/data/dmi", true, true),
+            ("mine/dmi", false, false),
+            // Of another server.
+            ("srv/other/dmi", true, false),
+            ("srv/other/identity", false, false),
+        ] {
+            assert_eq!((gone(dir, plain), gone(dir, optional)), (with_plain, with_optional), "{dir}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_lines_go_from_files_only_when_there_are_some() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("timely-dmi-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(dir.join("more.d")).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let common = write("common.conf", "lxc.tty.max = 4\n");
+        write("debian.conf", &format!("lxc.include = {}\n", common.display()));
+        write("more.d/x.conf", &format!("lxc.include={}\n", dir.join("debian.conf").display()));
+        write("loop.conf", &format!("lxc.include = {}\n", dir.join("loop.conf").display()));
+        let own = DMI_DIRS.map(Path::new);
+        let old = dmi_set(DMI_DIRS[0], "bind,ro,create=file");
+        let present = dmi_set(DMI_DIR, "bind,ro,create=file,optional");
+        for (include, there) in [("common.conf", true), ("debian.conf", true), ("more.d", true), ("loop.conf", false), ("missing.conf", false)] {
+            let head = format!("lxc.include = {}\n", dir.join(include).display());
+            let ct = write("config", &format!("{head}{old}"));
+            fs::set_permissions(&ct, fs::Permissions::from_mode(0o640)).unwrap();
+            repair_ct_config_file("a", &ct, &common, &own);
+            assert_eq!(fs::read_to_string(&ct).unwrap(), if there { head } else { format!("{head}{present}") }, "{include}");
+            let after = fs::metadata(&ct).unwrap();
+            assert_eq!(after.mode() & 0o777, 0o640);
+            repair_ct_config_file("a", &ct, &common, &own);
+            assert_eq!(fs::metadata(&ct).unwrap().ino(), after.ino(), "written again");
+        }
+        let default = write("default.conf", &format!("lxc.net.0.type = empty\n{old}"));
+        tidy_default_conf(&default, &own);
+        assert_eq!(fs::read_to_string(&default).unwrap(), "lxc.net.0.type = empty\n");
+        let before = fs::metadata(&default).unwrap().ino();
+        tidy_default_conf(&default, &own);
+        assert_eq!(fs::metadata(&default).unwrap().ino(), before, "written again");
+        fs::remove_file(&default).unwrap();
+        tidy_default_conf(&default, &own);
+        assert!(!default.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
 
