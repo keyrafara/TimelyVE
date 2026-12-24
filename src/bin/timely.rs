@@ -48,6 +48,14 @@ async fn main() -> ExitCode {
             );
             Ok(())
         }
+        // For the installation of the package.
+        "setup" => match args.get(1).map(String::as_str) {
+            Some("guest-identity") => {
+                timely_core::lxc::ensure_guest_dmi();
+                Ok(())
+            }
+            _ => Err("Usage: timely setup guest-identity".into()),
+        },
         "vm" => handle_vm(&args[1..]).await,
         "ct" => handle_ct(&args[1..]).await,
         "storage" => handle_storage(&args[1..]),
