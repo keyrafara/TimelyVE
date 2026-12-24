@@ -17,7 +17,9 @@ function guestServiceNote(n) {
   const text = GUEST_SERVICE[n.guest_service];
   if (!text) return "";
   const small = "display:block;width:min(260px,60vw);white-space:normal;overflow-wrap:anywhere;font-size:11px;";
-  return `<p class="helper-text" style="margin:2px 0 0;${small}">${esc(text)}</p>${n.guest_service_detail ? `<code style="${small}">${esc(n.guest_service_detail)}</code>` : ""}`;
+  const part = (sentence, detail) => `<p class="helper-text" style="margin:2px 0 0;${small}">${esc(sentence)}</p>${detail ? `<code style="${small}">${esc(detail)}</code>` : ""}`;
+  const conflict = n.guest_service_conflict ? part("This bridge also has settings that are not from TimelyVE. They are left as they are, and so are those of TimelyVE, because guests may need them.", n.guest_service_conflict) : "";
+  return part(text, n.guest_service_detail) + conflict;
 }
 
 export function renderNodeView(t, host, toolbar) {

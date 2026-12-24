@@ -407,6 +407,10 @@ fn own_processes(service: &Service) -> Vec<(u32, Vec<String>)> {
     pids.into_iter().map(|pid| (pid, command_line(pid))).filter(|(_, args)| args.contains(&wanted)).collect()
 }
 
+pub fn runs(service: &Service) -> bool {
+    !own_processes(service).is_empty()
+}
+
 fn stop(service: &Service) -> bool {
     let running = own_processes(service);
     for (pid, _) in &running {
@@ -612,7 +616,7 @@ pub fn update(service: &Service) -> Result<(), String> {
 
 /// Look at all bridges again. Called every few seconds by the daemon.
 pub fn update_all() {
-    crate::network::vmbr1_is_ours();
+    crate::network::tidy_vmbr1();
     for service in services() {
         let _ = update(&service);
     }

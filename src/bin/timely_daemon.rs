@@ -568,6 +568,7 @@ async fn main() {
     }
     // NAT gateway: re-apply managed port forwards after reboot.
     std::thread::spawn(nat_apply_all);
+    timely_core::vmbr1::settle();
     // Isolated guest NAT (vmbr1 DHCP+NAT) when installer/postinst set it up.
     std::thread::spawn(|| {
         if let Err(e) = ensure_guest_nat() {

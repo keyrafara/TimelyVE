@@ -1553,7 +1553,6 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);
     }
 
-    let rootfs_path;
     let rootfs_spec;
     let zfs_pool_name = target_pool
         .as_ref()
@@ -1582,7 +1581,6 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
             .unwrap_or_else(|| format!("/{zfs_ds}"));
         if copy_rootfs_tree(&orig_rootfs, &zfs_mp).is_ok() {
             let _ = fs::remove_dir_all(&orig_rootfs);
-            rootfs_path = zfs_mp.clone();
             rootfs_spec = format!("dir:{zfs_mp}");
         } else {
             let _ = Command::new("zfs").args(["destroy", "-r", &zfs_ds]).status();
@@ -1595,7 +1593,6 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
             return Err(format!("The disk of the container could not be made. {e}"));
         }
         let _ = fs::remove_dir_all(&orig_rootfs);
-        rootfs_path = raw_str.clone();
         rootfs_spec = format!("loop:{raw_str}");
     }
 
