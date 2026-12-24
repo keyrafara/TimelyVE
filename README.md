@@ -185,6 +185,7 @@ ISO you additionally need root plus `mmdebstrap`, `squashfs-tools`,
 git clone https://github.com/keyrafara/TimelyVE.git
 cd TimelyVE
 
+sudo install -d -o "$(id -un)" /run/timely   # for the tests of the locks
 cargo test --release        # unit tests
 cargo build --release       # optimized binaries in target/release/
 

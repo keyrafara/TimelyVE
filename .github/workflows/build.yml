@@ -25,6 +25,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The services have this directory from systemd. Tests of the locks use it.
+      - name: Create the runtime directory
+        run: sudo install -d -o "$(id -un)" /run/timely
+
       - name: Run Rust unit tests (native hypervisor + installer)
         run: cargo test
 

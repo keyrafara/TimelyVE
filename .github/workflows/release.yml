@@ -60,6 +60,10 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # The services have this directory from systemd. Tests of the locks use it.
+      - name: Create the runtime directory
+        run: sudo install -d -o "$(id -un)" /run/timely
+
       - name: Run tests
         run: cargo test --release
 
