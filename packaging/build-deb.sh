@@ -21,16 +21,15 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * First release under the name TimelyVE. The package timelyve replaces
-    timely-cloud 1.0.6 to 1.0.9; guests, data and settings stay.
-  * Saving the network settings of a container keeps its config readable;
-    configs damaged by earlier versions are repaired.
-  * Guests behind NAT keep their network on hosts whose vmbr0 uses DHCP.
-  * Disks of running VMs are really resized.
-  * Permissions, HA, schedules and tokens go with a removed guest or user.
-  * Settings are saved in one step and never over a damaged file.
-  * Consoles fill their view and full-screen programs work in them.
-  * Users with access to single guests see no data of the host.
+  * DHCP for guests stays off a bridge that another DHCP server serves.
+  * Guests get the address of their bridge as DNS server, not one in the LAN.
+  * An update never takes the network of guests on vmbr1 away, and leaves a
+    vmbr1 alone that was set up by hand.
+  * Containers no longer show the disk of the host in df. Restart running
+    containers once.
+  * A container is only created or restored with a disk image, so its size
+    limit always applies. A conversion is compared before the old files go.
+  * Programs in new and restored containers keep their capabilities.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF
