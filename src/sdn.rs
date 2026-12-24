@@ -240,16 +240,28 @@ pub fn delete_vnet(name: &str) -> Result<(), String> {
             let _ = Command::new("ip").args(["link", "del", &format!("{raw}.s{}.{}", v.s_vlan, v.vni)]).status();
             let _ = Command::new("ip").args(["link", "del", &format!("{raw}.s{}", v.s_vlan)]).status();
         }
-        let pidf = format!("/run/timely-dnsmasq-{}.pid", v.name);
-        if let Ok(old_pid) = fs::read_to_string(&pidf) {
-            let _ = Command::new("kill").arg(old_pid.trim()).status();
-            let _ = fs::remove_file(&pidf);
-        }
+        crate::guest_dhcp::forget(&guest_service(v));
     }
     list.retain(|x| x.name != clean);
     save_vnets(&list)?;
     let _ = apply_sdn();
     Ok(())
+}
+
+fn guest_service(v: &SdnVnet) -> crate::guest_dhcp::Service {
+    let address = v.cidr.split_once('/').and_then(|(ip, prefix)| Some((ip.parse().ok()?, prefix.parse().ok().filter(|p| *p <= 32)?)));
+    crate::guest_dhcp::Service {
+        bridge: v.name.clone(),
+        address,
+        range: v.dhcp_range.clone(),
+        pid_file: format!("/run/timely-dnsmasq-{}.pid", v.name),
+        lease_file: format!("/run/timely/dnsmasq-{}.leases", v.name),
+    }
+}
+
+/// Networks with a DHCP range; only those of the kind "simple" are served.
+pub(crate) fn guest_services() -> Vec<crate::guest_dhcp::Service> {
+    list_vnets().iter().filter(|v| v.zone_kind == "simple" && !v.dhcp_range.is_empty()).map(guest_service).collect()
 }
 
 fn run_sdn_cmd(bin: &str, args: &[&str], errs: &mut Vec<String>, ignore_exists: bool) {
@@ -299,27 +311,10 @@ fn apply_vnets() -> Result<(), String> {
                     }
                 }
                 if !v.dhcp_range.is_empty() {
-                    let valid_range = validate_dhcp_range(&v.dhcp_range)?;
-                    let pidf = format!("/run/timely-dnsmasq-{}.pid", v.name);
-                    if let Ok(old_pid) = fs::read_to_string(&pidf) {
-                        let _ = Command::new("kill").arg(old_pid.trim()).status();
+                    validate_dhcp_range(&v.dhcp_range)?;
+                    if let Err(e) = crate::guest_dhcp::update(&guest_service(v)) {
+                        errs.push(e);
                     }
-                    let leasef = format!("/run/timely/dnsmasq-{}.leases", v.name);
-                    let _ = fs::create_dir_all("/run/timely");
-                    run_sdn_cmd(
-                        "dnsmasq",
-                        &[
-                            &format!("--interface={}", v.name),
-                            "--bind-interfaces",
-                            "--except-interface=lo",
-                            "--port=0",
-                            &format!("--dhcp-leasefile={leasef}"),
-                            &format!("--dhcp-range={valid_range},12h"),
-                            &format!("--pid-file={pidf}"),
-                        ],
-                        &mut errs,
-                        false,
-                    );
                 }
             }
             "vlan" => {
@@ -840,21 +835,26 @@ pub async fn run_due_replications() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn validates_sdn_multi_vnet_dnsmasq_isolation() {
-        let args = |name: &str, range: &str| -> Vec<String> {
-            vec![
-                format!("--interface={name}"),
-                "--bind-interfaces".into(),
-                "--except-interface=lo".into(),
-                "--port=0".into(),
-                format!("--dhcp-leasefile=/run/timely/dnsmasq-{name}.leases"),
-                format!("--dhcp-range={range},12h"),
-            ]
+    fn every_network_has_a_dhcp_server_of_its_own() {
+        let net = |name: &str, cidr: &str| {
+            super::guest_service(&super::SdnVnet {
+                name: name.into(),
+                zone: "z".into(),
+                zone_kind: "simple".into(),
+                vni: 1,
+                s_vlan: 0,
+                peers: String::new(),
+                cidr: cidr.into(),
+                dhcp_range: "10.10.0.10,10.10.0.100".into(),
+                snat: false,
+                bgp_asn: 0,
+                evpn_peers: String::new(),
+            })
         };
-        let a = args("vnet0", "10.10.0.10,10.10.0.100");
-        let b = args("vnet1", "10.20.0.10,10.20.0.100");
-        assert!(a.contains(&"--port=0".to_string()));
-        assert_ne!(a[4], b[4]);
+        let (a, b) = (net("vnet0", "10.10.0.1/24"), net("vnet1", ""));
+        assert!(a.pid_file != b.pid_file && a.lease_file != b.lease_file);
+        assert_eq!(a.address, Some((std::net::Ipv4Addr::new(10, 10, 0, 1), 24)));
+        assert_eq!(b.address, None);
     }
 
     #[test]

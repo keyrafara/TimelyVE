@@ -64,6 +64,9 @@ deb https://security.debian.org/debian-security trixie-security main contrib non
 APT_EOF
 fi
 
+FIRST_INSTALL=0
+[ -e /etc/timely/admin.conf ] || [ -e /var/lib/timelyve/installed ] || [ -e /var/lib/timely-cloud/installed ] || FIRST_INSTALL=1
+
 # Panel login: without admin.conf nobody can log in after a .deb install on
 # an existing Debian system. Generate a one-time root password, store it
 # mode 0600, and print it once so the admin can change it after first login.
@@ -114,9 +117,9 @@ fi
 # Isolated guest NAT bridge vmbr1 (10.10.10.1/24): guests default to it
 # and get DHCP+NAT from the host, so NAT Gateway forwards always have a
 # private guest IP even when the upstream switch (Hyper-V) drops guest
-# MACs on vmbr0. Only added when vmbr1 is not already configured
-# (home/Batam custom vmbr1 setups are left untouched).
-if [ "$IS_UBUNTU" -eq 0 ] && [ -f /etc/network/interfaces ] && ! grep -Eq '^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+vmbr1([[:space:]]|$)' /etc/network/interfaces; then
+# MACs on vmbr0. Only on a new installation, and only if there is no vmbr1:
+# whoever removed or replaced it does not want it back with an update.
+if [ "$IS_UBUNTU" -eq 0 ] && [ "$FIRST_INSTALL" -eq 1 ] && [ -f /etc/network/interfaces ] && /usr/bin/timely setup may-make-vmbr1; then
   cat >> /etc/network/interfaces <<'VMR1_EOF'
 
 # Timely guest NAT (vmbr1)

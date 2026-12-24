@@ -1,6 +1,8 @@
 [Unit]
 Description=TimelyVE Privileged Hypervisor Daemon (Proxmox pvedaemon equivalent)
-After=network-online.target
+# DNS servers of the host come first: guests use one that answers them, and it
+# could not start with ours on its port.
+After=network-online.target dnsmasq.service unbound.service named.service pihole-FTL.service
 Wants=network-online.target
 
 [Service]

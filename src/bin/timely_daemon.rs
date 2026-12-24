@@ -571,7 +571,7 @@ async fn main() {
     // Isolated guest NAT (vmbr1 DHCP+NAT) when installer/postinst set it up.
     std::thread::spawn(|| {
         if let Err(e) = ensure_guest_nat() {
-            eprintln!("guest NAT (vmbr1) setup failed: {e}");
+            eprintln!("Guests on vmbr1: {e}");
         }
     });
 
@@ -585,6 +585,11 @@ async fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
         }
+    });
+
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        timely_core::guest_dhcp::update_all();
     });
 
     let app = Router::new()

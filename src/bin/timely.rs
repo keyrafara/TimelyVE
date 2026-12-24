@@ -54,7 +54,8 @@ async fn main() -> ExitCode {
                 timely_core::lxc::ensure_guest_dmi();
                 Ok(())
             }
-            _ => Err("Usage: timely setup guest-identity".into()),
+            Some("may-make-vmbr1") => timely_core::vmbr1::may_be_made().map_err(|why| format!("TimelyVE does not set up a bridge for guests: {why}")),
+            _ => Err("Usage: timely setup [guest-identity|may-make-vmbr1]".into()),
         },
         "vm" => handle_vm(&args[1..]).await,
         "ct" => handle_ct(&args[1..]).await,

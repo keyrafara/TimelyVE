@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::guest_dhcp::Service;
 use crate::kvm::sanitize_tag;
 
 pub const NAT_BRIDGE: &str = "timelynat0";
@@ -31,9 +32,12 @@ pub fn normalize_net_mode(mode: Option<&str>) -> Result<String, String> {
     }
 }
 
-fn host_dns_servers_csv() -> String {
+pub(crate) fn host_dns_servers_csv() -> String {
     dns_servers_csv(&fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
 }
+
+/// For a host without resolvers of its own.
+pub(crate) const PUBLIC_DNS: &str = "1.1.1.1,8.8.8.8";
 
 /// Networks NAT guests never reach: link-local (cloud metadata) and
 /// carrier-grade NAT / overlay networks.
@@ -89,7 +93,7 @@ fn dns_servers_csv(resolv_conf: &str) -> String {
         .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok() && !ip.starts_with("127."))
         .take(3)
         .collect();
-    if ips.is_empty() { "1.1.1.1,8.8.8.8".into() } else { ips.join(",") }
+    if ips.is_empty() { PUBLIC_DNS.into() } else { ips.join(",") }
 }
 
 /// Interfaces with a default route, from the text of /proc/net/route.
@@ -134,8 +138,68 @@ pub fn keep_nat_forwarding() {
     }
 }
 
+/// Load rules, given as text.
+pub(crate) fn load_nft(rules: &str) -> Result<(), String> {
+    let mut child = Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("nft: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(rules.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| format!("nft: {e}"))?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+const NAT_PID_FILE: &str = "/run/timely-nat-dnsmasq.pid";
+const GUEST_PID_FILE: &str = "/run/timely-guest-dnsmasq.pid";
+
+fn nat_service(bridge: String) -> Service {
+    Service {
+        bridge,
+        address: Some((std::net::Ipv4Addr::new(10, 10, 200, 1), 24)),
+        range: "10.10.200.50,10.10.200.250,255.255.255.0".into(),
+        pid_file: NAT_PID_FILE.into(),
+        lease_file: "/run/timely-nat-dnsmasq.leases".into(),
+    }
+}
+
+fn vmbr1_service() -> Service {
+    Service {
+        bridge: "vmbr1".into(),
+        address: Some((std::net::Ipv4Addr::new(10, 10, 10, 1), 24)),
+        range: "10.10.10.100,10.10.10.200,255.255.255.0".into(),
+        pid_file: GUEST_PID_FILE.into(),
+        lease_file: "/run/timely-guest-dnsmasq.leases".into(),
+    }
+}
+
+/// The bridges of this module that TimelyVE set up on this host.
+pub(crate) fn guest_services() -> Vec<Service> {
+    let mut out = Vec::new();
+    let nat = nat_bridge();
+    if has_address(&nat, NAT_ADDRESS) {
+        out.push(nat_service(nat));
+    }
+    if crate::vmbr1::is_ours() {
+        out.push(vmbr1_service());
+    }
+    out
+}
+
+const NAT_ADDRESS: &str = "10.10.200.1/24";
+
+fn has_address(bridge: &str, cidr: &str) -> bool {
+    Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "dev", bridge])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == cidr))
+}
+
 /// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
-/// and DHCP-only dnsmasq (`--port=0`) are active for NAT containers.
+/// DHCP and DNS are active for NAT containers.
 pub fn ensure_nat_bridge() -> Result<(), String> {
     let bridge = nat_bridge();
     let bridge = bridge.as_str();
@@ -151,14 +215,9 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
             ));
         }
     }
-    let has_ip = Command::new("ip")
-        .args(["-4", "addr", "show", "dev", bridge])
-        .output()
-        .ok()
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("10.10.200.1/24"));
-    if !has_ip {
+    if !has_address(bridge, NAT_ADDRESS) {
         let out = Command::new("ip")
-            .args(["addr", "replace", "10.10.200.1/24", "dev", bridge])
+            .args(["addr", "replace", NAT_ADDRESS, "dev", bridge])
             .output()
             .map_err(|e| format!("Failed assigning NAT IP on {bridge}: {e}"))?;
         if !out.status.success() {
@@ -180,55 +239,16 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
     }
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
-    let pid_file = "/run/timely-nat-dnsmasq.pid";
-    let running_dhcp = dhcp_server_cmdline(pid_file);
+    let running_dhcp = dhcp_server_cmdline(NAT_PID_FILE);
     let dns = allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv());
     let nft_rules = format!(
         "table ip timely_nat\ndelete table ip timely_nat\ntable ip timely_nat {{\n  chain forward {{\n    type filter hook forward priority filter - 5; policy accept;\n{}    iifname \"{bridge}\" accept\n    oifname \"{bridge}\" ct state related,established accept\n  }}\n  chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr 10.10.200.0/24 oifname != \"{bridge}\" masquerade\n  }}\n}}\n",
         guest_isolation_rules(bridge, "10.10.200.0/24", BLOCKED_FOR_NAT, &dns)
     );
-    let mut child = Command::new("nft")
-        .arg("-f")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed running nft for NAT: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(nft_rules.as_bytes());
-    }
-    let nft_out = child.wait_with_output().map_err(|e| format!("nft NAT wait failed: {e}"))?;
-    if !nft_out.status.success() {
-        return Err(format!(
-            "Failed configuring nftables NAT: {}",
-            String::from_utf8_lossy(&nft_out.stderr).trim()
-        ));
-    }
-
-    if running_dhcp.is_none() {
-        let dns_opt = format!("--dhcp-option=option:dns-server,{}", host_dns_servers_csv());
-        let out = Command::new("dnsmasq")
-            .args([
-                "--conf-file=/dev/null",
-                "--port=0",
-                &format!("--interface={bridge}"),
-                "--bind-interfaces",
-                "--except-interface=lo",
-                "--dhcp-range=10.10.200.50,10.10.200.250,255.255.255.0,12h",
-                "--dhcp-option=option:router,10.10.200.1",
-                &dns_opt,
-                "--dhcp-leasefile=/run/timely-nat-dnsmasq.leases",
-                &format!("--pid-file={pid_file}"),
-                "--dhcp-authoritative",
-            ])
-            .output()
-            .map_err(|e| format!("Failed starting NAT DHCP (dnsmasq): {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "NAT DHCP dnsmasq failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+    load_nft(&nft_rules).map_err(|e| format!("Failed configuring nftables NAT: {e}"))?;
+    // Another DHCP server on the bridge, or none, is no reason not to start.
+    if let Err(e) = crate::guest_dhcp::update(&nat_service(bridge.to_string())) {
+        eprintln!("{e}");
     }
     Ok(())
 }
@@ -244,22 +264,20 @@ fn guest_nat_ruleset(dns_csv: &str) -> String {
 /// Bridges on which this host is the DHCP and DNS server of the guests.
 pub fn guest_bridges() -> Vec<String> {
     let mut out = vec![nat_bridge()];
-    if fs::read_to_string("/etc/network/interfaces").is_ok_and(|c| c.contains("# Timely guest NAT (vmbr1)")) {
+    if crate::vmbr1::is_ours() {
         out.push("vmbr1".into());
     }
     out.extend(crate::sdn::list_vnets().into_iter().filter(|v| !v.dhcp_range.is_empty()).map(|v| v.name));
     out
 }
 
-/// Isolated guest NAT on vmbr1 (10.10.10.1/24), only when the installer
-/// or .deb postinst marked it in /etc/network/interfaces. Guests default
-/// to vmbr1, get DHCP from dnsmasq here and NAT out via the host, so
-/// NAT Gateway forwards always have a private guest IP — even on
-/// Hyper-V where guest MACs on vmbr0 are dropped by port security.
-/// Custom vmbr1 setups without the marker (home/Batam) are untouched.
+/// Isolated guest NAT on vmbr1 (10.10.10.1/24), if TimelyVE made that bridge
+/// (see [`crate::vmbr1`]). Guests default to vmbr1, get DHCP and DNS from here
+/// and NAT out via the host, so NAT Gateway forwards always have a private
+/// guest IP, even on Hyper-V where guest MACs on vmbr0 are dropped by port
+/// security.
 pub fn ensure_guest_nat() -> Result<(), String> {
-    let cfg = fs::read_to_string("/etc/network/interfaces").unwrap_or_default();
-    if !cfg.contains("# Timely guest NAT (vmbr1)") {
+    if !vmbr1_is_ours() {
         return Ok(());
     }
     if !Path::new("/sys/class/net/vmbr1").exists() {
@@ -275,56 +293,32 @@ pub fn ensure_guest_nat() -> Result<(), String> {
         }
     }
     let _ = Command::new("ip")
-        .args(["addr", "replace", "10.10.10.1/24", "dev", "vmbr1"])
+        .args(["addr", "replace", crate::vmbr1::ADDRESS, "dev", "vmbr1"])
         .output();
     let _ = Command::new("ip").args(["link", "set", "vmbr1", "up"]).output();
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1");
 
-    let pid_file = "/run/timely-guest-dnsmasq.pid";
-    let running_dhcp = dhcp_server_cmdline(pid_file);
+    // Guests may use the NAT also if another server gives them their address.
+    let running_dhcp = dhcp_server_cmdline(GUEST_PID_FILE);
     let nft_rules = guest_nat_ruleset(&allowed_dns_csv(running_dhcp.as_deref(), &host_dns_servers_csv()));
-    let mut child = Command::new("nft")
-        .arg("-f").arg("-")
-        .stdin(Stdio::piped()).stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed running nft for guest NAT: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(nft_rules.as_bytes());
-    }
-    let nft_out = child.wait_with_output().map_err(|e| format!("nft guest NAT wait failed: {e}"))?;
-    if !nft_out.status.success() {
-        return Err(format!(
-            "Failed configuring nftables guest NAT: {}",
-            String::from_utf8_lossy(&nft_out.stderr).trim()
-        ));
-    }
+    load_nft(&nft_rules).map_err(|e| format!("Failed configuring nftables guest NAT: {e}"))?;
+    crate::guest_dhcp::update(&vmbr1_service())
+}
 
-    if running_dhcp.is_none() {
-        let dns_opt = format!("--dhcp-option=option:dns-server,{}", host_dns_servers_csv());
-        let out = Command::new("dnsmasq")
-            .args([
-                "--conf-file=/dev/null",
-                "--port=0",
-                "--interface=vmbr1",
-                "--bind-interfaces",
-                "--except-interface=lo",
-                "--dhcp-range=10.10.10.100,10.10.10.200,255.255.255.0,12h",
-                "--dhcp-option=option:router,10.10.10.1",
-                &dns_opt,
-                "--dhcp-leasefile=/run/timely-guest-dnsmasq.leases",
-                &format!("--pid-file={pid_file}"),
-                "--dhcp-authoritative",
-            ])
-            .output()
-            .map_err(|e| format!("Failed starting guest DHCP (dnsmasq): {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "Guest DHCP dnsmasq failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+/// Also makes sure that nothing of ours runs on a vmbr1 that is not.
+pub(crate) fn vmbr1_is_ours() -> bool {
+    crate::vmbr1::take_back();
+    let ours = crate::vmbr1::is_ours();
+    if !ours && Path::new(GUEST_PID_FILE).exists() {
+        crate::guest_dhcp::forget(&vmbr1_service());
     }
-    Ok(())
+    ours
+}
+
+/// Stop serving vmbr1.
+pub(crate) fn leave_vmbr1() {
+    crate::guest_dhcp::forget(&vmbr1_service());
+    let _ = Command::new("nft").args(["delete", "table", "ip", "timely_guest_nat"]).output();
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -343,6 +337,10 @@ pub struct NetInterfaceView {
     pub vlan_aware: bool,
     pub mtu: Option<u32>,
     pub comment: String,
+    /// Whether TimelyVE serves guests on this bridge, and if not, why: a code
+    /// that the UI has a text for, and a detail.
+    pub guest_service: String,
+    pub guest_service_detail: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -505,7 +503,10 @@ pub fn list_interfaces() -> Vec<NetInterfaceView> {
             }
         }
         let meta = cfg_meta.get(&name);
+        let (guest_service, guest_service_detail) = crate::vmbr1::note(&name).or_else(|| crate::guest_dhcp::note(&name)).unwrap_or_default();
         list.push(NetInterfaceView {
+            guest_service: guest_service.into(),
+            guest_service_detail,
             name,
             kind,
             state,
