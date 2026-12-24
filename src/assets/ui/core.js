@@ -1232,6 +1232,7 @@ const I18N_ID = {
   "Another DHCP server serves this bridge, so TimelyVE serves no DHCP and DNS here.": "Server DHCP lain melayani bridge ini, jadi TimelyVE tidak melayani DHCP dan DNS di sini.",
   "Another DHCP server was here. TimelyVE takes over when it has been gone for five minutes.": "Tadi ada server DHCP lain di sini. TimelyVE mengambil alih setelah server itu hilang lima menit.",
   "TimelyVE does not manage this bridge and leaves it alone.": "Bridge ini tidak dikelola TimelyVE, jadi dibiarkan apa adanya.",
+  "This bridge also has settings that are not from TimelyVE. They are left as they are, and so are those of TimelyVE, because guests may need them.": "Bridge ini juga punya setelan yang bukan dari TimelyVE. Setelan itu dibiarkan, begitu juga setelan TimelyVE, karena guest mungkin membutuhkannya.",
   "The DHCP server for guests could not be started.": "Server DHCP untuk guest tidak bisa dijalankan.",
 };
 

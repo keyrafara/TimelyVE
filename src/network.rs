@@ -183,7 +183,7 @@ pub(crate) fn guest_services() -> Vec<Service> {
     if has_address(&nat, NAT_ADDRESS) {
         out.push(nat_service(nat));
     }
-    if crate::vmbr1::is_ours() {
+    if serves_vmbr1() {
         out.push(vmbr1_service());
     }
     out
@@ -264,20 +264,20 @@ fn guest_nat_ruleset(dns_csv: &str) -> String {
 /// Bridges on which this host is the DHCP and DNS server of the guests.
 pub fn guest_bridges() -> Vec<String> {
     let mut out = vec![nat_bridge()];
-    if crate::vmbr1::is_ours() {
+    if serves_vmbr1() {
         out.push("vmbr1".into());
     }
     out.extend(crate::sdn::list_vnets().into_iter().filter(|v| !v.dhcp_range.is_empty()).map(|v| v.name));
     out
 }
 
-/// Isolated guest NAT on vmbr1 (10.10.10.1/24), if TimelyVE made that bridge
-/// (see [`crate::vmbr1`]). Guests default to vmbr1, get DHCP and DNS from here
+/// Isolated guest NAT on vmbr1 (10.10.10.1/24), if our settings for that bridge
+/// are there (see [`crate::vmbr1`]). Guests default to vmbr1, get DHCP and DNS from here
 /// and NAT out via the host, so NAT Gateway forwards always have a private
 /// guest IP, even on Hyper-V where guest MACs on vmbr0 are dropped by port
 /// security.
 pub fn ensure_guest_nat() -> Result<(), String> {
-    if !vmbr1_is_ours() {
+    if !crate::vmbr1::is_served() {
         return Ok(());
     }
     if !Path::new("/sys/class/net/vmbr1").exists() {
@@ -305,14 +305,18 @@ pub fn ensure_guest_nat() -> Result<(), String> {
     crate::guest_dhcp::update(&vmbr1_service())
 }
 
-/// Also makes sure that nothing of ours runs on a vmbr1 that is not.
-pub(crate) fn vmbr1_is_ours() -> bool {
-    crate::vmbr1::take_back();
-    let ours = crate::vmbr1::is_ours();
-    if !ours && Path::new(GUEST_PID_FILE).exists() {
+/// Also without our settings, if a DHCP server of ours still runs from before
+/// they were removed and guests are on the bridge: it stays until the host is
+/// restarted or another server is there.
+pub(crate) fn serves_vmbr1() -> bool {
+    crate::vmbr1::is_served() || (crate::guest_dhcp::runs(&vmbr1_service()) && crate::vmbr1::has_guests())
+}
+
+/// End a DHCP server on vmbr1 that nobody needs any more.
+pub(crate) fn tidy_vmbr1() {
+    if Path::new(GUEST_PID_FILE).exists() && !serves_vmbr1() {
         crate::guest_dhcp::forget(&vmbr1_service());
     }
-    ours
 }
 
 /// Stop serving vmbr1.
@@ -341,6 +345,9 @@ pub struct NetInterfaceView {
     /// that the UI has a text for, and a detail.
     pub guest_service: String,
     pub guest_service_detail: String,
+    /// The file with settings of somebody else for a bridge that TimelyVE
+    /// serves.
+    pub guest_service_conflict: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -507,6 +514,7 @@ pub fn list_interfaces() -> Vec<NetInterfaceView> {
         list.push(NetInterfaceView {
             guest_service: guest_service.into(),
             guest_service_detail,
+            guest_service_conflict: crate::vmbr1::conflict(&name).unwrap_or_default(),
             name,
             kind,
             state,
