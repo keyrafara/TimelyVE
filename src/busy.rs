@@ -7,7 +7,7 @@
 use crate::forget::GuestRef;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DIR: &str = "/run/timely/locks";
 
@@ -28,7 +28,8 @@ impl Drop for GuestLock {
 fn path(guest: &GuestRef) -> PathBuf {
     let name = match guest {
         GuestRef::Vm(id) => format!("vm-{id}"),
-        GuestRef::Ct(name, _) => format!("ct-{}", name.replace('/', "_")),
+        // Trimmed like the name of the container that is worked on.
+        GuestRef::Ct(name, _) => format!("ct-{}", name.trim().replace('/', "_")),
     };
     PathBuf::from(DIR).join(name)
 }
@@ -43,6 +44,23 @@ fn label(guest: &GuestRef) -> String {
 fn open(guest: &GuestRef) -> Option<File> {
     let _ = fs::create_dir_all(DIR);
     OpenOptions::new().create(true).append(true).read(true).open(path(guest)).ok()
+}
+
+/// Whether there is something to lock: the guest has settings, or an operation
+/// that makes it or puts it back has a lock already. Creates nothing. Names in
+/// requests are only locked if this is true, so they cannot fill up `DIR`.
+pub fn is_known(guest: &GuestRef) -> bool {
+    let settings = match guest {
+        GuestRef::Vm(id) => crate::kvm::vm_config_path(*id),
+        GuestRef::Ct(name, _) => {
+            let name = name.trim();
+            if name.is_empty() || name.contains('/') || name.starts_with('.') {
+                return false;
+            }
+            Path::new("/var/lib/lxc").join(name).join("config")
+        }
+    };
+    settings.exists() || path(guest).exists()
 }
 
 /// What runs on the guest right now.
@@ -159,6 +177,22 @@ mod tests {
         drop(backup);
         let _ = fs::remove_file(path(&vm));
         let _ = fs::remove_file(path(&other));
+    }
+
+    #[test]
+    fn only_a_guest_that_exists_or_is_being_made_is_known() {
+        let vm = GuestRef::Vm(4_000_000_004);
+        let ct = |name: &str| GuestRef::Ct(name.into(), None);
+        assert!(!is_known(&vm) && !path(&vm).exists());
+        for name in ["zz-no-such-ct", "", " ", "..", "../..", "a/b", "zz-no\u{e9}"] {
+            assert!(!is_known(&ct(name)), "{name}");
+        }
+        assert!(!path(&ct("zz-no-such-ct")).exists());
+        let making = begin(&vm, "its creation").unwrap();
+        assert!(is_known(&vm));
+        drop(making);
+        let _ = fs::remove_file(path(&vm));
+        assert_eq!(path(&ct(" web ")), path(&ct("web")));
     }
 
     #[tokio::test]
