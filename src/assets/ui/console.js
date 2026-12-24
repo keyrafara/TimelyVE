@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261225a";
+import { $, api, esc, state } from "./core.js?v=20261225b";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -635,7 +635,7 @@ export async function connectShell(target) {
   };
   ws.onclose = () => {
     if (ws !== shellWs) return;
-    if (usingXterm && term && term === xtermTerm) term.writeln("\r\n\x1b[33m[Console terputus - klik Reconnect]\x1b[0m");
+    if (usingXterm && term && term === xtermTerm) term.writeln("\r\n\x1b[33m[Console disconnected - click Reconnect]\x1b[0m");
     else appendShell("\n[Disconnected]\n");
   };
 }
