@@ -417,7 +417,7 @@
           if (st.status === "done") {
             clearInterval(poll);
             $("#install-title").textContent = "Installation Complete!";
-            $("#install-sub").textContent = "Please remove USB/ISO installation media (optical media will auto-eject on Reboot).";
+            $("#install-sub").textContent = "Remove the ISO or the USB stick, then click Reboot Now.";
             $("#reboot-btn").hidden = false;
           } else if (st.status === "error") {
             clearInterval(poll);

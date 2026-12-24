@@ -574,7 +574,13 @@ fn execute_install<F: FnMut(u16, &str)>(p: &InstallParams, mut on_progress: F) -
     }
     let _ = run_cmd("umount", &["-lf", "/target/boot/efi"]);
     let _ = run_cmd("umount", &["-lf", "/target"]);
-    let _ = run_cmd("sync", &[]);
+    // The live system runs from the ISO or the USB stick, which may be taken out
+    // from now on. Whatever the installer still does has to be in memory.
+    #[cfg(unix)]
+    unsafe {
+        libc::sync();
+        libc::mlockall(libc::MCL_CURRENT);
+    }
 
     on_progress(100, "Installation complete!");
     Ok(())
@@ -678,7 +684,7 @@ async fn web_api_install(
 
     {
         let mut p = state.progress.lock().unwrap();
-        if p.status == "running" {
+        if matches!(p.status.as_str(), "running" | "rebooting") {
             return (
                 StatusCode::CONFLICT,
                 Json(json!({ "error": "An installation is already running." })),
@@ -716,34 +722,67 @@ async fn web_api_install(
     (StatusCode::ACCEPTED, Json(json!({ "ok": true })))
 }
 
+/// Asks the drive. The size in /sys is still that of the ISO after it was taken
+/// out, because the live system keeps the drive open.
+#[cfg(unix)]
 fn is_iso_media_present() -> bool {
-    fs::read_to_string("/sys/block/sr0/size")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|sz| sz > 0)
-        .unwrap_or(false)
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const CDROM_DRIVE_STATUS: u32 = 0x5326;
+    const CDSL_CURRENT: i32 = i32::MAX;
+    const CDS_DISC_OK: i32 = 4;
+    let Ok(drive) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/sr0") else { return false };
+    unsafe { libc::ioctl(drive.as_raw_fd(), CDROM_DRIVE_STATUS as _, CDSL_CURRENT) == CDS_DISC_OK }
 }
 
-fn try_eject_media() {
-    // With `output`, so that messages do not land on the installer screen.
-    let _ = Command::new("umount").args(["-lf", "/run/live/medium"]).output();
-    let _ = Command::new("umount").args(["-lf", "/lib/live/mount/medium"]).output();
-    let _ = Command::new("eject").args(["-f", "/dev/sr0"]).output();
+#[cfg(not(unix))]
+fn is_iso_media_present() -> bool {
+    false
+}
+
+/// Restart after the installation. By the kernel, because no program can start
+/// any more when the ISO or the USB stick is out, not even `systemctl`.
+fn reboot_now() {
+    // Does nothing but wait if all is on the disk, as after `execute_install`.
+    #[cfg(unix)]
+    unsafe {
+        libc::sync();
+    }
+    if fs::write("/proc/sysrq-trigger", "b").is_err() {
+        let _ = Command::new("systemctl").arg("reboot").status();
+    }
+}
+
+/// What keeps the web installer from restarting now, if anything does.
+fn web_reboot_refusal(status: &str, force: bool, iso_in_drive: bool) -> Option<serde_json::Value> {
+    if status != "done" {
+        return Some(json!({ "ok": false, "message": "The installation is not finished." }));
+    }
+    (iso_in_drive && !force).then(|| json!({
+        "ok": false,
+        "media_present": true,
+        "message": "Installation ISO is still attached (/dev/sr0). Remove it first (VirtualBox: Devices -> Optical Drives -> Remove disk from virtual drive), then click Reboot again."
+    }))
 }
 
 async fn web_api_reboot(
+    State(state): State<WebInstallerState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    try_eject_media();
     let force = q.get("force").map(|v| v == "1").unwrap_or(false);
-    if !force && is_iso_media_present() {
-        return Json(json!({
-            "ok": false,
-            "media_present": true,
-            "message": "Installation ISO is still attached (/dev/sr0). Remove it first (VirtualBox: Devices -> Optical Drives -> Remove disk from virtual drive), then click Reboot again."
-        }));
+    {
+        let mut p = state.progress.lock().unwrap();
+        if let Some(refusal) = web_reboot_refusal(&p.status, force, is_iso_media_present()) {
+            return Json(refusal);
+        }
+        // No other installation can begin now.
+        p.status = "rebooting".into();
     }
-    let _ = Command::new("systemctl").arg("reboot").spawn();
+    // After the answer has been sent.
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        reboot_now();
+    });
     Json(json!({ "ok": true, "media_present": false }))
 }
 
@@ -894,7 +933,7 @@ fn render_step_panel(f: &mut ratatui::Frame, area: Rect, app: &mut InstallerApp)
                 Line::from(""),
                 Line::from(Span::styled("TimelyVE Installation Successful!", Style::default().fg(TEAL).add_modifier(Modifier::BOLD))),
                 Line::from("• Open https://<SERVER-IP>:8006 after reboot."),
-                Line::from("• Press [Enter] to reboot now."),
+                Line::from("• Remove the ISO or the USB stick, then press [Enter] to reboot."),
             ];
             if let Some(note) = &app.validation_error {
                 lines.push(Line::from(""));
@@ -946,6 +985,10 @@ fn run_tui_installer() -> io::Result<()> {
                 app.logs.push(format!("[{pct}%] {msg}"));
                 draw_ui(&mut terminal, &mut app);
             });
+            // Keys that were pressed meanwhile are not meant for the next screen.
+            while event::poll(Duration::ZERO)? {
+                let _ = event::read()?;
+            }
             app.step = match res {
                 Ok(()) => Step::Done,
                 Err(e) => Step::Failed(e),
@@ -1006,13 +1049,12 @@ fn run_tui_installer() -> io::Result<()> {
                     },
                     Step::Done => {
                         if key.code == KeyCode::Enter {
-                            try_eject_media();
                             if is_iso_media_present() && app.validation_error.is_none() {
                                 app.validation_error = Some(
                                     "The ISO is still in the drive (/dev/sr0). Remove it, then press [Enter] again to reboot.".into(),
                                 );
                             } else {
-                                let _ = Command::new("systemctl").arg("reboot").status();
+                                reboot_now();
                                 break;
                             }
                         }
@@ -1046,6 +1088,17 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_web_installer_restarts_only_after_an_installation() {
+        for status in ["idle", "running", "error", "rebooting"] {
+            assert!(web_reboot_refusal(status, true, false).is_some(), "{status}");
+        }
+        assert_eq!(web_reboot_refusal("done", false, true).unwrap()["media_present"], true);
+        assert!(web_reboot_refusal("done", true, true).is_none());
+        // Taken out before the first click, or an installation from a USB stick.
+        assert!(web_reboot_refusal("done", false, false).is_none());
+    }
 
     #[test]
     fn stale_image_host_keys_are_removed() {
