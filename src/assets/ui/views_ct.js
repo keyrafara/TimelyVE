@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261226a";
-import { renderSvgChart } from "./charts.js?v=20261226a";
-import { renderShellPane } from "./console.js?v=20261226a";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261226b";
+import { renderSvgChart } from "./charts.js?v=20261226b";
+import { renderShellPane } from "./console.js?v=20261226b";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -194,7 +194,7 @@ export function renderCtView(t, host, toolbar) {
       const veth = `veth${ct?.ctid || 100}i*`;
       const gopt = state.guestFwOptions[fwScope] || { enabled: true, policy_in: "ACCEPT", policy_out: "ACCEPT", dhcp: true, macfilter: true };
       html = `<section class="panel"><div class="panel-head"><h2>CT '${esc(state.scopeId)}' Firewall (nftables · <code>${esc(veth)}</code>)</h2><button type="button" class="btn-primary btn-sm" id="apply-fw-btn">Apply nftables</button></div>
-        <form id="guest-fw-opts-form" class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:2px dashed color-mix(in srgb, var(--border) 35%, transparent);align-items:end;">
+        <form id="guest-fw-opts-form" class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);align-items:end;">
           <input type="hidden" name="scope" value="${esc(fwScope)}" />
           <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="enabled" value="1" ${gopt.enabled !== false ? "checked" : ""} /> Firewall</label>
           <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="dhcp" value="1" ${gopt.dhcp !== false ? "checked" : ""} /> DHCP</label>

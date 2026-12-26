@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261226a";
+import { $, api, esc, state } from "./core.js?v=20261226b";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -202,7 +202,7 @@ export async function connectShell(target) {
         scrollback: 1000,
         cols: 80,
         rows: 24,
-        theme: { background: "#101114", foreground: "#ece9e2", cursor: "#e0a458", selectionBackground: "#f0b35e", selectionForeground: "#101114", selectionInactiveBackground: "#f0b35e" },
+        theme: { background: "#0c0c0e", foreground: "#ececf0", cursor: "#f4f4f5", selectionBackground: "#f4f4f5", selectionForeground: "#0a0a0b", selectionInactiveBackground: "#c9c9d0" },
       });
       xtermTerm = term;
       term.open(box);
