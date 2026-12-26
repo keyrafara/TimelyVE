@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::inside::Inside;
 use crate::kvm::{sanitize_tag, DATA_ROOT};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -799,14 +800,11 @@ fn read_ct_pve_meta(name: &str, mounts: &[String]) -> (String, String, String, f
 
 /// Earlier versions wrote `10-<name>-eth0.network` into the container. The
 /// first matching file wins in systemd-networkd, so ours sorts before it.
-fn has_static_networkd_file(rootfs_dir: &Path) -> bool {
-    fs::read_dir(rootfs_dir.join("etc/systemd/network")).is_ok_and(|entries| {
-        entries.flatten().any(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            name == "05-timely-eth0.network" || name.starts_with("10-") && name.ends_with("-eth0.network")
-        })
-    })
+fn has_static_networkd_file(disk: &Inside) -> bool {
+    disk.list("etc/systemd/network").iter().any(|name| name == "05-timely-eth0.network" || name.starts_with("10-") && name.ends_with("-eth0.network"))
 }
+
+const INTERFACES: &str = "etc/network/interfaces";
 
 pub fn apply_ct_static_net_to_rootfs(
     rootfs_dir: &Path,
@@ -816,37 +814,23 @@ pub fn apply_ct_static_net_to_rootfs(
     gw6: Option<&str>,
     dns: Option<&str>,
 ) {
+    let Some(disk) = Inside::open(rootfs_dir) else { return };
     let has_v4 = ip_cidr.map(|s| s.contains('/')).unwrap_or(false);
     let has_v6 = ip6_cidr.map(|s| s.contains('/')).unwrap_or(false);
     if !has_v4 && !has_v6 {
-        if has_static_networkd_file(rootfs_dir) {
-            let _ = fs::write(rootfs_dir.join("etc/systemd/network/05-timely-eth0.network"), "[Match]\nName=eth0\n\n[Network]\nDHCP=yes\n");
+        if has_static_networkd_file(&disk) {
+            disk.write("etc/systemd/network/05-timely-eth0.network", "[Match]\nName=eth0\n\n[Network]\nDHCP=yes\n", None, None);
         }
-        let np_file = rootfs_dir.join("etc/netplan/10-lxc.yaml");
-        if let Ok(raw) = fs::read_to_string(&np_file) {
-            if raw.contains("dhcp4: false") {
-                let _ = fs::write(
-                    &np_file,
-                    "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: true\n",
-                );
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&np_file, fs::Permissions::from_mode(0o600));
-                }
-            }
+        if disk.read("etc/netplan/10-lxc.yaml").is_some_and(|raw| raw.contains("dhcp4: false")) {
+            disk.write("etc/netplan/10-lxc.yaml", "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: true\n", Some(0o600), None);
         }
-        let ifaces_path = rootfs_dir.join("etc/network/interfaces");
-        if let Ok(raw) = fs::read_to_string(&ifaces_path) {
-            if raw.contains("iface eth0 inet manual") {
-                let _ = fs::write(&ifaces_path, raw.replace("iface eth0 inet manual", "iface eth0 inet dhcp"));
-            }
+        if let Some(raw) = disk.read(INTERFACES).filter(|raw| raw.contains("iface eth0 inet manual")) {
+            disk.write(INTERFACES, &raw.replace("iface eth0 inet manual", "iface eth0 inet dhcp"), None, None);
         }
         return;
     }
     // 1. systemd-networkd (Debian/Ubuntu/Rocky/Arch templates): disable template DHCP=yes and write static eth0.network
-    let sd_dir = rootfs_dir.join("etc/systemd/network");
-    if sd_dir.exists() {
+    if disk.is_dir("etc/systemd/network") {
         let mut net = String::from("[Match]\nName=eth0\n\n[Network]\nDHCP=no\n");
         if let Some(v4) = ip_cidr.filter(|s| s.contains('/')) {
             net.push_str(&format!("Address={v4}\n"));
@@ -865,26 +849,17 @@ pub fn apply_ct_static_net_to_rootfs(
                 net.push_str(&format!("DNS={s}\n"));
             }
         }
-        let _ = fs::remove_file(sd_dir.join("eth0.network"));
-        let _ = fs::write(sd_dir.join("05-timely-eth0.network"), net);
+        disk.remove("etc/systemd/network", "eth0.network");
+        disk.write("etc/systemd/network/05-timely-eth0.network", &net, None, None);
     }
     // 2. ifupdown (/etc/network/interfaces on Debian/Alpine): prevent dhclient from clobbering static IP
-    let ifaces_path = rootfs_dir.join("etc/network/interfaces");
-    if let Ok(raw) = fs::read_to_string(&ifaces_path) {
-        if raw.contains("iface eth0 inet dhcp") {
-            let replaced = raw.replace("iface eth0 inet dhcp", "iface eth0 inet manual");
-            let _ = fs::write(&ifaces_path, replaced);
-        }
+    if let Some(raw) = disk.read(INTERFACES).filter(|raw| raw.contains("iface eth0 inet dhcp")) {
+        disk.write(INTERFACES, &raw.replace("iface eth0 inet dhcp", "iface eth0 inet manual"), None, None);
     }
     // 3. Netplan (/etc/netplan on Ubuntu Noble/Jammy LXC templates): override template dhcp4 yaml
-    let netplan_dir = rootfs_dir.join("etc/netplan");
-    if netplan_dir.exists() {
-        if let Ok(entries) = fs::read_dir(&netplan_dir) {
-            for e in entries.flatten() {
-                if e.path().extension().and_then(|s| s.to_str()) == Some("yaml") {
-                    let _ = fs::remove_file(e.path());
-                }
-            }
+    if disk.is_dir("etc/netplan") {
+        for name in disk.list("etc/netplan").iter().filter(|n| n.ends_with(".yaml")) {
+            disk.remove("etc/netplan", name);
         }
         let mut yaml = String::from(
             "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: false\n      dhcp6: false\n      addresses:\n",
@@ -918,13 +893,7 @@ pub fn apply_ct_static_net_to_rootfs(
                 ));
             }
         }
-        let np_file = netplan_dir.join("10-lxc.yaml");
-        let _ = fs::write(&np_file, yaml);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&np_file, fs::Permissions::from_mode(0o600));
-        }
+        disk.write("etc/netplan/10-lxc.yaml", &yaml, Some(0o600), None);
     }
 }
 
@@ -1238,8 +1207,8 @@ fn read_proc_net_bytes(pid: u32) -> u64 {
 }
 
 fn read_ct_dns(name: &str, rootfs_path: &str) -> String {
-    if let Some(found) = fs::read_to_string(format!("{rootfs_path}/etc/resolv.conf"))
-        .ok()
+    if let Some(found) = Inside::open(Path::new(rootfs_path))
+        .and_then(|disk| disk.read("etc/resolv.conf"))
         .map(|s| {
             s.lines()
                 .filter_map(|l| l.trim().strip_prefix("nameserver "))
@@ -1303,21 +1272,13 @@ touch /etc/timely-ssh-ready
 systemctl disable timely-ssh-setup.service 2>/dev/null || true
 "#;
     let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
-    let sbin = rootfs.join("usr/local/sbin");
-    let units = rootfs.join("etc/systemd/system");
-    let wants = units.join("multi-user.target.wants");
-    if fs::create_dir_all(&sbin).is_err() || fs::create_dir_all(&wants).is_err() { return; }
-    let script_path = sbin.join("timely-ssh-setup");
-    if fs::write(&script_path, script).is_err() { return; }
-    let _ = fs::write(units.join("timely-ssh-setup.service"), unit);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
-        let link = wants.join("timely-ssh-setup.service");
-        let _ = fs::remove_file(&link);
-        let _ = std::os::unix::fs::symlink("../timely-ssh-setup.service", &link);
+    let Some(disk) = Inside::open(rootfs) else { return };
+    let (units, wants) = ("etc/systemd/system", "etc/systemd/system/multi-user.target.wants");
+    if !disk.make_dirs("usr/local/sbin", None) || !disk.make_dirs(wants, None) || !disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) {
+        return;
     }
+    disk.write(&format!("{units}/timely-ssh-setup.service"), unit, None, None);
+    disk.link(wants, "timely-ssh-setup.service", "../timely-ssh-setup.service");
 }
 
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
@@ -1413,7 +1374,9 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
             let _ = fs::remove_dir_all(&ct_dir);
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        let _ = fs::remove_dir_all(Path::new(&orig_rootfs).join("etc/vzdump"));
+        if let Some(disk) = Inside::open(Path::new(&orig_rootfs)) {
+            disk.remove_dir("etc", "vzdump");
+        }
         let arch = sanitize_tag(req.arch.as_deref().unwrap_or("amd64")).unwrap_or_else(|_| "amd64".into());
         let lxc_arch = if arch == "arm64" || arch == "aarch64" { "arm64" } else { "linux64" };
         let base_cfg = format!(
@@ -1495,7 +1458,9 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
             .map(|x| format!("nameserver {x}\n"))
             .collect();
         if !content.is_empty() {
-            let _ = fs::write(format!("{orig_rootfs}/etc/resolv.conf"), content);
+            if let Some(disk) = Inside::open(Path::new(&orig_rootfs)) {
+                disk.write("etc/resolv.conf", &content, None, None);
+            }
         }
     }
     apply_ct_static_net_to_rootfs(
@@ -1506,51 +1471,30 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         req.ipv6_gateway.as_deref().map(str::trim),
         effective_dns.as_deref(),
     );
-    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
-        use std::io::Write;
-        use std::process::Stdio;
-        if let Ok(mut child) = Command::new("chroot")
-            .args([&orig_rootfs, "/usr/sbin/chpasswd"])
-            .stdin(Stdio::piped())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = writeln!(stdin, "root:{pw}");
-            }
-            match child.wait() {
-                Ok(st) if st.success() => {}
-                _ => {
-                    let _ = fs::remove_dir_all(&ct_dir);
-                    return Err("Failed to set root password in container (chpasswd)".into());
-                }
-            }
-        }
-    }
     if let Some(ssh_k) = req.ssh_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !k.contains('\n')) {
-        let ssh_dir = Path::new(&orig_rootfs).join("root/.ssh");
-        if fs::create_dir_all(&ssh_dir).is_ok() {
-            let auth_keys = ssh_dir.join("authorized_keys");
-            let mut existing = fs::read_to_string(&auth_keys).unwrap_or_default();
+        let keys = "root/.ssh/authorized_keys";
+        if let Some(disk) = Inside::open(Path::new(&orig_rootfs)).filter(|d| d.make_dirs("root/.ssh", Some(0o700))) {
+            let mut existing = disk.read(keys).unwrap_or_default();
             if !existing.lines().any(|l| l.trim() == ssh_k) {
                 if !existing.is_empty() && !existing.ends_with('\n') {
                     existing.push('\n');
                 }
                 existing.push_str(ssh_k);
                 existing.push('\n');
-                let _ = fs::write(&auth_keys, existing);
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
-                let _ = fs::set_permissions(&auth_keys, fs::Permissions::from_mode(0o600));
-            }
+            disk.write(keys, &existing, Some(0o600), None);
         }
     }
     install_first_boot_ssh(Path::new(&orig_rootfs));
     // Shift rootfs UID/GIDs by +100000 when creating an unprivileged container
     if req.unprivileged.unwrap_or(false) {
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);
+    }
+    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
+        if !set_new_password(Path::new(&orig_rootfs), pw, req.unprivileged.unwrap_or(false)) {
+            let _ = fs::remove_dir_all(&ct_dir);
+            return Err("Failed to set root password in container (chpasswd)".into());
+        }
     }
 
     let rootfs_spec;
@@ -1727,6 +1671,25 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         crate::state::save_text(&cfg_path, &cfg)?;
     }
     Ok(())
+}
+
+/// Set the password of root in the files of a new container, with the user IDs
+/// that the container will have.
+fn set_new_password(rootfs: &Path, password: &str, unprivileged: bool) -> bool {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = if unprivileged {
+        let mut cmd = Command::new("lxc-usernsexec");
+        cmd.args(["-m", "b:0:100000:65536", "--", "chroot"]);
+        cmd
+    } else {
+        Command::new("chroot")
+    };
+    let Ok(mut child) = cmd.args([".", "/usr/sbin/chpasswd"]).current_dir(rootfs).stdin(Stdio::piped()).spawn() else { return false };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "root:{password}");
+    }
+    child.wait().is_ok_and(|st| st.success())
 }
 
 pub fn shift_dir_uids(root: &Path, offset: u32) {
@@ -2451,16 +2414,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
             return Err(String::from_utf8_lossy(&mkfs.stderr).trim().to_string());
         }
         if lines.iter().any(|l| l.trim().starts_with("lxc.idmap")) {
-            let tmp_mp = format!("/tmp/timely-mp-chown-{clean}");
-            let _ = fs::create_dir_all(&tmp_mp);
-            if Command::new("mount").args(["-o", "loop", mp_str.as_str(), tmp_mp.as_str()]).status().map(|s| s.success()).unwrap_or(false) {
-                #[cfg(unix)]
-                {
-                    let _ = std::os::unix::fs::lchown(&tmp_mp, Some(100_000), Some(100_000));
-                }
-                let _ = Command::new("umount").arg(&tmp_mp).status();
+            if let Ok(mounted) = crate::workdir::MountedVolume::mount(&mp_str, "", "loop") {
+                let _ = std::os::unix::fs::lchown(mounted.base(), Some(100_000), Some(100_000));
             }
-            let _ = fs::remove_dir(&tmp_mp);
         }
         lines.push(format!("lxc.mount.entry = {mp_str} {mp_rel} ext4 loop,create=dir 0 0"));
     }
@@ -2619,15 +2575,6 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
     Ok(())
 }
 
-fn chown_if_unpriv(path: &Path, unpriv: bool) {
-    #[cfg(unix)]
-    if unpriv && path.exists() {
-        let _ = std::os::unix::fs::lchown(path, Some(100_000), Some(100_000));
-    }
-    #[cfg(not(unix))]
-    let _ = (path, unpriv);
-}
-
 fn apply_rootfs_sync_at(
     root: &Path,
     hostname: Option<&str>,
@@ -2641,14 +2588,16 @@ fn apply_rootfs_sync_at(
     unpriv: bool,
     has_eth0: bool,
 ) {
+    const NETPLAN: &str = "etc/netplan/10-lxc.yaml";
+    let owner = unpriv.then_some(100_000);
+    let Some(disk) = Inside::open(root) else { return };
     if has_eth0 {
         apply_ct_static_net_to_rootfs(root, ip4, gw4, ip6, gw6, dns);
     } else {
-        let _ = fs::remove_file(root.join("etc/systemd/network/05-timely-eth0.network"));
+        disk.remove("etc/systemd/network", "05-timely-eth0.network");
     }
-    let np_file = root.join("etc/netplan/10-lxc.yaml");
-    if np_file.exists() && !extra_nics_net.is_empty() {
-        if let Ok(mut yaml) = fs::read_to_string(&np_file) {
+    if let Some(mut yaml) = disk.read(NETPLAN) {
+        if !extra_nics_net.is_empty() {
             for (idx, e_ip4, e_gw4, e_ip6, e_gw6) in extra_nics_net {
                 if e_ip4.is_some() || e_ip6.is_some() {
                     yaml.push_str(&format!("    eth{idx}:\n      dhcp4: false\n      dhcp6: false\n      addresses:\n"));
@@ -2671,12 +2620,10 @@ fn apply_rootfs_sync_at(
                     }
                 }
             }
-            let _ = fs::write(&np_file, yaml);
         }
+        disk.write(NETPLAN, &yaml, None, owner);
     }
-    chown_if_unpriv(&np_file, unpriv);
-    let sd_dir = root.join("etc/systemd/network");
-    if sd_dir.exists() {
+    if disk.is_dir("etc/systemd/network") {
         for (idx, e_ip4, e_gw4, e_ip6, e_gw6) in extra_nics_net {
             if e_ip4.is_some() || e_ip6.is_some() {
                 let mut net = format!("[Match]\nName=eth{idx}\n\n[Network]\nDHCP=no\n");
@@ -2692,18 +2639,17 @@ fn apply_rootfs_sync_at(
                 if let Some(g6) = e_gw6.as_deref().filter(|s| !s.is_empty()) {
                     net.push_str(&format!("Gateway={g6}\n"));
                 }
-                let p = sd_dir.join(format!("05-timely-eth{idx}.network"));
-                let _ = fs::write(&p, net);
-                chown_if_unpriv(&p, unpriv);
+                disk.write(&format!("etc/systemd/network/05-timely-eth{idx}.network"), &net, None, owner);
             }
         }
-        chown_if_unpriv(&sd_dir.join("05-timely-eth0.network"), unpriv);
+        let own = "etc/systemd/network/05-timely-eth0.network";
+        if let Some(text) = disk.read(own) {
+            disk.write(own, &text, None, owner);
+        }
     }
-    if root.join("etc").is_dir() {
+    if disk.is_dir("etc") {
         if let Some(h) = hostname.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
-            let hp = root.join("etc/hostname");
-            let _ = fs::write(&hp, format!("{h}\n"));
-            chown_if_unpriv(&hp, unpriv);
+            disk.write("etc/hostname", &format!("{h}\n"), None, owner);
         }
         let mut rconf = Vec::new();
         if let Some(sd) = searchdomain.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
@@ -2715,9 +2661,7 @@ fn apply_rootfs_sync_at(
             }
         }
         if !rconf.is_empty() {
-            let rp = root.join("etc/resolv.conf");
-            let _ = fs::write(&rp, format!("{}\n", rconf.join("\n")));
-            chown_if_unpriv(&rp, unpriv);
+            disk.write("etc/resolv.conf", &format!("{}\n", rconf.join("\n")), None, owner);
         }
     }
 }
@@ -2800,16 +2744,9 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
             return;
         }
         let _ = Command::new("modprobe").arg("loop").status();
-        let tmp_mnt = format!("/tmp/timely-netsync-{clean}");
-        let _ = fs::create_dir_all(&tmp_mnt);
-        if Command::new("mount")
-            .args(["-o", "loop", &rootfs_path, &tmp_mnt])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
+        if let Ok(mounted) = crate::workdir::MountedVolume::mount(&rootfs_path, "", "loop") {
             apply_rootfs_sync_at(
-                Path::new(&tmp_mnt),
+                mounted.base(),
                 hostname.as_deref(),
                 ip4.as_deref(),
                 gw4.as_deref(),
@@ -2821,9 +2758,7 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
                 unpriv,
                 has_eth0,
             );
-            let _ = Command::new("umount").arg(&tmp_mnt).status();
         }
-        let _ = fs::remove_dir(&tmp_mnt);
     } else if Path::new(&rootfs_path).is_dir() {
         apply_rootfs_sync_at(
             Path::new(&rootfs_path),
