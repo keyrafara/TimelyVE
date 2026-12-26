@@ -1,24 +1,30 @@
-import { ICONS, esc, state } from "./core.js?v=20261226a";
+import { ICONS, esc, state } from "./core.js?v=20261226b";
+
+const GAUGE_ICONS = {
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/>',
+  memory: '<rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M7 11v2M12 11v2M17 11v2M6 17v2.5M18 17v2.5"/>',
+  disk: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  guests: '<rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><path d="M7 7.250h.01M7 16.750h.01"/>',
+};
+
+/* One fact per card: label and icon, the figure, one line about it. */
+export function renderFigureCard(title, icon, value, sub, bar = "") {
+  return `<div class="gauge-card">
+    <div class="gauge-head"><span class="gauge-title">${esc(title)}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></div>
+    <span class="gauge-val${String(value).length > 9 ? " is-long" : ""}">${esc(value)}</span>
+    <span class="gauge-sub">${esc(sub)}</span>
+    ${bar}
+  </div>`;
+}
 
 export function renderRingGauge(title, pctVal, sub, strokeColor) {
   const p = Math.max(0, Math.min(100, Number(pctVal) || 0));
-  const r = 22;
-  const c = 2 * Math.PI * r;
-  const dash = ((100 - p) / 100) * c;
-  return `<div class="gauge-card">
-    <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-      <circle cx="28" cy="28" r="${r}" fill="none" stroke="var(--surface-alt)" stroke-width="6"/>
-      <circle cx="28" cy="28" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="6"
-        stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${dash.toFixed(1)}"
-        stroke-linecap="round" transform="rotate(-90 28 28)"/>
-      <text x="28" y="31" text-anchor="middle" fill="var(--text)" font-family="var(--font-display)" font-size="11" font-weight="600">${p}%</text>
-    </svg>
-    <div class="gauge-meta">
-      <span class="gauge-title">${esc(title)}</span>
-      <span class="gauge-val">${p}%</span>
-      <span class="gauge-sub">${esc(sub)}</span>
-    </div>
-  </div>`;
+  const icon = /cpu/i.test(title) ? GAUGE_ICONS.cpu : /mem|ram/i.test(title) ? GAUGE_ICONS.memory : GAUGE_ICONS.disk;
+  return renderFigureCard(title, icon, `${p}%`, sub, `<div class="gauge-bar"><i style="width:${p}%;background:${strokeColor}"></i></div>`);
+}
+
+export function renderGuestsCard(value, sub) {
+  return renderFigureCard("Guests Running", GAUGE_ICONS.guests, value, sub);
 }
 
 export function renderPowerCard(tel, nodeKey) {
@@ -36,19 +42,7 @@ export function renderPowerCard(tel, nodeKey) {
   const subText = kwh != null
     ? `${kwh.toFixed(2)} kWh lifetime`
     : (watts != null ? "Realtime draw" : (source ? "Sampling delta" : "No power sensor"));
-  const stroke = watts != null ? "var(--warn)" : "var(--text-muted)";
-  return `<div class="gauge-card">
-    <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-      <circle cx="28" cy="28" r="22" fill="none" stroke="var(--surface-alt)" stroke-width="6"/>
-      <circle cx="28" cy="28" r="22" fill="none" stroke="${stroke}" stroke-width="3" opacity="0.75"/>
-      <svg x="18" y="18" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS.power}</svg>
-    </svg>
-    <div class="gauge-meta">
-      <span class="gauge-title">Power Usage</span>
-      <span class="gauge-val">${esc(valText)}</span>
-      <span class="gauge-sub">${esc(subText)}</span>
-    </div>
-  </div>`;
+  return renderFigureCard("Power Usage", ICONS.power, valText, subText);
 }
 
 export function renderSvgChart(title, values, fixedMax, strokeColor, unit) {

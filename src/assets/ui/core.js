@@ -1,6 +1,6 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261226a";
+import { showToast } from "./components.js?v=20261226b";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -1236,6 +1236,16 @@ const I18N_ID = {
   "The DHCP server for guests could not be started.": "Server DHCP untuk guest tidak bisa dijalankan.",
 };
 
+/* "Datacenter - Summary": where it is, small, above what it is. */
+export function setMainHeading(text) {
+  const at = text.lastIndexOf(" - ");
+  const say = (words) => esc((state.uiLang === "id" && I18N_ID[words.trim()]) || words);
+  const el = document.getElementById("main-heading");
+  el.innerHTML = at < 0
+    ? `<span class="heading-title">${say(text)}</span>`
+    : `<span class="heading-scope">${esc(text.slice(0, at))}</span> <span class="heading-title">${say(text.slice(at + 3))}</span>`;
+}
+
 export function applyDomI18n(root = document) {
   if (state.uiLang !== "id") return;
   const targets = root.querySelectorAll("h2, h3, th, button, label, summary, .ctx-item, .ctx-item span, .gauge-title, .sub-tab, .dock-tab, .status-tag, [data-i18n]");
@@ -1268,13 +1278,6 @@ export function applyDomI18n(root = document) {
     const al = el.getAttribute("aria-label");
     if (al && I18N_ID[al.trim()]) el.setAttribute("aria-label", I18N_ID[al.trim()]);
   });
-  const mh = document.getElementById("main-heading");
-  if (mh) {
-    const parts = (mh.textContent || "").split(" - ");
-    if (parts.length === 2 && I18N_ID[parts[1].trim()]) {
-      mh.textContent = `${parts[0]} - ${I18N_ID[parts[1].trim()]}`;
-    }
-  }
 }
 
 export function applyHiddenCols(table, key) {

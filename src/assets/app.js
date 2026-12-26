@@ -1,17 +1,17 @@
-import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./ui/core.js?v=20261226a";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261226a";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261226a";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261226a";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261226a";
-import { renderVmView } from "./ui/views_vm.js?v=20261226a";
-import { renderCtView } from "./ui/views_ct.js?v=20261226a";
-import { renderStorageView } from "./ui/views_storage.js?v=20261226a";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261226a";
-import { bindWizards } from "./ui/wizards.js?v=20261226a";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261226a";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261226a";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261226a";
-import { initComponents } from "./ui/components.js?v=20261226a";
+import { $, api, applyDomI18n, applyUiLang, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261226b";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261226b";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261226b";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261226b";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261226b";
+import { renderVmView } from "./ui/views_vm.js?v=20261226b";
+import { renderCtView } from "./ui/views_ct.js?v=20261226b";
+import { renderStorageView } from "./ui/views_storage.js?v=20261226b";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261226b";
+import { bindWizards } from "./ui/wizards.js?v=20261226b";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261226b";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261226b";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261226b";
+import { initComponents } from "./ui/components.js?v=20261226b";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -733,10 +733,11 @@ function renderMain() {
   }
   const err = state.error ? `<div class="error-inline">${esc(state.error)}</div>` : "";
   const nextHtml = `${err}${loadNotices()}${html}`;
-  $("#main-heading").textContent = heading;
+  setMainHeading(heading);
   if (toolbarDraft.innerHTML !== state._lastToolbarHtml) {
     toolbar.innerHTML = toolbarDraft.innerHTML;
     state._lastToolbarHtml = toolbarDraft.innerHTML;
+    applyDomI18n(toolbar);
   }
   if (sameView && nextHtml === state._lastMainHtml) {
     state._lastViewKey = viewKey;
@@ -782,7 +783,6 @@ function renderMain() {
   enhanceDataTables(mainEl);
   applyDomI18n(document.querySelector(".pve-context-pane") || document);
   applyDomI18n(mainEl);
-  applyDomI18n(toolbar);
   const dock = $("#pve-tasks-dock");
   if (dock) applyDomI18n(dock);
 }
@@ -1948,7 +1948,7 @@ function maybeEnterPopoutMode() {
 }
 
 async function boot() {
-  const saved = localStorage.getItem("timely-native-theme") || "light";
+  const saved = localStorage.getItem("timely-native-theme") || "dark";
   document.documentElement.setAttribute("data-theme", saved);
   syncThemeToggle(saved);
   const savedUser = localStorage.getItem("timely-saved-user");
