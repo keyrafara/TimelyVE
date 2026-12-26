@@ -1279,21 +1279,13 @@ touch /etc/timely-ssh-ready
 systemctl disable timely-ssh-setup.service 2>/dev/null || true
 "#;
     let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
-    let sbin = rootfs.join("usr/local/sbin");
-    let units = rootfs.join("etc/systemd/system");
-    let wants = units.join("multi-user.target.wants");
-    if fs::create_dir_all(&sbin).is_err() || fs::create_dir_all(&wants).is_err() { return; }
-    let script_path = sbin.join("timely-ssh-setup");
-    if fs::write(&script_path, script).is_err() { return; }
-    let _ = fs::write(units.join("timely-ssh-setup.service"), unit);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
-        let link = wants.join("timely-ssh-setup.service");
-        let _ = fs::remove_file(&link);
-        let _ = std::os::unix::fs::symlink("../timely-ssh-setup.service", &link);
+    let Some(disk) = Inside::open(rootfs) else { return };
+    let (units, wants) = ("etc/systemd/system", "etc/systemd/system/multi-user.target.wants");
+    if !disk.make_dirs("usr/local/sbin", None) || !disk.make_dirs(wants, None) || !disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) {
+        return;
     }
+    disk.write(&format!("{units}/timely-ssh-setup.service"), unit, None, None);
+    disk.link(wants, "timely-ssh-setup.service", "../timely-ssh-setup.service");
 }
 
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
@@ -1399,7 +1391,9 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
             let _ = fs::remove_dir_all(&ct_dir);
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        let _ = fs::remove_dir_all(Path::new(&orig_rootfs).join("etc/vzdump"));
+        if let Some(disk) = Inside::open(Path::new(&orig_rootfs)) {
+            disk.remove_dir("etc", "vzdump");
+        }
         let arch = sanitize_tag(req.arch.as_deref().unwrap_or("amd64")).unwrap_or_else(|_| "amd64".into());
         let lxc_arch = if arch == "arm64" || arch == "aarch64" { "arm64" } else { "linux64" };
         let base_cfg = format!(
@@ -1481,7 +1475,9 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
             .map(|x| format!("nameserver {x}\n"))
             .collect();
         if !content.is_empty() {
-            let _ = fs::write(format!("{orig_rootfs}/etc/resolv.conf"), content);
+            if let Some(disk) = Inside::open(Path::new(&orig_rootfs)) {
+                disk.write("etc/resolv.conf", &content, None, None);
+            }
         }
     }
     apply_ct_static_net_to_rootfs(
@@ -1492,64 +1488,37 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
         req.ipv6_gateway.as_deref().map(str::trim),
         effective_dns.as_deref(),
     );
-    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
-        use std::io::Write;
-        use std::process::Stdio;
-        if let Ok(mut child) = Command::new("chroot")
-            .args([&orig_rootfs, "/usr/sbin/chpasswd"])
-            .stdin(Stdio::piped())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = writeln!(stdin, "root:{pw}");
-            }
-            match child.wait() {
-                Ok(st) if st.success() => {}
-                _ => {
-                    let _ = fs::remove_dir_all(&ct_dir);
-                    return Err("Failed to set root password in container (chpasswd)".into());
-                }
-            }
-        }
-    }
     if let Some(keys) = req.authorized_keys.as_deref().filter(|k| !k.is_empty()) {
-        let ssh_dir = Path::new(&orig_rootfs).join("root/.ssh");
-        let _ = fs::create_dir_all(&ssh_dir);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
-        }
-        if !Inside::open(Path::new(&orig_rootfs)).is_some_and(|disk| disk.write("root/.ssh/authorized_keys", keys, Some(0o600), None)) {
+        let disk = Inside::open(Path::new(&orig_rootfs)).filter(|d| d.make_dirs("root/.ssh", Some(0o700)));
+        if !disk.is_some_and(|d| d.write("root/.ssh/authorized_keys", keys, Some(0o600), None)) {
             let _ = fs::remove_dir_all(&ct_dir);
             return Err("The SSH key could not be written into the container".into());
         }
     }
     if let Some(ssh_k) = req.ssh_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !k.contains('\n')) {
-        let ssh_dir = Path::new(&orig_rootfs).join("root/.ssh");
-        if fs::create_dir_all(&ssh_dir).is_ok() {
-            let auth_keys = ssh_dir.join("authorized_keys");
-            let mut existing = fs::read_to_string(&auth_keys).unwrap_or_default();
+        let keys = "root/.ssh/authorized_keys";
+        if let Some(disk) = Inside::open(Path::new(&orig_rootfs)).filter(|d| d.make_dirs("root/.ssh", Some(0o700))) {
+            let mut existing = disk.read(keys).unwrap_or_default();
             if !existing.lines().any(|l| l.trim() == ssh_k) {
                 if !existing.is_empty() && !existing.ends_with('\n') {
                     existing.push('\n');
                 }
                 existing.push_str(ssh_k);
                 existing.push('\n');
-                let _ = fs::write(&auth_keys, existing);
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
-                let _ = fs::set_permissions(&auth_keys, fs::Permissions::from_mode(0o600));
-            }
+            disk.write(keys, &existing, Some(0o600), None);
         }
     }
     install_first_boot_ssh(Path::new(&orig_rootfs));
     // Shift rootfs UID/GIDs by +100000 when creating an unprivileged container
     if req.unprivileged.unwrap_or(false) {
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);
+    }
+    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
+        if !set_new_password(Path::new(&orig_rootfs), pw, req.unprivileged.unwrap_or(false)) {
+            let _ = fs::remove_dir_all(&ct_dir);
+            return Err("Failed to set root password in container (chpasswd)".into());
+        }
     }
 
     let rootfs_spec;
@@ -1729,6 +1698,25 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
         crate::state::save_text(&cfg_path, &cfg)?;
     }
     Ok(())
+}
+
+/// Set the password of root in the files of a new container, with the user IDs
+/// that the container will have.
+fn set_new_password(rootfs: &Path, password: &str, unprivileged: bool) -> bool {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = if unprivileged {
+        let mut cmd = Command::new("lxc-usernsexec");
+        cmd.args(["-m", "b:0:100000:65536", "--", "chroot"]);
+        cmd
+    } else {
+        Command::new("chroot")
+    };
+    let Ok(mut child) = cmd.args([".", "/usr/sbin/chpasswd"]).current_dir(rootfs).stdin(Stdio::piped()).spawn() else { return false };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "root:{password}");
+    }
+    child.wait().is_ok_and(|st| st.success())
 }
 
 pub fn shift_dir_uids(root: &Path, offset: u32) {
@@ -2453,16 +2441,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
             return Err(String::from_utf8_lossy(&mkfs.stderr).trim().to_string());
         }
         if lines.iter().any(|l| l.trim().starts_with("lxc.idmap")) {
-            let tmp_mp = format!("/tmp/timely-mp-chown-{clean}");
-            let _ = fs::create_dir_all(&tmp_mp);
-            if Command::new("mount").args(["-o", "loop", mp_str.as_str(), tmp_mp.as_str()]).status().map(|s| s.success()).unwrap_or(false) {
-                #[cfg(unix)]
-                {
-                    let _ = std::os::unix::fs::lchown(&tmp_mp, Some(100_000), Some(100_000));
-                }
-                let _ = Command::new("umount").arg(&tmp_mp).status();
+            if let Ok(mounted) = crate::workdir::MountedVolume::mount(&mp_str, "", "loop") {
+                let _ = std::os::unix::fs::lchown(mounted.base(), Some(100_000), Some(100_000));
             }
-            let _ = fs::remove_dir(&tmp_mp);
         }
         lines.push(format!("lxc.mount.entry = {mp_str} {mp_rel} ext4 loop,create=dir 0 0"));
     }
