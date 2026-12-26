@@ -21,17 +21,10 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * New look: a calm dark theme, and a light one in the same style.
-  * Phones and tablets have a layout of their own: one menu for the actions,
-    tables as cards on phones, and the sections beside the page on a tablet
-    held sideways.
-  * Timely Cloud: connects a public website where people manage their own
-    servers, with a key of its own and limits that this host enforces.
-  * The Indonesian panel is translated completely.
-  * Messages no longer appear behind an open dialog, and a dialog stays open
-    when something went wrong.
-  * The virt-viewer download of SPICE VMs and the help are back in the menus.
-  * Containers no longer carry old lines about the identity of the host.
+  * Security: what the panel sets in a container now always stays in that
+    container. Recommended for everyone, above all for hosts where other
+    people are root in a container. Containers keep running during the update
+    and need no restart.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

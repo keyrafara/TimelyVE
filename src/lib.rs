@@ -13,6 +13,7 @@ pub mod foreign;
 pub mod forget;
 pub mod guest_dhcp;
 pub mod guest_ports;
+mod inside;
 pub mod known;
 pub mod kvm;
 pub mod login_limit;
