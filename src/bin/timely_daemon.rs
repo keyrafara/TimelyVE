@@ -3525,12 +3525,15 @@ fn customer_view(c: &cloud::Customer, cts: &[timely_core::lxc::ContainerView], v
             (s.cores, s.memory_mb, s.disk_gb) = (v.cores, v.memory_max_mb, v.disk_gb);
             view = json!({ "status": v.state.to_lowercase(), "ip": v.ipv4.split(',').next().map(str::trim).filter(|ip| *ip != "-").unwrap_or(""), "memory_used_bytes": v.memory_used_bytes, "disk_used_bytes": v.disk_used_bytes, "uptime_secs": v.uptime_secs, "cpu_percent": timely_core::cloud_server::cpu_percent(v) });
         }
+        // Its setup takes a while on a slow host or network.
+        let ssh_ready = s.made_by_cloud && !s.making && cts.iter().find(|v| v.name == s.id).is_some_and(timely_core::cloud_server::ssh_ready);
         let own = |kind: &str| rules.iter().filter(|r| s.kind == "ct" && r.guest_name == s.id && r.cloud == kind).collect::<Vec<_>>();
         let running = s.guest().filter(|g| !s.making && busy::is_known(g)).and_then(|g| busy::running(&g));
         for (key, value) in [
             ("image", json!(s.image)),
             ("ssh", own("ssh").first().map_or(json!(null), |r| json!({ "host": host, "port": r.public_port }))),
             ("ports", own("port").into_iter().map(port_view).collect()),
+            ("ssh_ready", json!(ssh_ready)),
             ("suspended", json!(s.suspended)),
             ("backups_nightly", json!(s.nightly)),
             ("backups_nightly_problem", if s.nightly && !s.nightly_problem.is_empty() { json!(s.nightly_problem) } else { json!(null) }),
@@ -3566,7 +3569,7 @@ async fn api_save_cloud(State(state): State<AppState>, headers: HeaderMap, Json(
 
 /// What the web panel can offer to its customers with this host.
 fn cloud_abilities(c: &cloud::Cloud) -> Vec<&'static str> {
-    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup", "disk_check", "suspend_server"];
+    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup", "disk_check", "suspend_server", "ssh_ready"];
     if timely_core::cloud_server::can_replace(&c.storage) {
         all.extend(["reinstall", "backups"]);
     }

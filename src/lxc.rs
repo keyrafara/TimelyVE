@@ -1245,59 +1245,17 @@ fn read_ct_dns(name: &str, rootfs_path: &str) -> String {
 }
 
 
-/// Install a first-boot unit into a fresh CT rootfs so every new instance
-/// comes up SSH-ready: openssh-server installed+enabled, PermitRootLogin yes.
+/// Puts SSH into a new container at its first start, with a login for root. It
+/// tries until that works, and never runs again then.
 /// UsePAM no because pam_unix/unix_chkpwd password checks fail inside these
 /// LXC guests (setgid helper blocked); sshd then verifies shadow directly.
 /// Root password itself is set separately, as a hash in the shadow file;
-/// nothing plaintext is stored here. Unit disables itself after success and
-/// retries on next boot if the install failed (e.g. no network yet).
+/// nothing plaintext is stored here.
 pub fn install_first_boot_ssh(rootfs: &Path) {
-    let script = r#"#!/bin/sh
-# TimelyVE first-boot SSH setup (runs once, retries until success)
-set -u
-if [ ! -x /usr/sbin/sshd ]; then
-  if command -v apt-get >/dev/null 2>&1; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq openssh-server || exit 1
-  elif command -v apk >/dev/null 2>&1; then
-    # OpenRC says that the network is up before there is an address.
-    n=0
-    until apk add --no-cache openssh-server openssh-sftp-server; do
-      # An error of another package must not keep SSH away.
-      [ -x /usr/sbin/sshd ] && [ -e /etc/init.d/sshd ] && break
-      n=$((n + 1)); [ $n -lt 30 ] || exit 1; sleep 5
-    done
-  elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y openssh-server || exit 1
-  elif command -v yum >/dev/null 2>&1; then
-    yum install -y openssh-server || exit 1
-  else
-    exit 1
-  fi
-fi
-mkdir -p /etc/ssh/sshd_config.d /run/sshd
-printf 'PermitRootLogin yes\nPasswordAuthentication yes\nUsePAM no\n' > /etc/ssh/sshd_config.d/99-timelyve.conf
-if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
-  sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-  grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
-fi
-ssh-keygen -A >/dev/null 2>&1 || true
-if command -v rc-update >/dev/null 2>&1; then
-  rc-update add sshd default 2>/dev/null || true
-  rc-service sshd restart || exit 1
-else
-  systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
-  systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || /usr/sbin/sshd || exit 1
-fi
-touch /etc/timely-ssh-ready
-if command -v rc-update >/dev/null 2>&1; then
-  rc-update del timely-ssh-setup default 2>/dev/null || true
-else
-  systemctl disable timely-ssh-setup.service 2>/dev/null || true
-fi
-"#;
-    let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
+    let script = include_str!("first_ssh.sh");
+    // Not `oneshot`: older systemd does not start such a one again, and the
+    // system is up without waiting for a slow network.
+    let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network.target\nConditionPathExists=!/etc/timely-ssh-ready\nStartLimitInterval=0\n\n[Service]\nType=simple\nExecStart=/usr/local/sbin/timely-ssh-setup\nRestart=on-failure\nRestartSec=15\n\n[Install]\nWantedBy=multi-user.target\n";
     let Some(disk) = Inside::open(rootfs) else { return };
     // Alpine and others with OpenRC. In the background, because it starts SSH
     // as a service while this one is being started.

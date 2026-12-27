@@ -235,7 +235,7 @@ These begin with `/customers/{id}/servers/{server}`:
 
 | Request | What it does |
 | --- | --- |
-| `GET` | Status, size, address, usage, `ssh`, `ports`, `busy`, `suspended` |
+| `GET` | Status, size, address, usage, `ssh`, `ssh_ready`: the setup of a new server is over, `ports`, `busy`, `suspended` |
 | `PUT` | `{"cores":2,"memory_mb":1024,"disk_gb":10}`; a disk only grows. Answers with `restart_needed` |
 | `DELETE` | Remove a stopped server with its disk, ports and backups |
 | `POST /start`, `/stop`, `/restart`, `/kill` | |
