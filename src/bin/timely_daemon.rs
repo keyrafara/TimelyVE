@@ -602,6 +602,11 @@ async fn main() {
 
     tokio::spawn(cloud_nightly_backups(state.tasks.clone()));
 
+    let tasks = state.tasks.clone();
+    tokio::spawn(timely_core::cert_renewal::watch(async move |res: &Result<String, String>| {
+        tasks.record_instant("acme-renew", "tls", &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
+    }));
+
     let app = Router::new()
         .route("/", get(|| async { serve_web_asset("/") }))
         .route("/index.html", get(|| async { serve_web_asset("/index.html") }))
@@ -6254,7 +6259,10 @@ async fn api_get_acme(State(state): State<AppState>, headers: HeaderMap) -> impl
     if !info.is_admin() && !cfg.dns_api_token.is_empty() {
         cfg.dns_api_token = "********".into();
     }
-    Json(json!({ "data": cfg })).into_response()
+    let mut data = json!(cfg);
+    let renewal = timely_core::cert_renewal::state();
+    data["renewal"] = json!({ "last_try": renewal.last_try, "error": renewal.error });
+    Json(json!({ "data": data })).into_response()
 }
 
 async fn api_save_acme(

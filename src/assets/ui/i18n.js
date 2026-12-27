@@ -1919,6 +1919,8 @@ const WORDS = {
   "For the public website: reaches only the servers made through it, no other guest and no setting of this host.": "Untuk situs publik: hanya bisa menjangkau server yang dibuat lewat token ini, tidak bisa ke tamu lain dan setelan host ini.",
   "The user of a token for Timely Cloud must be an administrator": "Pengguna untuk token Timely Cloud harus administrator",
   "There is no token for Timely Cloud": "Belum ada token untuk Timely Cloud",
+  "A certificate ordered here renews itself 30 days before it runs out. If that fails, you get a notification.": "Sertifikat yang dipesan di sini diperpanjang sendiri 30 hari sebelum habis. Kalau gagal, kamu dapat notifikasi.",
+  "The HTTPS certificate could not be renewed": "Sertifikat HTTPS tidak bisa diperpanjang",
 };
 
 // Texts with a changing part: $1 is copied, {1} is translated as well.
@@ -2269,6 +2271,8 @@ const RULES = [
   [/^A server can have (\d+) backups of its own\. Delete one first$/, "Satu server bisa punya $1 cadangan sendiri. Hapus satu dulu"],
   [/^The script ended with error (\d+)$/, "Skrip berhenti dengan galat $1"],
   [/^The script took longer than (\d+) minutes and was stopped$/, "Skrip berjalan lebih dari $1 menit dan dihentikan"],
+  [/^The last renewal failed on (.+)$/, "Perpanjangan terakhir gagal pada $1"],
+  [/^The certificate for (.+) is still good, nothing to renew$/, "Sertifikat untuk $1 masih berlaku, belum perlu diperpanjang"],
 ];
 
 const seen = new Map();

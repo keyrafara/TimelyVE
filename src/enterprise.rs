@@ -797,6 +797,10 @@ pub async fn renew_acme_cert() -> Result<String, String> {
     }
     let cert_dir = cfg.domain.trim().trim_start_matches("*.");
     let live = format!("/etc/letsencrypt/live/{cert_dir}");
+    // Certbot keeps one that is good for long enough. The proxy goes on then.
+    if fs::read(format!("{live}/fullchain.pem")).is_ok_and(|new| fs::read("/etc/timely/tls/cert.pem").is_ok_and(|now| now == new)) {
+        return Ok(format!("The certificate for {} is still good, nothing to renew", cfg.domain));
+    }
     let _ = fs::create_dir_all("/etc/timely/tls");
     fs::copy(format!("{live}/fullchain.pem"), "/etc/timely/tls/cert.pem")
         .map_err(|e| format!("copy cert failed: {e}"))?;
