@@ -23,6 +23,7 @@ pub mod known;
 pub mod kvm;
 pub mod login_limit;
 pub mod lxc;
+pub mod nas_files;
 pub mod nat;
 pub mod network;
 pub mod new_guest;

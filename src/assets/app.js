@@ -12,6 +12,7 @@ import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261227b";
 import { saveCloudSettings } from "./ui/cloud.js?v=20261227b";
 import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261227b";
 import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261227b";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261227b";
 import { initComponents } from "./ui/components.js?v=20261227b";
 
 setAuthErrCallback(renderAuth);
@@ -262,6 +263,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(loadFailed));
       lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
     }
+    if (sc === "node" && tb === "nas") lazy.push(loadNas().catch(loadFailed));
     if (sc === "node" && tb === "services") {
       lazy.push(api("/node/services").then((r) => { state.services = r.data || []; }).catch(loadFailed));
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(loadFailed));
@@ -713,7 +715,7 @@ function renderMain() {
   const savedFields = {};
   let savedFocusKey = "";
   if (sameView) {
-    mainEl.querySelectorAll("input, select, textarea").forEach((el, i) => {
+    mainEl.querySelectorAll("input:not([data-own]), select:not([data-own]), textarea").forEach((el, i) => {
       const key = el.id || `${el.name || el.type}:${i}`;
       savedFields[key] = { value: el.value, checked: el.checked };
       if (document.activeElement === el) savedFocusKey = key;
@@ -738,7 +740,7 @@ function renderMain() {
   mainEl.innerHTML = nextHtml;
   if (liveConsole) mainEl.querySelector(`#${liveConsole.id}`)?.replaceWith(liveConsole);
   if (sameView) {
-    mainEl.querySelectorAll("input, select, textarea").forEach((el, i) => {
+    mainEl.querySelectorAll("input:not([data-own]), select:not([data-own]), textarea").forEach((el, i) => {
       const key = el.id || `${el.name || el.type}:${i}`;
       const saved = savedFields[key];
       if (!saved) return;
@@ -1194,6 +1196,7 @@ function bindEvents() {
     openCreateVmModal, openCreateCtModal, renderTplCatalog,
     loadVmWizardNodeResources, loadCtWizardNodeResources, renderCtTemplateSelect, closeTree,
   } = bindWizards({ refreshAll, renderMain });
+  initNas(renderMain);
   const evCtx = { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog };
 
   $("#tree-view-select").addEventListener("change", (e) => {
@@ -1787,6 +1790,7 @@ function bindEvents() {
       state.historyRange = histRange.dataset.histRange;
       await refreshAll(); return;
     }
+    if (await handleNasClick(e)) return;
     if (await handleDcClick(e, evCtx)) return;
     if (await handleNodeClick(e, evCtx)) return;
     if (await handleGuestClick(e, evCtx)) return;
@@ -1849,6 +1853,7 @@ function bindEvents() {
     const formId = e.target?.getAttribute?.("id") || "";
     // Never as a page load: that would put the fields, passwords too, in the address.
     if (e.target?.getAttribute?.("method") !== "dialog") e.preventDefault();
+    if (formId.startsWith("nas-") && await handleNasSubmit(formId, e.target)) return;
     if (formId === "cloud-settings-form") { await saveCloudSettings(e.target); return; }
     const inQuickModal = Boolean(e.target?.closest?.("#quick-form-modal"));
     if (formId === "row-edit-form") {

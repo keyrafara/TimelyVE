@@ -297,6 +297,7 @@ function allContextTabs() {
         ],
       },
       { key: "smb", label: "NAS / SMB Shares" },
+      { key: "nas", label: "Files" },
       { key: "pci", label: "PCIe / GPU" },
       { key: "ceph", label: "Ceph" },
       { key: "replication", label: "Replication" },
