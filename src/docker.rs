@@ -3,8 +3,8 @@
 //! Docker refuses everything that is forwarded and not its own, so guests
 //! behind this host lose the internet. It has a chain for the rules of others,
 //! which it keeps when it starts again. The rules here let through what was
-//! let through without Docker: guests to the way out of this host, answers, and
-//! what stays on one bridge. Rules of the administrator in that chain come
+//! let through without Docker: guests to the way out of this host, their public
+//! ports, answers, and what stays on one bridge. Rules of the administrator in that chain come
 //! first.
 
 use std::process::Command;
@@ -30,7 +30,11 @@ fn wanted(guests: &[String], ways_out: &[String], ports: &[String], filters_brid
     for guest in guests {
         for way in ways_out.iter().filter(|w| *w != guest) {
             out.push(rule(format!("{guest}>{way}"), &["-i", guest, "-o", way]));
-            out.push(rule(format!("{way}>{guest}"), &["-i", way, "-o", guest, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED"]));
+        }
+        // Answers, and the public ports: only what this host forwards there.
+        if ways_out.iter().any(|w| w != guest) {
+            out.push(rule(format!(">{guest}"), &["-o", guest, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED,DNAT"]));
+            out.push(rule(format!("{guest}>"), &["-i", guest, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED"]));
         }
     }
     if filters_bridges {
@@ -105,8 +109,10 @@ mod tests {
     fn only_the_way_out_and_answers_pass() {
         let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let rules = wanted(&list(&["tcloud+", "timelynat0"]), &list(&["vmbr0"]), &list(&["vmbr0"]), false);
-        assert_eq!(rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:tcloud+>vmbr0", "timely-net:vmbr0>tcloud+", "timely-net:timelynat0>vmbr0", "timely-net:vmbr0>timelynat0"]);
-        assert!(rules[1].matches.contains(&"RELATED,ESTABLISHED".to_string()) && !rules[0].matches.contains(&"conntrack".to_string()));
+        assert_eq!(rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:tcloud+>vmbr0", "timely-net:>tcloud+", "timely-net:tcloud+>", "timely-net:timelynat0>vmbr0", "timely-net:>timelynat0", "timely-net:timelynat0>"]);
+        // Nothing new comes in but what this host forwards.
+        assert_eq!(rules[1].matches.last().unwrap(), "RELATED,ESTABLISHED,DNAT");
+        assert_eq!(rules[2].matches.last().unwrap(), "RELATED,ESTABLISHED");
         let bridged = wanted(&list(&["tcloud+", "vmbr1"]), &[], &list(&["vmbr0"]), true);
         assert_eq!(bridged.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:vmbr1=vmbr1", "timely-net:vmbr0=vmbr0"]);
         assert!(bridged.iter().all(|r| r.matches.contains(&"--physdev-is-bridged".to_string())));
