@@ -1,18 +1,18 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261226b";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261226b";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261226b";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261226b";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261226b";
-import { renderVmView } from "./ui/views_vm.js?v=20261226b";
-import { renderCtView } from "./ui/views_ct.js?v=20261226b";
-import { renderStorageView } from "./ui/views_storage.js?v=20261226b";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261226b";
-import { bindWizards } from "./ui/wizards.js?v=20261226b";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261226b";
-import { handleCloudClick, handleCloudSubmit } from "./ui/cloud.js?v=20261226b";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261226b";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261226b";
-import { initComponents } from "./ui/components.js?v=20261226b";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261227b";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261227b";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261227b";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261227b";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261227b";
+import { renderVmView } from "./ui/views_vm.js?v=20261227b";
+import { renderCtView } from "./ui/views_ct.js?v=20261227b";
+import { renderStorageView } from "./ui/views_storage.js?v=20261227b";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261227b";
+import { bindWizards } from "./ui/wizards.js?v=20261227b";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261227b";
+import { saveCloudSettings } from "./ui/cloud.js?v=20261227b";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261227b";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261227b";
+import { initComponents } from "./ui/components.js?v=20261227b";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -256,7 +256,6 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/usb").then((r) => { state.usbDevices = r.data || []; }).catch(loadFailed));
     }
     if (sc === "datacenter" && tb === "cpumodels") lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(loadFailed));
-    if (sc === "datacenter" && tb === "cloud") lazy.push(api("/cloud").then((r) => { state.cloud = r.data; }).catch(loadFailed));
     if (sc === "datacenter" && tb === "metrics") lazy.push(api("/metrics/config").then((r) => { state.metricConfig = r.data || null; }).catch(loadFailed));
     if (sc === "localnet") {
       lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
@@ -1045,7 +1044,6 @@ function bindEvents() {
     state.scopeId = "datacenter";
     state.tab = "summary";
     state.lastCreatedToken = "";
-    state.lastCloudKey = "";
     state.lastTotpSecret = "";
     state.lastRecoveryCodes = [];
     state.clusterPeers = [];
@@ -1789,7 +1787,6 @@ function bindEvents() {
       state.historyRange = histRange.dataset.histRange;
       await refreshAll(); return;
     }
-    if (await handleCloudClick(e, evCtx)) return;
     if (await handleDcClick(e, evCtx)) return;
     if (await handleNodeClick(e, evCtx)) return;
     if (await handleGuestClick(e, evCtx)) return;
@@ -1852,7 +1849,7 @@ function bindEvents() {
     const formId = e.target?.getAttribute?.("id") || "";
     // Never as a page load: that would put the fields, passwords too, in the address.
     if (e.target?.getAttribute?.("method") !== "dialog") e.preventDefault();
-    if (await handleCloudSubmit(e, evCtx)) return;
+    if (formId === "cloud-settings-form") { await saveCloudSettings(e.target); return; }
     const inQuickModal = Boolean(e.target?.closest?.("#quick-form-modal"));
     if (formId === "row-edit-form") {
       e.preventDefault();
