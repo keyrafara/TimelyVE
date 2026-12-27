@@ -69,7 +69,7 @@ the host sits behind a shared public IPv4 address.
 | **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares |
 | **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
 | **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
-| **Timely Cloud** | Connects a public website where people manage their own servers: a key of its own, customers, and limits that this host enforces ([details](#timely-cloud)) |
+| **Timely Cloud** | Connects a public website where people manage their own servers: a token of its own, and limits that this host enforces ([details](#timely-cloud)) |
 | **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
 ## Quick install
@@ -178,16 +178,23 @@ Browser ──HTTPS :8006──▶ timely-proxy ──▶ timely-daemon ──�
 
 ## Timely Cloud
 
-Under **Datacenter → Timely Cloud** you connect a public website where
-people manage their own servers, without an account in this panel. TimelyVE
-does not include that website; it gives it a small API and keeps the limits.
+A public website where people manage their own servers can use this host,
+without an account for them in this panel. TimelyVE does not include that
+website; it gives it a small API and keeps the limits.
 
-- The website has **its own key**. It works for the requests below and for
-  nothing else: no other guest, no user, no setting of the host. Keep it on
-  the server of the website, never in the browser.
+- The website gets **an API token of its own**: under **Datacenter →
+  Permissions → API Tokens**, create one with the role **Timely Cloud**. It
+  works for the requests below and for nothing else: no other guest, no user,
+  no setting of the host, no shell. Keep it on the server of the website, never
+  in the browser. A host has one such token. If you revoke it, the servers made
+  with it stay and go on running, and the next token manages them again.
+- **Edit** in the row of the token changes the storage, the images on offer,
+  the limits for everything together, and how people reach their servers. What
+  is there until then follows from the host.
+- The servers are in the tree like all other guests, with the tag `cloud`.
 - Each **customer** has limits for servers, CPU cores, memory and disk. The
-  website may set them. The limits for **all customers together** are set in
-  the panel only, and follow from what the host has until you save others.
+  website sets them. The limits for **all customers together** are set in
+  the panel only.
 - New servers are unprivileged containers, made from the images you put on
   offer. Virtual machines cannot be made this way yet. A guest that exists
   already can be handed to a customer, who can then start and stop it, and
@@ -196,12 +203,15 @@ does not include that website; it gives it a small API and keeps the limits.
   following ones). Servers of one customer reach each other and the internet,
   but no other customer, no other guest, not this host and not its LAN.
 - Every new server gets **a port for SSH** on this host, and customers can open
-  ten more. Set the public name and the range of ports in the panel. Behind a
-  router, forward that range to the host.
+  ten more. Behind a router, forward the range of ports to the host.
 - Backups are stored next to the servers and do not count as disk of the
   customer: up to three of their own and three nightly ones for each server.
 
-Send `Authorization: TimelyCloud=<key>` with every request to `/api/v1/cloud`.
+Send the whole line that the panel shows, `Authorization:
+TimelyAPIToken=root!<name>=<secret>`, with every request to `/api/v1/cloud`.
+A key made with 1.1.0 or 1.1.1 becomes the token `root!timely-cloud` at the
+update: send it as `TimelyAPIToken=root!timely-cloud=<key>`.
+
 Answers have `data`, or `error` with a reason. `409` means that something else
 is being done with the server at the moment. A suspended customer can only be
 looked at, and their servers stopped.

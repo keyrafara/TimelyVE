@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261226b";
-import { renderSvgChart } from "./charts.js?v=20261226b";
-import { renderShellPane } from "./console.js?v=20261226b";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261227b";
+import { renderSvgChart } from "./charts.js?v=20261227b";
+import { renderShellPane } from "./console.js?v=20261227b";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;

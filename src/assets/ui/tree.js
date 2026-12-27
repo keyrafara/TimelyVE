@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261226b";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261227b";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -258,7 +258,6 @@ function allContextTabs() {
           { key: "firewall", label: "Log", subKey: "fwSubTab", subVal: "log" },
         ],
       },
-      { key: "cloud", label: "Timely Cloud" },
       { key: "metrics", label: "Metric Server" },
       { key: "mappings", label: "Resource Mappings" },
       { key: "cpumodels", label: "CPU Models" },

@@ -242,10 +242,10 @@ impl Customer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cloud {
-    #[serde(default)]
-    pub enabled: bool,
-    /// Only the hash; the key is shown once.
-    #[serde(default)]
+    /// Up to 1.1.1 the key was here, see `move_key`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     key: String,
     /// Where new servers are stored.
     #[serde(default = "local")]
@@ -301,10 +301,6 @@ impl Default for Cloud {
 }
 
 impl Cloud {
-    pub fn has_key(&self) -> bool {
-        !self.key.is_empty()
-    }
-
     pub fn customer(&self, id: &str) -> Result<&Customer, String> {
         self.customers.iter().find(|c| c.id == id).ok_or_else(|| format!("Customer '{id}' not found"))
     }
@@ -633,28 +629,30 @@ fn edit<T>(change: impl FnOnce(&mut Cloud) -> Result<T, String>) -> Result<T, St
     Ok(out)
 }
 
-/// Whether this is the key of the web panel, while it is switched on.
-pub fn is_key(key: &str) -> bool {
-    let cloud = load();
-    cloud.enabled && cloud.has_key() && crate::auth::verify_secret_or_hash(key, &cloud.key)
-}
-
-/// A new key. The one before stops working.
-pub fn new_key() -> Result<String, String> {
-    let key = crate::auth::random_hex(32);
+/// The key of the website is an API token since 1.2.0. One that was switched
+/// off is not brought back.
+pub fn move_key() -> Result<(), String> {
+    let old = load();
+    if old.key.is_empty() && !old.enabled {
+        return Ok(());
+    }
+    if old.enabled && !old.key.is_empty() {
+        crate::auth::adopt_cloud_key(old.key)?;
+    }
     edit(|c| {
-        c.key = crate::auth::hash_secret_sha256(&key);
+        c.enabled = false;
+        c.key.clear();
         Ok(())
-    })?;
-    Ok(key)
+    })
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Settings {
-    pub enabled: bool,
     pub storage: String,
     pub images: Vec<String>,
-    pub limits: Limits,
+    /// Of a customer for whom the website sets none.
+    #[serde(default)]
+    pub limits: Option<Limits>,
     pub total: Limits,
     /// Left out by programs that do not know them.
     #[serde(default)]
@@ -670,7 +668,9 @@ fn valid_host(host: &str) -> bool {
 }
 
 pub fn save_settings(new: Settings) -> Result<(), String> {
-    new.limits.check()?;
+    if let Some(limits) = &new.limits {
+        limits.check()?;
+    }
     new.total.check()?;
     let host = new.public_host.map(|h| h.trim().to_ascii_lowercase());
     if let Some(bad) = host.as_deref().filter(|h| !h.is_empty() && !valid_host(h)) {
@@ -685,10 +685,9 @@ pub fn save_settings(new: Settings) -> Result<(), String> {
         return Err(format!("'{bad}' is not an image. Write it like debian/trixie, or the file name of a local template"));
     }
     edit(|c| {
-        c.enabled = new.enabled;
         c.storage = new.storage;
         c.images = images;
-        c.limits = new.limits;
+        c.limits = new.limits.unwrap_or_else(|| c.limits.clone());
         c.total = new.total;
         c.public_host = host.unwrap_or_else(|| c.public_host.clone());
         c.ports = new.ports.unwrap_or(c.ports);
@@ -814,12 +813,6 @@ pub fn networks() -> Vec<u16> {
 /// Addresses that are given out in a network.
 pub fn addresses(net: u16) -> Vec<String> {
     load().addresses(net)
-}
-
-/// Stands for the key without telling it, to notice a new one.
-pub fn key_mark() -> Option<String> {
-    let cloud = load();
-    (cloud.enabled && cloud.has_key()).then_some(cloud.key)
 }
 
 /// Hands a guest that is there to a customer.

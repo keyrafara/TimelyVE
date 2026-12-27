@@ -1,6 +1,6 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261226b";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261226b";
-import { renderCloudView } from "./cloud.js?v=20261226b";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261227b";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261227b";
+import { CLOUD_ROLE } from "./cloud.js?v=20261227b";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -563,14 +563,15 @@ export function renderDatacenterView(t, host, toolbar) {
           <form id="token-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>User</label><select name="user"><option value="root">root</option>${state.users.filter((u) => u.username !== "root").map((u) => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join("")}</select></div>
             <div class="field-group" style="margin:0;"><label>Token ID</label><input name="token_name" required placeholder="terraform" /></div>
-            <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="Administrator">Administrator</option><option value="PVEAdmin" selected>PVEAdmin</option><option value="PVEVMUser">PVEVMUser</option><option value="PVEAuditor">PVEAuditor</option></select></div>
+            <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="Administrator">Administrator</option><option value="PVEAdmin" selected>PVEAdmin</option><option value="PVEVMUser">PVEVMUser</option><option value="PVEAuditor">PVEAuditor</option><option value="${CLOUD_ROLE}">Timely Cloud</option></select></div>
             <div class="field-group" style="margin:0;"><label>Expire Date (opt.)</label><input name="expire_date" type="date" /></div>
             <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="CI/CD or Terraform" /></div>
-            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="privsep" value="1" checked /> PrivSep</label>
+            <label class="check-row token-privsep" style="margin-bottom:8px;"><input type="checkbox" name="privsep" value="1" checked /> PrivSep</label>
             <button type="submit" class="btn-primary">Create API Token</button>
+            <p class="helper-text token-cloud-note">For the public website: reaches only the servers made through it, no other guest and no setting of this host.</p>
           </form>
           <div class="table-wrap"><table><thead><tr><th>Token ID</th><th>Role</th><th>PrivSep</th><th>Expires</th><th>Comment</th><th>Created</th><th>Action</th></tr></thead>
-          <tbody>${state.tokens.map((tk) => `<tr><td><code>${esc(tk.id)}</code></td><td>${esc(tk.role)}</td><td>${tk.privsep !== false ? "Yes" : "Inherit"}</td><td>${tk.expires_at ? formatDateTime(tk.expires_at) : "Never"}</td><td>${esc(tk.comment || "-")}</td><td>${formatDateTime(tk.created_at)}</td><td><button type="button" class="btn-danger btn-xs" data-token-del="${esc(tk.id)}">Revoke</button></td></tr>`).join("") || `<tr><td colspan="7">No API tokens created.</td></tr>`}</tbody></table></div>
+          <tbody>${state.tokens.map((tk) => `<tr><td><code>${esc(tk.id)}</code></td><td>${tk.role === CLOUD_ROLE ? "Timely Cloud" : esc(tk.role)}</td><td>${tk.role === CLOUD_ROLE ? "-" : tk.privsep !== false ? "Yes" : "Inherit"}</td><td>${tk.expires_at ? formatDateTime(tk.expires_at) : "Never"}</td><td>${esc(tk.comment || "-")}</td><td>${formatDateTime(tk.created_at)}</td><td><div class="action-row">${tk.cloud_here ? `<button type="button" class="btn-secondary btn-xs" data-token-cloud="1">Edit</button>` : ""}<button type="button" class="btn-danger btn-xs" data-token-del="${esc(tk.id)}">Revoke</button></div></td></tr>`).join("") || `<tr><td colspan="7">No API tokens created.</td></tr>`}</tbody></table></div>
         </section>` : ""}
         ${psub === "realms" ? `<section class="panel">
           <div class="panel-head"><h2>External Authentication Realms (LDAP / Active Directory / OIDC)</h2></div>
@@ -728,8 +729,6 @@ export function renderDatacenterView(t, host, toolbar) {
         </form>
         <div class="table-wrap"><table><thead><tr><th class="sortable-th" data-sort-tbody="tbl-cpumodels" data-sort-col-idx="0">ID</th><th class="sortable-th" data-sort-tbody="tbl-cpumodels" data-sort-col-idx="1">Reported Model</th><th>Flags</th><th>Phys Bits</th><th>Comment</th><th>Action</th></tr></thead>
         <tbody id="tbl-cpumodels">${(state.cpuModels || []).map((m) => `<tr><td><strong>${esc(m.id)}</strong></td><td><code>${esc(m.reported_model || "host")}</code></td><td><code>${esc(m.flags || "-")}</code></td><td><code>${esc(m.phys_bits || "-")}</code></td><td>${esc(m.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-cpumodel-del="${esc(m.id)}">Delete</button></td></tr>`).join("") || `<tr><td colspan="6">No custom CPU models defined.</td></tr>`}</tbody></table></div></section>`;
-    } else if (state.tab === "cloud") {
-      html = renderCloudView();
     } else if (state.tab === "metrics") {
       const mc = state.metricConfig || { kind: "disabled", url: "", org: "", bucket: "", token: "", prefix: "timelyve" };
       html = `<section class="panel"><div class="panel-head"><h2>Metric Server (Prometheus + InfluxDB v2 / Graphite Export)</h2></div>

@@ -274,7 +274,7 @@ fn allocate_port(req: &AddNatRuleRequest, rules: &[NatRule]) -> Result<u16, Stri
         }
     }
     if req.cloud.is_some() {
-        return Err(format!("No port is free any more. An administrator can allow more than {start} to {end} under Timely Cloud"));
+        return Err(format!("No port is free any more. An administrator can allow more than {start} to {end} in the settings of the token for Timely Cloud"));
     }
     Err(format!("no free public port in range {start}-{end} for {}/{}", req.guest_port, req.proto))
 }

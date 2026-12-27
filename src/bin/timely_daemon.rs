@@ -557,6 +557,9 @@ async fn main() {
     timely_core::set_aside::recover();
     timely_core::lxc::ensure_guest_dmi();
     timely_core::lxc::repair_ct_configs();
+    if let Err(e) = timely_core::cloud::move_key() {
+        eprintln!("The key of Timely Cloud could not be moved to the API tokens: {e}");
+    }
     timely_core::cloud::after_restart(&guest_sizes());
     std::thread::spawn(timely_core::ct_profile::watch);
     std::thread::spawn(|| loop {
@@ -748,7 +751,6 @@ async fn main() {
         .route("/api/v1/resource-pools", get(api_list_rpools).post(api_upsert_rpool))
         .route("/api/v1/resource-pools/{id}", delete(api_delete_rpool))
         .route("/api/v1/cloud", get(api_get_cloud).put(api_save_cloud))
-        .route("/api/v1/cloud/key", post(api_new_cloud_key))
         .route("/api/v1/cloud/info", get(api_cloud_info))
         .route("/api/v1/cloud/customers", get(api_list_customers).post(api_add_customer))
         .route("/api/v1/cloud/customers/{id}", get(api_get_customer).put(api_update_customer).delete(api_remove_customer))
@@ -3408,16 +3410,12 @@ async fn api_move_vm_disk(State(state): State<AppState>, headers: HeaderMap, Pat
 
 type Refusal = (StatusCode, Json<serde_json::Value>);
 
-/// The web panel with its key, or an administrator of this panel. The key is
+/// The website with its token, or an administrator of this panel. That token is
 /// no login: every other request refuses it.
-/// Says which: `true` for the key.
+/// Says which: `true` for the website.
 async fn require_cloud(state: &AppState, headers: &HeaderMap) -> Result<bool, Refusal> {
-    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let Some(key) = auth.trim().strip_prefix("TimelyCloud=") else {
+    if !timely_core::auth::is_cloud_token(headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())) {
         return require_admin(state, headers).await.map(|_| false);
-    };
-    if !cloud::is_key(key) {
-        return Err((StatusCode::UNAUTHORIZED, Json(json!({ "error": "This key does not work, or Timely Cloud is switched off" }))));
     }
     timely_core::tasks::set_acting_user("timely-cloud");
     Ok(true)
@@ -3526,23 +3524,15 @@ fn customer_view(c: &cloud::Customer, cts: &[timely_core::lxc::ContainerView], v
 async fn api_get_cloud(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let c = cloud::load();
-    let customers = aside(|| Ok(customers_now(None))).await.unwrap_or_default();
-    Json(json!({ "data": { "enabled": c.enabled, "has_key": c.has_key(), "storage": c.storage, "images": c.images, "limits": c.limits, "total": c.total, "customers": customers, "public_host": c.public_host, "ports": c.ports, "found_host": timely_core::telemetry::reachable_address(), "host": cloud::Host::read() } })).into_response()
+    let servers = c.customers.iter().map(|c| c.servers.len()).sum::<usize>();
+    Json(json!({ "data": { "storage": c.storage, "images": c.images, "limits": c.limits, "total": c.total, "servers": servers, "public_host": c.public_host, "ports": c.ports, "found_host": timely_core::telemetry::reachable_address(), "host": cloud::Host::read() } })).into_response()
 }
 
 async fn api_save_cloud(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<cloud::Settings>) -> impl IntoResponse {
     let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let what = if req.enabled { "on" } else { "off" };
     let res = cloud::save_settings(req);
-    record_audit(&info.username, "cloud-settings", what, res.is_ok(), res.as_ref().err().map_or("", String::as_str));
+    record_audit(&info.username, "cloud-settings", "", res.is_ok(), res.as_ref().err().map_or("", String::as_str));
     cloud_answer(res)
-}
-
-async fn api_new_cloud_key(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let res = cloud::new_key();
-    record_audit(&info.username, "cloud-key", "new key", res.is_ok(), "");
-    cloud_answer(res.map(|key| json!({ "header": format!("Authorization: TimelyCloud={key}") })))
 }
 
 /// What the web panel can offer to its customers with this host.
@@ -4082,7 +4072,7 @@ const TICKET_LIFE: std::time::Duration = std::time::Duration::from_secs(30);
 async fn api_console_ticket(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>) -> impl IntoResponse {
     if let Err(e) = require_cloud(&state, &headers).await { return e.into_response(); }
     let s = match own_server(&id, &server) { Ok(s) => s, Err(e) => return cloud_answer::<()>(Err(e)) };
-    let Some(key) = cloud::key_mark() else { return cloud_answer::<()>(Err("Timely Cloud is switched off".into())) };
+    let Some(key) = timely_core::auth::cloud_token_mark() else { return cloud_answer::<()>(Err("There is no token for Timely Cloud".into())) };
     if !is_running(&s.id).await {
         return cloud_answer::<()>(Err(NOT_RUNNING.into()));
     }
@@ -4116,7 +4106,7 @@ async fn ws_cloud_console(Query(q): Query<TicketQuery>, ws: WebSocketUpgrade) ->
 }
 
 fn may_use_console(t: &ConsoleTicket) -> bool {
-    cloud::key_mark().as_ref() == Some(&t.key) && own_server(&t.customer, &t.server).is_ok()
+    timely_core::auth::cloud_token_mark().as_ref() == Some(&t.key) && own_server(&t.customer, &t.server).is_ok()
 }
 
 /// Consoles that are open, for each server.

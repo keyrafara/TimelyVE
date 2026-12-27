@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261226b";
-import { showLanguage } from "./i18n.js?v=20261226b";
+import { showToast } from "./components.js?v=20261227b";
+import { showLanguage } from "./i18n.js?v=20261227b";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -150,8 +150,6 @@ export const state = {
   prefConsole: "novnc",
   notesPreview: true,
   lastCreatedToken: "",
-  cloud: null,
-  lastCloudKey: "",
   lastTotpSecret: "",
   snapshots: [],
   shellTarget: "host",
@@ -434,7 +432,6 @@ export function renderHelpContent(scopeType, tab) {
     "datacenter:sdn": "Create VNets (vxlan, simple, vlan, qinq), note BGP ASN and EVPN peers, and take the next free IP address with IPAM.",
     "datacenter:notifications": "Set up Webhook, Gotify and SMTP, the text of the messages ({title}, {message}) and which alerts go where. Each target can be tested.",
     "datacenter:permissions": "Users, groups, API tokens, realms (LDAP, AD, OIDC), roles, two-factor login, and access per object.",
-    "datacenter:cloud": "Connects a public website where people manage their own servers. Set what it may offer and how much each customer gets.",
     "node:summary": "CPU, memory, disk and power of this node, with live charts.",
     "node:network": "Change interfaces, bridges, bonds and VLANs step by step. Nothing takes effect until you press Apply Configuration.",
     "node:updates": "APT repositories, update history, package changelogs, and system updates.",
@@ -762,7 +759,6 @@ export const ICONS = {
   syslog: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   updates: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M21 21v-5h-5"/>',
   notifications: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
-  cloud: '<path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6 9.2 4.5 4.5 0 0 0 7 18Z"/>',
   metrics: '<path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/>',
   console: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 14h5"/>',
   options: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
@@ -803,7 +799,6 @@ export const TAB_TITLES = {
   acme: "ACME / TLS",
   notifications: "Notifications",
   metrics: "Metric Server",
-  cloud: "Timely Cloud",
   shell: "Shell",
   services: "System / Services",
   network: "Network",
