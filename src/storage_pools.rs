@@ -188,7 +188,7 @@ static LOOKS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// What `look` finds, or `None` if it takes longer. A dead network mount holds
 /// it forever, so there is only one at a time for each `key`.
-fn in_time(key: &str, limit: Duration, look: impl FnOnce() -> Option<u64> + Send + 'static) -> Option<u64> {
+pub fn in_time<T: Send + 'static>(key: &str, limit: Duration, look: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
     let end = Instant::now() + limit;
     loop {
         {
@@ -222,19 +222,32 @@ fn in_time(key: &str, limit: Duration, look: impl FnOnce() -> Option<u64> + Send
     told.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten()
 }
 
-fn free_bytes(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(dir.as_ptr(), &mut fs) } == 0).then(|| (fs.f_bavail as u64).saturating_mul(fs.f_frsize as u64))
+/// A storage that keeps its disks as files or datasets.
+#[derive(Debug, Clone)]
+pub struct FileRoot {
+    pub id: String,
+    pub path: std::path::PathBuf,
+    pub network: bool,
+    pub zfs: Option<String>,
 }
 
-/// Whole GiB that are free where disks of guests are stored. `None` when that
-/// cannot be found out soon.
-pub fn free_gb(storage: &str) -> Option<u64> {
-    let root = pool_root_checked(Some(storage)).ok()?;
-    require_mounted(Some(storage)).ok()?;
-    in_time(storage, Duration::from_millis(1500), move || free_bytes(&root.join("images")).or_else(|| free_bytes(&root))).map(|b| b >> 30)
+/// Asks nothing of the storages themselves.
+pub fn file_roots() -> Vec<FileRoot> {
+    let mut all = vec![FileRoot { id: "local".into(), path: DATA_ROOT.into(), network: false, zfs: None }];
+    all.extend(load_custom_pools().into_iter().filter_map(|p| {
+        let path = pool_root_checked(Some(&p.id)).ok()?;
+        let zfs = (p.kind == "zfs").then(|| p.target.trim_matches('/').to_string()).filter(|t| !t.is_empty());
+        Some(FileRoot { network: is_shared_storage_kind(&p.kind), id: p.id, path, zfs })
+    }));
+    all
+}
+
+/// The storage that a disk is on. An old container in a folder of its own gets
+/// its disk on `local`.
+pub fn root_of(disk: &str) -> Option<FileRoot> {
+    let all = file_roots();
+    let on = all.iter().filter(|r| r.path != Path::new("/") && Path::new(disk).starts_with(&r.path)).max_by_key(|r| r.path.as_os_str().len());
+    on.or(all.first()).cloned()
 }
 
 pub fn is_shared_storage_kind(kind: &str) -> bool {
@@ -1179,7 +1192,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         // It is still held: the next one does not even begin to wait.
         let start = Instant::now();
-        assert_eq!(in_time("test-dead", limit, || panic!("a second look")), None);
+        assert_eq!(in_time("test-dead", limit, || -> Option<u32> { panic!("a second look") }), None);
         assert!(start.elapsed() < limit);
         assert_eq!(in_time("test-other", limit, || Some(2)), Some(2));
         // The server is back.
@@ -1191,11 +1204,9 @@ mod tests {
     }
 
     #[test]
-    fn several_ask_for_the_free_space_at_once() {
-        let all: Vec<_> = (0..8).map(|_| std::thread::spawn(|| in_time("test-many", Duration::from_secs(5), || free_bytes(Path::new("/"))))).collect();
+    fn several_may_look_at_once() {
+        let all: Vec<_> = (0..8).map(|_| std::thread::spawn(|| in_time("test-many", Duration::from_secs(5), || Some(1)))).collect();
         assert!(all.into_iter().all(|t| t.join().unwrap().is_some()));
-        assert_eq!(free_bytes(Path::new("/no/such/place")), None);
-        assert_eq!(free_gb("no-such-storage"), None);
     }
 
     #[test]

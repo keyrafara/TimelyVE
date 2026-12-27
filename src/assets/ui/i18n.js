@@ -1984,6 +1984,10 @@ const WORDS = {
   "Move": "Pindahkan",
   "Clear": "Batal pilih",
   "Waiting": "Menunggu",
+  "The website suspended the customer of this server.": "Situs menangguhkan pelanggan server ini.",
+  "The website suspended this server.": "Situs menangguhkan server ini.",
+  "It does not start with the host, and the website cannot start it. You still can.": "Server ini tidak ikut menyala bersama host, dan situs tidak bisa menyalakannya. Kamu tetap bisa.",
+  "A nightly backup of Timely Cloud is missing": "Cadangan malam Timely Cloud tidak jadi",
 };
 
 // Texts with a changing part: $1 is copied, {1} is translated as well.

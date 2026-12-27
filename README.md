@@ -204,8 +204,14 @@ website; it gives it a small API and keeps the limits.
   but no other customer, no other guest, not this host and not its LAN.
 - Every new server gets **a port for SSH** on this host, and customers can open
   ten more. Behind a router, forward the range of ports to the host.
+- A new server or a bigger disk is refused when it does not fit on the storage:
+  what the disks of all guests there may still take is not free any more, and
+  5% of the storage, at least 2 GiB, stay free. In the panel an administrator
+  can still give out more.
 - Backups are stored next to the servers and do not count as disk of the
   customer: up to three of their own and three nightly ones for each server.
+  They never take what is promised to the disks of servers. When it gets tight,
+  a backup is skipped, and the administrator gets a notification.
 
 Send the whole line that the panel shows, `Authorization:
 TimelyAPIToken=root!<name>=<secret>`, with every request to `/api/v1/cloud`.
@@ -218,7 +224,7 @@ looked at, and their servers stopped.
 
 | Request | What it does |
 | --- | --- |
-| `GET /info` | Version, images on offer, `limits` of a new customer, `total`: the limits for all customers together, `disk_free_gb`: what is really free on the storage for new servers, left out when that is not known, `public_host`, and `abilities`: what this host can do |
+| `GET /info` | Version, images on offer, `limits` of a new customer, `total`: the limits for all customers together, `disk_free_gb`: what the storage can still give to new servers, left out when that is not known, `public_host`, and `abilities`: what this host can do |
 | `GET /customers`, `GET /customers/{id}` | Customers with limits, usage and servers |
 | `POST /customers` | `{"id":"ann","name":"Ann","limits":{"servers":2,"cores":2,"memory_mb":2048,"disk_gb":20}}`; without `limits`, those of a new customer |
 | `PUT /customers/{id}`, `DELETE /customers/{id}` | Change `name`, `limits`, `suspended`; remove a customer without servers |
@@ -229,7 +235,7 @@ These begin with `/customers/{id}/servers/{server}`:
 
 | Request | What it does |
 | --- | --- |
-| `GET` | Status, size, address, usage, `ssh`, `ports`, `busy` |
+| `GET` | Status, size, address, usage, `ssh`, `ports`, `busy`, `suspended` |
 | `PUT` | `{"cores":2,"memory_mb":1024,"disk_gb":10}`; a disk only grows. Answers with `restart_needed` |
 | `DELETE` | Remove a stopped server with its disk, ports and backups |
 | `POST /start`, `/stop`, `/restart`, `/kill` | |
@@ -240,7 +246,8 @@ These begin with `/customers/{id}/servers/{server}`:
 | `POST /setup` | `{"script":"…"}` runs it as root in the server, for up to 30 minutes, and answers with a `job` |
 | `GET /backups`, `POST /backups` | List; make one, which answers with a `job` |
 | `DELETE /backups/{backup}`, `POST /backups/{backup}/restore` | Restoring answers with a `job` |
-| `PUT /backups/nightly` | `{"on":true}` |
+| `PUT /backups/nightly` | `{"on":true}`. When there is no room for one, it is skipped, and `backups_nightly_problem` of the server says `space` |
+| `PUT /suspended` | `{"on":true}` stops one server. Until `false`, it does not start with the host, and every request that would change or start it is refused. Nothing in it is lost. `409`: it is marked already and stops when you ask again |
 | `POST /console` | `{"ticket":"…"}` for one console, valid for 30 seconds |
 
 `GET /console?ticket=…` is a WebSocket and needs no key: binary frames are the

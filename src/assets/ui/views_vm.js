@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261227c";
-import { renderSvgChart } from "./charts.js?v=20261227c";
-import { renderShellPane } from "./console.js?v=20261227c";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261227d";
+import { renderSvgChart } from "./charts.js?v=20261227d";
+import { renderShellPane } from "./console.js?v=20261227d";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -359,5 +359,6 @@ export function renderVmView(t, host, toolbar) {
       }
     }
 
+  if (vm?.suspended_by_website) html = `<div class="pending-box" style="margin-bottom:12px;">${vm.suspended_by_website === "customer" ? "The website suspended the customer of this server." : "The website suspended this server."} <span>It does not start with the host, and the website cannot start it. You still can.</span></div>${html}`;
   return { html, heading };
 }
