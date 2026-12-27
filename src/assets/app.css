@@ -599,6 +599,7 @@ button.nas-open { cursor: pointer; }
 .nas-stage audio { width: min(560px, 100%); }
 .nas-stage iframe { width: 100%; height: calc(100dvh - 190px); border: 0; border-radius: var(--r-sm); background: #fff; }
 .nas-stage pre { width: 100%; max-height: calc(100dvh - 220px); margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#smb-edit-form > .check-row { display: flex; margin-bottom: 8px; }
 .smb-users { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px 12px; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .smb-users legend { font-size: 0.84rem; font-weight: 700; color: var(--text-muted); padding: 0 4px; }
 .smb-users .helper-text { flex: 1 0 100%; margin: 4px 0 0; }
