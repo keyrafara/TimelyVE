@@ -66,7 +66,7 @@ the host sits behind a shared public IPv4 address.
 | **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, and repeated failed logins — via webhook, Gotify, or SMTP, with deduplication and delivery history |
 | **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC, API tokens |
 | **Console** | Real PTY web shell for node and containers, selection copy on desktop and mobile, light/dark design system, fully responsive layout |
-| **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares |
+| **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
 | **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
 | **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
 | **Timely Cloud** | Connects a public website where people manage their own servers: a token of its own, and limits that this host enforces ([details](#timely-cloud)) |
