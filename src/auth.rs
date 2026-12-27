@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -64,22 +65,51 @@ pub fn record_audit(user: &str, action: &str, target: &str, ok: bool, detail: &s
         detail: detail.chars().take(200).collect(),
     };
     if let Ok(line) = serde_json::to_string(&ev) {
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(AUDIT_LOG_FILE) {
-            use std::io::Write;
-            let _ = writeln!(f, "{line}");
+        append_audit(Path::new(AUDIT_LOG_FILE), &line, AUDIT_MAX);
+    }
+}
+
+/// The log is put aside when it is this big, and that many old ones are kept.
+const AUDIT_MAX: u64 = 4 << 20;
+const AUDIT_KEPT: usize = 4;
+
+fn old_audit(log: &Path, n: usize) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(format!(".{n}"));
+    name.into()
+}
+
+fn append_audit(log: &Path, line: &str, max: u64) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Several programs of the panel write here.
+    let _lock = crate::state::lock();
+    if fs::metadata(log).is_ok_and(|m| m.len() >= max) {
+        for n in (1..AUDIT_KEPT).rev() {
+            let _ = fs::rename(old_audit(log, n), old_audit(log, n + 1));
         }
+        let _ = fs::rename(log, old_audit(log, 1));
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 
 pub fn list_audit_log(limit: usize) -> Vec<AuditEvent> {
-    let Ok(raw) = fs::read_to_string(AUDIT_LOG_FILE) else {
-        return Vec::new();
-    };
-    raw.lines()
-        .rev()
-        .take(limit.clamp(1, 500))
-        .filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok())
-        .collect()
+    newest_audit(Path::new(AUDIT_LOG_FILE), limit.clamp(1, 500))
+}
+
+/// Newest first, also from the logs put aside.
+fn newest_audit(log: &Path, limit: usize) -> Vec<AuditEvent> {
+    let mut out = Vec::new();
+    for file in std::iter::once(log.to_path_buf()).chain((1..=AUDIT_KEPT).map(|n| old_audit(log, n))) {
+        let Ok(raw) = fs::read(&file) else { continue };
+        out.extend(String::from_utf8_lossy(&raw).lines().rev().filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok()).take(limit - out.len()));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 fn url_encode(s: &str) -> String {
@@ -2359,6 +2389,24 @@ pub fn verify_totp_or_recovery(username: &str, secret_b32: &str, code: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audit_log_stays_small_and_shows_the_newest() {
+        let dir = std::env::temp_dir().join(format!("timely-audit-{}", random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("audit.jsonl");
+        let line = |n: u64| format!(r#"{{"ts":{n},"user":"root","action":"a","target":"t","ok":true,"detail":""}}"#);
+        for n in 0..100 {
+            append_audit(&log, &line(n), 300);
+        }
+        assert!(fs::metadata(&log).unwrap().len() < 400);
+        assert!(old_audit(&log, AUDIT_KEPT).exists() && !old_audit(&log, AUDIT_KEPT + 1).exists());
+        // Across the files, without a gap.
+        assert_eq!(newest_audit(&log, 15).iter().map(|e| e.ts).collect::<Vec<_>>(), (85..100).rev().collect::<Vec<_>>());
+        fs::write(&log, "broken\n").unwrap();
+        assert!(newest_audit(&log, 3).len() == 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_token_of_the_website_is_for_nothing_else() {
