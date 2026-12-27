@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::kvm::{sanitize_tag, DATA_ROOT};
 
@@ -169,6 +172,69 @@ pub fn require_mounted(storage_id: Option<&str>) -> Result<(), String> {
         Some(why) => Err(format!("Storage '{id}' is not available: {why}. Check its disk, then mount it. Nothing was written.")),
         None => Ok(()),
     }
+}
+
+/// Asks nothing of the storage itself, which may be a network mount without a
+/// server.
+pub fn kind_of(id: &str) -> Option<String> {
+    if id == "local" {
+        return Some("dir".into());
+    }
+    load_custom_pools().into_iter().find(|p| p.id == id).map(|p| p.kind)
+}
+
+/// Looks that did not come back yet, and since when.
+static LOOKS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// What `look` finds, or `None` if it takes longer. A dead network mount holds
+/// it forever, so there is only one at a time for each `key`.
+fn in_time(key: &str, limit: Duration, look: impl FnOnce() -> Option<u64> + Send + 'static) -> Option<u64> {
+    let end = Instant::now() + limit;
+    loop {
+        {
+            let mut all = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+            let all = all.get_or_insert_with(HashMap::new);
+            match all.get(key) {
+                None => {
+                    all.insert(key.to_string(), Instant::now());
+                    break;
+                }
+                Some(since) if since.elapsed() >= limit => return None,
+                Some(_) => {}
+            }
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    let of = key.to_string();
+    let started = std::thread::Builder::new().spawn(move || {
+        let found = look();
+        LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(&of));
+        let _ = tell.send(found);
+    });
+    if started.is_err() {
+        LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(key));
+        return None;
+    }
+    told.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten()
+}
+
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(dir.as_ptr(), &mut fs) } == 0).then(|| (fs.f_bavail as u64).saturating_mul(fs.f_frsize as u64))
+}
+
+/// Whole GiB that are free where disks of guests are stored. `None` when that
+/// cannot be found out soon.
+pub fn free_gb(storage: &str) -> Option<u64> {
+    let root = pool_root_checked(Some(storage)).ok()?;
+    require_mounted(Some(storage)).ok()?;
+    in_time(storage, Duration::from_millis(1500), move || free_bytes(&root.join("images")).or_else(|| free_bytes(&root))).map(|b| b >> 30)
 }
 
 pub fn is_shared_storage_kind(kind: &str) -> bool {
@@ -1103,6 +1169,34 @@ pub fn block_volume_snapshot(volume_uri: &str, snap: &str, action: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_storage_holds_nobody_up() {
+        let limit = Duration::from_millis(200);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let start = Instant::now();
+        assert_eq!(in_time("test-dead", limit, move || wait.recv().ok().map(|()| 1)), None);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // It is still held: the next one does not even begin to wait.
+        let start = Instant::now();
+        assert_eq!(in_time("test-dead", limit, || panic!("a second look")), None);
+        assert!(start.elapsed() < limit);
+        assert_eq!(in_time("test-other", limit, || Some(2)), Some(2));
+        // The server is back.
+        go.send(()).unwrap();
+        while LOOKS.lock().unwrap().as_ref().is_some_and(|all| all.contains_key("test-dead")) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(in_time("test-dead", limit, || Some(3)), Some(3));
+    }
+
+    #[test]
+    fn several_ask_for_the_free_space_at_once() {
+        let all: Vec<_> = (0..8).map(|_| std::thread::spawn(|| in_time("test-many", Duration::from_secs(5), || free_bytes(Path::new("/"))))).collect();
+        assert!(all.into_iter().all(|t| t.join().unwrap().is_some()));
+        assert_eq!(free_bytes(Path::new("/no/such/place")), None);
+        assert_eq!(free_gb("no-such-storage"), None);
+    }
 
     #[test]
     fn validates_block_volume_uris_strictly() {
