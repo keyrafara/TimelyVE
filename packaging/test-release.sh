@@ -35,6 +35,7 @@ trap ended EXIT
 
 # machine ARGUMENTS: starts it in the background
 machine() {
+  # shellcheck disable=SC2054
   local accel=(-accel tcg,thread=multi -cpu Nehalem)
   [ -w /dev/kvm ] && accel=(-accel kvm -cpu host)
   qemu-system-x86_64 -M q35 "${accel[@]}" -smp 3 -m "${MEMORY:-3500}" \

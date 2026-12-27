@@ -1,6 +1,7 @@
 name: Test a release
 
-# Started by hand. Takes the files of a release as people download them, and
+# Started by hand, or by a change of the test itself on a working branch, then
+# with the versions below. Takes the files of a release as people download them, and
 # installs them in virtual machines. It changes nothing in the repository or
 # the release.
 
@@ -14,13 +15,18 @@ on:
         description: "Version to update from"
         required: true
         default: "1.1.0"
+  push:
+    branches: ["claude/**"]
+    paths:
+      - packaging/test-release.sh
+      - .github/workflows/release-test.yml
 
 permissions:
   contents: read
 
 env:
-  VERSION: ${{ inputs.version }}
-  BEFORE: ${{ inputs.before }}
+  VERSION: ${{ inputs.version || '1.2.0' }}
+  BEFORE: ${{ inputs.before || '1.1.0' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
