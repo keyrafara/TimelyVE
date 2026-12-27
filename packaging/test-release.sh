@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Tests released files in a virtual machine of its own:
+#
+#   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
+#     an update with a running container, then a restart of the host
+#   test-release.sh iso bios|uefi FILE.iso
+#     an installation from the ISO on an empty disk, then a start from it
+#
+# WORK is the folder for its files. IMAGE and KEY take a disk image that is
+# there already and the SSH key of its root, in place of a cloud image.
+set -euo pipefail
+
+WORK="${WORK:-build/test-release}"
+SSH_PORT="${SSH_PORT:-2299}"
+WEB_PORT="${WEB_PORT:-18099}"
+PASSWORD=rootpw12345
+MACHINE=""
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
+
+ok() { echo "ok    $*"; }
+fail() { echo "FAIL  $*"; exit 1; }
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else fail "$what"; fi; }
+# until_ok SECONDS WHAT COMMAND: tried until it works
+until_ok() {
+  local end=$((SECONDS + $1)) what="$2"; shift 2
+  until "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || fail "$what"; sleep 3; done
+  ok "$what"
+}
+
+ended() {
+  [ -z "$MACHINE" ] || kill "$MACHINE" 2>/dev/null || true
+}
+trap ended EXIT
+
+# machine ARGUMENTS: starts it in the background
+machine() {
+  local accel=(-accel tcg,thread=multi -cpu Nehalem)
+  [ -w /dev/kvm ] && accel=(-accel kvm -cpu host)
+  qemu-system-x86_64 -M q35 "${accel[@]}" -smp 3 -m "${MEMORY:-3500}" \
+    -netdev "user,id=n,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:8006" \
+    -device virtio-net-pci,netdev=n -device virtio-rng-pci -display none \
+    -qmp "unix:$WORK/qmp,server,nowait" -serial "file:$WORK/serial.log" "$@" > "$WORK/qemu.log" 2>&1 &
+  MACHINE=$!
+}
+
+SSH_OPTIONS=(-q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
+on() { timeout "${LIMIT:-60}" ssh "${SSH_OPTIONS[@]}" -i "$KEY" -p "$SSH_PORT" root@127.0.0.1 "$@"; }
+copy() { scp "${SSH_OPTIONS[@]}" -i "$KEY" -P "$SSH_PORT" "$1" "root@127.0.0.1:$2"; }
+
+# --- the update ---------------------------------------------------------------
+
+# A cloud image, checked against the list of its publisher.
+cloud_image() {
+  local base file sums
+  case "$1" in
+    debian-13) base=https://cloud.debian.org/images/cloud/trixie/latest file=debian-13-genericcloud-amd64.qcow2 sums=SHA512SUMS ;;
+    ubuntu-24.04) base=https://cloud-images.ubuntu.com/noble/current file=noble-server-cloudimg-amd64.img sums=SHA256SUMS ;;
+    *) fail "unknown system: $1" ;;
+  esac
+  curl -fsSL --retry 3 -o "$WORK/$file" "$base/$file"
+  curl -fsSL --retry 3 -o "$WORK/$sums" "$base/$sums"
+  (cd "$WORK" && grep -E " [*]?$file\$" "$sums" | "$(tr '[:upper:]' '[:lower:]' <<< "${sums%S}")" -c -) || fail "checksum of $file"
+  IMAGE="$WORK/$file"
+  KEY="$WORK/key"
+  [ -e "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+  printf '#cloud-config\ndisable_root: false\nssh_authorized_keys:\n  - %s\nusers:\n  - name: root\n    ssh_authorized_keys:\n      - %s\n' "$(cat "$KEY.pub")" "$(cat "$KEY.pub")" > "$WORK/user-data"
+  cloud-localds "$WORK/seed.img" "$WORK/user-data"
+  SEED=(-drive "file=$WORK/seed.img,format=raw,if=virtio")
+}
+
+# A small system for the container, checked in the same way.
+container_image() {
+  local base=https://images.linuxcontainers.org path
+  path="$(curl -fsSL --retry 3 "$base/meta/1.0/index-system" | grep '^alpine;3\.[0-9]*;amd64;default;' | sort -t';' -k2,2V | tail -1 | cut -d';' -f6)"
+  curl -fsSL --retry 3 -o "$WORK/rootfs.tar.xz" "$base$path/rootfs.tar.xz"
+  [ "$(curl -fsSL --retry 3 "$base${path}SHA256SUMS" | awk '$2 ~ /rootfs.tar.xz$/ {print $1}')" = "$(sha256sum "$WORK/rootfs.tar.xz" | cut -d' ' -f1)" ] || fail "checksum of the container image"
+  xz -dc "$WORK/rootfs.tar.xz" | gzip -1 > "$WORK/container.tar.gz"
+}
+
+# In the machine: the panel, as its page uses it.
+helpers() {
+  cat <<END
+P=https://127.0.0.1:8006/api/v1
+login() { curl -sk -o /dev/null -w '%{http_code}' -c /root/cookie -H 'content-type: application/json' -d "{\"username\":\"root\",\"password\":\"\${1:-$PASSWORD}\"}" \$P/auth/login; }
+api() { curl -sk --fail-with-body --max-time 500 -b /root/cookie -X "\$1" -H 'content-type: application/json' \${3:+-d "\$3"} "\$P\$2"; }
+address() { lxc-info -n "\$1" -iH | grep -m1 '\\.'; }
+inside() { a=\$(address "\$1"); [ -n "\$a" ] && ssh -q -i /root/ct -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 root@\$a cat /etc/hostname; }
+make() { api POST "/containers" "{\"name\":\"\$1\",\"dist\":\"alpine\",\"release\":\"x\",\"local_template\":\"container.tar.gz\",\"disk_gb\":2,\"memory_mb\":256,\"cores\":1,\"net_mode\":\"nat\",\"onboot\":true,\"unprivileged\":true,\"password\":\"first pass:1\",\"ssh_key\":\"\$(cat /root/ct.pub)\"}" && { api POST "/containers/\$1/start" '{}' || lxc-info -n "\$1" -sH | grep -q RUNNING; }; }
+END
+}
+
+update() {
+  local system="$1" old="$2" new="$3" from to pid
+  from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
+  echo "$system: $from to $to, sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  SEED=()
+  [ -n "${IMAGE:-}" ] || cloud_image "$system"
+  container_image
+  rm -f "$WORK/disk.qcow2"
+  qemu-img create -q -f qcow2 -b "$(realpath "$IMAGE")" -F "$(qemu-img info "$IMAGE" | awk '/^file format:/ {print $3}')" "$WORK/disk.qcow2" 20G
+  # shellcheck disable=SC2086
+  machine -drive "file=$WORK/disk.qcow2,if=virtio,cache=unsafe" "${SEED[@]}" ${BOOT:-}
+  until_ok 400 "the machine is up" on true
+  LIMIT=400 on 'command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null; mkdir -p /var/lib/timely/template/cache; ssh-keygen -q -t ed25519 -N "" -f /root/ct </dev/null'  || true
+  helpers > "$WORK/helpers"
+  copy "$WORK/helpers" /root/helpers
+  copy "$old" /root/old.deb
+  copy "$new" /root/new.deb
+  copy "$WORK/container.tar.gz" /var/lib/timely/template/cache/
+
+  LIMIT=1500 on "export DEBIAN_FRONTEND=noninteractive; { [ -n '${IMAGE_READY:-}' ] || apt-get -qq update; } && apt-get -qq -y install /root/old.deb" > "$WORK/install.log" 2>&1 || fail "installation of $from"
+  ok "installation of $from"
+  on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy"
+  until_ok 120 "login" on '. ./helpers; [ "$(login)" = 200 ]'
+  LIMIT=600 on '. ./helpers; make before' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container"; }
+  ok "a container runs"
+  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the container" on '. ./helpers; [ "$(inside before)" = before ]'; fi
+  pid="$(on 'lxc-info -n before -pH')"
+
+  LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
+  ok "update to $to"
+  check "the package is $to" on "[ \"\$(dpkg-query -W -f '\${Version} \${Status}' timelyve)\" = '$to install ok installed' ]"
+  until_ok 120 "login after the update" on '. ./helpers; [ "$(login)" = 200 ]'
+  check "the panel says $to" on ". ./helpers; api GET /version | grep -qF '$to'"
+  check "a wrong password is refused" on '. ./helpers; [ "$(login wrong)" != 200 ]; login >/dev/null'
+  check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
+  check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
+  LIMIT=600 on '. ./helpers; login >/dev/null; make after' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a new container"; }
+  ok "a new container runs"
+
+  on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
+  sleep 5
+  until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
+  until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
+  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in both" on '. ./helpers; [ "$(inside before)" = before ] && [ "$(inside after)" = after ]'; fi
+  until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
+}
+
+# --- the ISO --------------------------------------------------------------------
+
+# screen FILE | key NAME...: over QMP
+control() {
+  python3 - "$WORK/qmp" "$@" <<'END'
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(sys.argv[1]); f = s.makefile("rw"); f.readline()
+def run(name, **args):
+    f.write(json.dumps({"execute": name, "arguments": args}) + "\n"); f.flush()
+    while True:
+        answer = json.loads(f.readline())
+        if "error" in answer: sys.exit(answer["error"]["desc"])
+        if "return" in answer: return
+run("qmp_capabilities")
+if sys.argv[2] == "screen": run("screendump", filename=sys.argv[3])
+for key in sys.argv[3:] if sys.argv[2] == "key" else []:
+    run("send-key", keys=[{"type": "qcode", "data": key}]); time.sleep(0.25)
+END
+}
+
+typed() { sed 's/./& /g' <<< "$PASSWORD"; }
+
+answers() { curl -sk --max-time 5 "https://127.0.0.1:$WEB_PORT/api/v1/health" | grep -q version; }
+
+# The same picture for a while: the installer waits for an answer. The menu
+# before it shows for a few seconds only.
+installer_waits() {
+  local last="" same=0 now
+  for _ in $(seq 200); do
+    sleep 3
+    control screen "$WORK/screen.ppm" || continue
+    now="$(sha256sum < "$WORK/screen.ppm")"
+    if [ "$now" = "$last" ] && [ "$(sed -n 2p "$WORK/screen.ppm" | head -c 20 | tr -d '\0')" = "1280 800" ]; then same=$((same + 1)); else same=0; fi
+    last="$now"
+    [ $same -lt 6 ] || return 0
+  done
+  return 1
+}
+
+iso() {
+  local firmware="$1" file="$2" flash=() version
+  version="$(basename "$file" | sed -E 's/^timelyve-(.*)-amd64\.iso$/\1/')"
+  echo "ISO $version, $firmware, sha256 $(sha256sum "$file" | cut -d' ' -f1)"
+  if [ "$firmware" = uefi ]; then
+    local ovmf="${OVMF:-/usr/share/OVMF}"
+    cp "$ovmf/OVMF_VARS_4M.fd" "$WORK/vars.fd"
+    flash=(-drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
+  fi
+  rm -f "$WORK/disk.qcow2"
+  qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 16G
+  machine "${flash[@]}" -vga std -drive "file=$WORK/disk.qcow2,if=virtio,cache=unsafe" -cdrom "$file" -boot order=cd,once=d
+  installer_waits || fail "the installer starts"
+  ok "the installer starts"
+  # Disk, network, password twice, summary.
+  control key ret; sleep 2
+  control key ret; sleep 2
+  # shellcheck disable=SC2046
+  control key $(typed) tab $(typed) ret; sleep 2
+  control key ret
+  # At its end it waits for Enter to restart.
+  local end=$((SECONDS + ${INSTALL_LIMIT:-1200}))
+  until answers; do
+    [ $SECONDS -lt $end ] || { control screen "$WORK/screen.ppm"; fail "installation and start from the disk"; }
+    sleep 10
+    control key ret || true
+  done
+  ok "installation and start from the disk"
+  check "the panel says $version" sh -c "curl -sk https://127.0.0.1:$WEB_PORT/api/v1/health | grep -qF '\"$version\"'"
+  login() { [ "$(curl -sk -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d "{\"username\":\"root\",\"password\":\"$1\"}" "https://127.0.0.1:$WEB_PORT/api/v1/auth/login")" = 200 ]; }
+  check "login with the password of the installation" login "$PASSWORD"
+  if login wrong; then fail "a wrong password is refused"; else ok "a wrong password is refused"; fi
+  printf '#!/bin/sh\necho %s\n' "$PASSWORD" > "$WORK/ask"; chmod 700 "$WORK/ask"
+  shell() { SSH_ASKPASS="$WORK/ask" SSH_ASKPASS_REQUIRE=force timeout 60 ssh "${SSH_OPTIONS[@]}" -o PubkeyAuthentication=no -p "$SSH_PORT" root@127.0.0.1 "$@" < /dev/null; }
+  until_ok 120 "SSH with the password of the installation" shell true
+  check "all services run" shell 'systemctl is-active timely-daemon timely-proxy timely-guests'
+  check "no service failed" shell '[ -z "$(systemctl --failed --no-legend)" ]'
+}
+
+case "${1:-}" in
+  update) [ $# -eq 4 ] || fail "update SYSTEM OLD.deb NEW.deb"; update "$2" "$3" "$4" ;;
+  iso) [ $# -eq 3 ] || fail "iso bios|uefi FILE.iso"; iso "$2" "$3" ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
+esac
+echo "Everything passed"
