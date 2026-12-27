@@ -1,6 +1,6 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261227c";
-import { CLOUD_ROLE, openCloudSettings } from "./cloud.js?v=20261227c";
-import { renderContextNav } from "./tree.js?v=20261227c";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261227d";
+import { CLOUD_ROLE, openCloudSettings } from "./cloud.js?v=20261227d";
+import { renderContextNav } from "./tree.js?v=20261227d";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;

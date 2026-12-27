@@ -14,6 +14,7 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::forget::GuestRef;
 use crate::cloud::{self, Backup, NewServer, Server};
 use crate::ct_image::NewImage;
 use crate::lxc::{container_action, is_ct_running_live, ContainerView};
@@ -335,8 +336,38 @@ fn replace(name: &str, start: bool, make: impl FnOnce(u32, &str, &Path) -> Resul
     Err(format!("{why}. The server is as it was"))
 }
 
+/// Whether suspended servers start with the host, by what is written about them
+/// now. The administrator can change it in the panel afterwards.
+pub fn settle_starts() {
+    // Two at once would take what the first one has set for what it was before.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (cts, vms) = (crate::lxc::list_containers().unwrap_or_default(), crate::kvm::list_vms().unwrap_or_default());
+    let failed = cloud::settle_starts(
+        |guest| match guest {
+            GuestRef::Ct(name, _) => cts.iter().find(|c| c.name == *name).map(|c| c.autostart),
+            GuestRef::Vm(id) => vms.iter().find(|v| v.config.id == *id).map(|v| v.config.onboot),
+        },
+        |guest, on| {
+            let req = serde_json::json!({ "onboot": on });
+            match guest {
+                GuestRef::Ct(name, _) => crate::lxc::update_container(name, serde_json::from_value(req).map_err(|e| e.to_string())?).map(drop),
+                GuestRef::Vm(id) => crate::kvm::update_vm(*id, serde_json::from_value(req).map_err(|e| e.to_string())?).map(drop),
+            }
+        },
+    );
+    failed.iter().for_each(|e| eprintln!("Start with the host of a suspended server could not be changed: {e}"));
+}
+
+/// Off, whatever runs in it.
+pub fn stop_ct(name: &str) -> Result<(), String> {
+    stop(name)
+}
+
 /// A new system from an image, with the same name, size and addresses.
 pub fn reinstall(server: &Server, net: Option<u16>, storage: &str, want: &NewServer, stage: &dyn Fn(&str)) -> Result<(), String> {
+    // More than the images on offer unpack to, and never more than its disk.
+    let _room = crate::space::for_now(&only_disk(&server.id)?.to_string_lossy(), want.disk_gb.min(3) << 30)?;
     replace(&server.id, true, |id, config, _| {
         let mut req = want.container(server, net.filter(|_| !server.ip.is_empty()), storage);
         if server.ip.is_empty() {
@@ -364,8 +395,17 @@ pub async fn back_up(customer: &str, server: &Server, storage: &str, nightly: bo
     let used = crate::lxc::list_containers()?.into_iter().find(|c| c.name == *name).ok_or_else(|| format!("Server '{name}' not found"))?.disk_used_bytes;
     let dir = crate::backup::backups_dir_for(Some(storage));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Customers must not fill the disk of the host with backups.
-    crate::ct_image::require_space(&dir, used + (1 << 30)).map_err(|_| "There is not enough space for a backup now".to_string())?;
+    // Customers must not fill the disk of the host with backups, nor take what
+    // is promised to the disks of others.
+    let _room = {
+        let (storage, bytes, freed) = (storage.to_string(), expected_size(&server.backups, used), if nightly { freed_by_next(&server.backups) } else { 0 });
+        tokio::task::spawn_blocking(move || {
+            let all = cloud::load();
+            crate::space::for_file(&storage, bytes, freed, |space| if all.storage == storage { all.not_there_yet(space) } else { 0 })
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
     // The name of the file ends with the second it was made in.
     if server.backups.iter().any(|b| b.made_at + 1 >= now()) {
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -373,12 +413,13 @@ pub async fn back_up(customer: &str, server: &Server, storage: &str, nightly: bo
     let made = crate::backup::create_ct_backup_opts(name, Some(storage), "zstd", "snapshot");
     // One with endless empty files would run for days.
     let file = tokio::time::timeout(Duration::from_secs(4 * 3600), made).await.map_err(|_| "The backup took too long".to_string())??;
-    let mut backup = Backup { id: crate::auth::random_hex(8), file, storage: storage.into(), made_at: now(), size_bytes: 0, nightly, image: server.image.clone() };
+    let mut backup = Backup { id: crate::auth::random_hex(8), file, storage: storage.into(), made_at: now(), size_bytes: 0, nightly, image: server.image.clone(), data_bytes: used };
     backup.size_bytes = fs::metadata(backup.path()).map_or(0, |m| m.len());
     let kept = cloud::edit_server(customer, name, |s| {
         s.backups.push(backup.clone());
         if nightly {
             s.nightly_at = backup.made_at;
+            s.nightly_problem.clear();
         }
         Ok(too_many(&s.backups))
     });
@@ -393,6 +434,27 @@ pub async fn back_up(customer: &str, server: &Server, storage: &str, nightly: bo
         delete_backup(customer, name, &id)?;
     }
     Ok(backup)
+}
+
+/// About as big as the last ones, and never bigger than what is on the disk.
+fn expected_size(old: &[Backup], used: u64) -> u64 {
+    let last = old.iter().map(|b| b.size_bytes).max().filter(|b| *b > 0);
+    last.map_or(used, |b| (b + b / 4).min(used)).saturating_add(64 << 20)
+}
+
+/// What goes when the next nightly one is there.
+fn freed_by_next(old: &[Backup]) -> u64 {
+    let mut nightly: Vec<&Backup> = old.iter().filter(|b| b.nightly).collect();
+    nightly.sort_by_key(|b| std::cmp::Reverse(b.made_at));
+    nightly.into_iter().skip(NIGHTLY_KEPT - 1).map(|b| b.size_bytes).sum()
+}
+
+/// For the website, without what only the administrator should know.
+pub fn nightly_failed(customer: &str, server: &str, why: &str) {
+    let _ = cloud::edit_server(customer, server, |s| {
+        s.nightly_problem = if why == crate::space::NO_ROOM { "space" } else { "failed" }.into();
+        Ok(())
+    });
 }
 
 /// The oldest nightly ones above the number that is kept.
@@ -432,7 +494,10 @@ pub fn restore(server: &Server, backup: &Backup) -> Result<(), String> {
     if !report.ok {
         return Err("This backup is damaged".into());
     }
-    let size_gb = (fs::metadata(only_disk(&server.id)?).map_err(|e| e.to_string())?.len() >> 30).max(1);
+    let disk = only_disk(&server.id)?;
+    let size_gb = (fs::metadata(&disk).map_err(|e| e.to_string())?.len() >> 30).max(1);
+    let data = if backup.data_bytes > 0 { backup.data_bytes } else { backup.size_bytes.saturating_mul(4) };
+    let _room = crate::space::for_now(&disk.to_string_lossy(), data.min(size_gb << 30))?;
     replace(&server.id, false, |_, config, disk| {
         let image = NewImage::create(disk, size_gb)?;
         let out = std::process::Command::new("tar")
@@ -468,7 +533,7 @@ fn last_night(now: u64) -> u64 {
 }
 
 fn is_due(s: &Server, now: u64, night: u64) -> bool {
-    s.nightly && s.made_by_cloud && !s.making && s.nightly_at < night && s.nightly_tried + 3600 <= now
+    s.nightly && s.made_by_cloud && !s.making && !s.suspended && s.nightly_at < night && s.nightly_tried + 3600 <= now
 }
 
 /// Servers whose nightly backup is missing, with their customers.
@@ -488,6 +553,7 @@ pub fn tried_tonight(customer: &str, server: &str) {
 /// The first one is made in the next night.
 pub fn set_nightly(customer: &str, server: &str, on: bool) -> Result<(), String> {
     cloud::edit_server(customer, server, |s| {
+        s.nightly_problem.clear();
         if on && !s.nightly {
             (s.nightly_at, s.nightly_tried) = (now(), 0);
         }
@@ -608,6 +674,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_size_of_a_backup_follows_from_the_last_ones() {
+        let b = |size_bytes, made_at, nightly| Backup { id: format!("{made_at}"), file: String::new(), storage: "local".into(), made_at, size_bytes, nightly, image: String::new(), data_bytes: 0 };
+        let more = 64 << 20;
+        assert_eq!(expected_size(&[], 5 << 30), (5 << 30) + more);
+        assert_eq!(expected_size(&[b(4 << 30, 1, true), b(1 << 30, 2, false)], 50 << 30), (5 << 30) + more);
+        assert_eq!(expected_size(&[b(4 << 30, 1, true)], 2 << 30), (2 << 30) + more, "the server got smaller");
+        assert_eq!(freed_by_next(&[b(9, 1, false), b(7, 2, true), b(5, 3, true)]), 0, "nothing goes yet");
+        assert_eq!(freed_by_next(&[b(9, 1, false), b(7, 2, true), b(5, 3, true), b(3, 4, true)]), 7);
+    }
+
+    #[test]
     fn only_keys_from_the_website_are_replaced() {
         let keys = |list: &[&str]| list.iter().map(|k| k.to_string()).collect::<Vec<_>>();
         let first = with_keys("ssh-rsa MINE me\n", &keys(&["ssh-ed25519 A a", "ssh-ed25519 B b"]));
@@ -659,7 +736,7 @@ mod tests {
 
     #[test]
     fn three_nightly_backups_are_kept() {
-        let b = |id: &str, made_at, nightly| Backup { id: id.into(), file: id.into(), storage: "local".into(), made_at, size_bytes: 1, nightly, image: String::new() };
+        let b = |id: &str, made_at, nightly| Backup { id: id.into(), file: id.into(), storage: "local".into(), made_at, size_bytes: 1, nightly, image: String::new(), data_bytes: 0 };
         let all = [b("m", 1, false), b("a", 2, true), b("d", 9, true), b("b", 3, true), b("c", 4, true)];
         assert_eq!(too_many(&all), ["a"]);
         assert!(too_many(&all[..3]).is_empty());

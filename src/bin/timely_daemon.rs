@@ -562,6 +562,7 @@ async fn main() {
         eprintln!("The key of Timely Cloud could not be moved to the API tokens: {e}");
     }
     timely_core::cloud::after_restart(&guest_sizes());
+    timely_core::cloud_server::settle_starts();
     std::thread::spawn(timely_core::ct_profile::watch);
     std::thread::spawn(|| loop {
         timely_core::workdir::remove_leftovers();
@@ -765,6 +766,7 @@ async fn main() {
         .route("/api/v1/cloud/customers/{id}/servers/{server}/ports", post(api_open_port))
         .route("/api/v1/cloud/customers/{id}/servers/{server}/ports/{port}", delete(api_close_port))
         .route("/api/v1/cloud/customers/{id}/servers/{server}/password", post(api_server_password))
+        .route("/api/v1/cloud/customers/{id}/servers/{server}/suspended", put(api_suspend_server))
         .route("/api/v1/cloud/customers/{id}/servers/{server}/ssh-keys", put(api_server_keys))
         .route("/api/v1/cloud/customers/{id}/servers/{server}/reinstall", post(api_reinstall_server))
         .route("/api/v1/cloud/customers/{id}/servers/{server}/backups", get(api_server_backups).post(api_back_up_server))
@@ -3229,6 +3231,17 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // Session intentionally stays alive for the next attach.
 }
 
+/// Says why a guest is off when the website suspended it.
+fn with_suspended(mut views: serde_json::Value, guests: &[GuestRef]) -> serde_json::Value {
+    let all = cloud::load();
+    for (view, guest) in views.as_array_mut().into_iter().flatten().zip(guests) {
+        if let Some(who) = cloud::suspended(&all, guest) {
+            view["suspended_by_website"] = json!(who);
+        }
+    }
+    views
+}
+
 async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let res = tokio::task::spawn_blocking(list_vms).await;
@@ -3239,7 +3252,8 @@ async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl
             } else {
                 vms.into_iter().filter(|v| can_access_object(&info, &format!("/vms/{}", v.config.id), false)).collect()
             };
-            Json(json!({ "data": vm_json(filtered) })).into_response()
+            let guests: Vec<_> = filtered.iter().map(|v| GuestRef::Vm(v.config.id)).collect();
+            Json(json!({ "data": with_suspended(vm_json(filtered), &guests) })).into_response()
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("list_vms task failed: {e}") }))).into_response(),
@@ -3435,6 +3449,7 @@ async fn require_cloud(state: &AppState, headers: &HeaderMap) -> Result<bool, Re
 
 const STILL_MADE: &str = "The server is still being made";
 const SUSPENDED: &str = "This customer is suspended";
+const SERVER_SUSPENDED: &str = "This server is suspended";
 
 fn conflict(why: String) -> axum::response::Response {
     (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response()
@@ -3516,7 +3531,9 @@ fn customer_view(c: &cloud::Customer, cts: &[timely_core::lxc::ContainerView], v
             ("image", json!(s.image)),
             ("ssh", own("ssh").first().map_or(json!(null), |r| json!({ "host": host, "port": r.public_port }))),
             ("ports", own("port").into_iter().map(port_view).collect()),
+            ("suspended", json!(s.suspended)),
             ("backups_nightly", json!(s.nightly)),
+            ("backups_nightly_problem", if s.nightly && !s.nightly_problem.is_empty() { json!(s.nightly_problem) } else { json!(null) }),
             ("busy", json!(s.making || running.is_some())),
             ("private_network", json!(!s.ip.is_empty())),
         ] {
@@ -3549,7 +3566,7 @@ async fn api_save_cloud(State(state): State<AppState>, headers: HeaderMap, Json(
 
 /// What the web panel can offer to its customers with this host.
 fn cloud_abilities(c: &cloud::Cloud) -> Vec<&'static str> {
-    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup"];
+    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup", "disk_check", "suspend_server"];
     if timely_core::cloud_server::can_replace(&c.storage) {
         all.extend(["reinstall", "backups"]);
     }
@@ -3560,13 +3577,14 @@ async fn api_cloud_info(State(state): State<AppState>, headers: HeaderMap) -> im
     if let Err(e) = require_cloud(&state, &headers).await { return e.into_response(); }
     let info = aside(|| {
         let c = cloud::load();
-        Ok(cloud_info(&c, &public_host(&c), timely_core::storage_pools::free_gb(&c.storage)))
+        Ok(cloud_info(&c, &public_host(&c), cloud::disk_left_gb(&c)))
     });
     cloud_answer(info.await)
 }
 
 /// `total`: what all customers together may have now, saved or by default.
-/// `disk_free_gb` is not there when it is not known.
+/// `disk_free_gb`: what new servers can still get. Not there when it is not
+/// known.
 fn cloud_info(c: &cloud::Cloud, public_host: &str, disk_free_gb: Option<u64>) -> serde_json::Value {
     let mut info = json!({ "version": env!("CARGO_PKG_VERSION"), "images": c.images, "limits": c.limits, "total": c.total, "public_host": public_host, "abilities": cloud_abilities(c) });
     if let Some(free) = disk_free_gb {
@@ -3603,7 +3621,11 @@ async fn api_update_customer(State(state): State<AppState>, headers: HeaderMap, 
         return cloud_answer::<()>(Err("An object with name, limits or suspended is expected".into()));
     }
     req["id"] = json!(id);
-    let res = serde_json::from_value(req).map_err(|e| e.to_string()).and_then(cloud::update_customer);
+    let res = aside(move || {
+        cloud::update_customer(serde_json::from_value(req).map_err(|e| e.to_string())?)?;
+        timely_core::cloud_server::settle_starts();
+        Ok(())
+    }).await;
     state.tasks.record_instant("cloud-customer-edit", &id, &res).await;
     cloud_answer(res)
 }
@@ -3705,8 +3727,9 @@ async fn api_get_cloud_job(State(state): State<AppState>, headers: HeaderMap, Pa
     }).ok_or_else(|| format!("Job '{id}' not found")))
 }
 
-/// The server, if it is one of this customer.
-fn server_of(customer: &str, server: &str) -> Result<(bool, cloud::Server, GuestRef), String> {
+/// The server, if it is one of this customer, and why the website must leave it
+/// off.
+fn server_of(customer: &str, server: &str) -> Result<(Option<&'static str>, cloud::Server, GuestRef), String> {
     let all = cloud::load();
     let c = all.customer(customer)?;
     let s = c.server(server)?.clone();
@@ -3714,7 +3737,8 @@ fn server_of(customer: &str, server: &str) -> Result<(bool, cloud::Server, Guest
     if s.making {
         return Err(STILL_MADE.into());
     }
-    Ok((c.suspended, s, guest))
+    let held = if c.suspended { Some(SUSPENDED) } else { s.suspended.then_some(SERVER_SUSPENDED) };
+    Ok((held, s, guest))
 }
 
 async fn api_get_server(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>) -> impl IntoResponse {
@@ -3734,16 +3758,22 @@ async fn api_server_action(State(state): State<AppState>, headers: HeaderMap, Pa
     if !matches!(action.as_str(), "start" | "stop" | "restart" | "kill") {
         return cloud_answer::<()>(Err("The action must be start, stop, restart or kill".into()));
     }
-    if suspended && matches!(action.as_str(), "start" | "restart") {
-        return cloud_answer::<()>(Err(SUSPENDED.into()));
+    let starts = matches!(action.as_str(), "start" | "restart");
+    if let Some(why) = suspended.filter(|_| starts) {
+        return cloud_answer::<()>(Err(why.into()));
     }
-    let _lock = match action.as_str() {
-        "start" | "restart" => match busy::begin_or_wait(&guest, "a start", true).await {
+    let _lock = if starts {
+        match busy::begin_or_wait(&guest, "a start", true).await {
             Ok(lock) => lock,
-            Err(e) => return (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
-        },
-        _ => None,
+            Err(e) => return conflict(e),
+        }
+    } else {
+        None
     };
+    // It may have been suspended while this waited.
+    if let Some(why) = server_of(&id, &server).ok().and_then(|(held, _, _)| held).filter(|_| starts) {
+        return cloud_answer::<()>(Err(why.into()));
+    }
     let ha = follow_in_ha(&guest, &action).await;
     let res = match guest {
         GuestRef::Vm(vm) => match action.as_str() {
@@ -3762,11 +3792,67 @@ async fn api_server_action(State(state): State<AppState>, headers: HeaderMap, Pa
     cloud_answer(res)
 }
 
+/// Off until it is allowed again, and the website cannot start it. Nothing in it
+/// changes.
+async fn api_suspend_server(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>, Json(req): Json<Switch>) -> impl IntoResponse {
+    if let Err(e) = require_cloud(&state, &headers).await { return e.into_response(); }
+    let (_, s, guest) = match server_of(&id, &server) { Ok(x) => x, Err(e) => return cloud_answer::<()>(Err(e)) };
+    // From here on nothing starts it for the website, also if it is busy now.
+    let marked = aside({
+        let (id, server) = (id.clone(), s.id.clone());
+        move || {
+            cloud::suspend(&id, &server, req.on)?;
+            timely_core::cloud_server::settle_starts();
+            Ok(())
+        }
+    }).await;
+    let res = match marked {
+        Ok(()) if req.on => {
+            let _lock = match busy::begin_or_wait(&guest, "a stop", true).await {
+                Ok(lock) => lock,
+                Err(e) => return conflict(e),
+            };
+            follow_in_ha(&guest, "stop").await;
+            switch_off(&id, &s, &guest).await
+        }
+        other => other,
+    };
+    state.tasks.record_instant(if req.on { "cloud-suspend" } else { "cloud-allow" }, &s.id, &res).await;
+    if let Err(e) = res { return cloud_answer::<()>(Err(e)); }
+    cloud_answer(server_now(id, server).await)
+}
+
+async fn switch_off(customer: &str, s: &cloud::Server, guest: &GuestRef) -> Result<(), String> {
+    let name = s.id.clone();
+    let GuestRef::Vm(vm) = *guest else {
+        return aside(move || timely_core::cloud_server::stop_ct(&name)).await;
+    };
+    let off = async move || aside(move || Ok(list_vms()?.iter().all(|v| v.config.id != vm || v.status == "stopped"))).await.unwrap_or(false);
+    if off().await {
+        return Ok(());
+    }
+    // Its system gets a minute to end by itself.
+    let _ = qmp_shutdown(vm).await;
+    let customer = customer.to_string();
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if off().await || !server_of(&customer, &name).is_ok_and(|(held, _, _)| held.is_some()) {
+                return;
+            }
+        }
+        if let Err(e) = aside(move || stop_vm(vm, true)).await {
+            eprintln!("Suspended VM {vm} could not be stopped: {e}");
+        }
+    });
+    Ok(())
+}
+
 async fn api_remove_server(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>) -> impl IntoResponse {
     let by_key = match require_cloud(&state, &headers).await { Ok(k) => k, Err(e) => return e.into_response() };
     let (suspended, s, guest) = match server_of(&id, &server) { Ok(x) => x, Err(e) => return cloud_answer::<()>(Err(e)) };
-    if by_key && suspended {
-        return cloud_answer::<()>(Err(SUSPENDED.into()));
+    if let Some(why) = suspended.filter(|_| by_key) {
+        return cloud_answer::<()>(Err(why.into()));
     }
     if !s.made_by_cloud {
         return cloud_answer::<()>(Err("An administrator handed over this server, so only an administrator can remove it".into()));
@@ -3793,11 +3879,11 @@ async fn api_remove_server(State(state): State<AppState>, headers: HeaderMap, Pa
 }
 
 /// A server that the web panel may change: one of this customer, made through
-/// it, and the customer is not suspended.
+/// it, and neither is suspended.
 fn own_server(customer: &str, server: &str) -> Result<cloud::Server, String> {
     let (suspended, s, _) = server_of(customer, server)?;
-    if suspended {
-        return Err(SUSPENDED.into());
+    if let Some(why) = suspended {
+        return Err(why.into());
     }
     if s.kind == "vm" {
         return Err(cloud::NO_VM.into());
@@ -3828,9 +3914,9 @@ async fn api_resize_server(State(state): State<AppState>, headers: HeaderMap, Pa
     let (s, _lock) = match hold_server(&id, &server, "a change of size", false).await { Ok(h) => h, Err(e) => return e };
     let (customer, name) = (id.clone(), s.id.clone());
     let res = aside(move || {
-        let want = cloud::resize(&customer, &name, &want, &guest_sizes())?;
-        let done = list_containers().and_then(|all| all.into_iter().find(|c| c.name == name).ok_or_else(|| format!("Server '{name}' not found")))
-            .and_then(|now| timely_core::cloud_server::apply_size(&want, &now));
+        let find = || list_containers().and_then(|all| all.into_iter().find(|c| c.name == name).ok_or_else(|| format!("Server '{name}' not found")));
+        let (want, _room) = cloud::resize(&customer, &name, &want, &guest_sizes(), &find()?.rootfs_path)?;
+        let done = find().and_then(|now| timely_core::cloud_server::apply_size(&want, &now));
         cloud::resized(&name, &guest_sizes())?;
         done
     }).await;
@@ -4028,6 +4114,12 @@ async fn cloud_nightly_backups(tasks: TaskStore) {
                 Err(e) => Err(e),
             };
             drop(lock);
+            if let Err(why) = &res {
+                timely_core::cloud_server::nightly_failed(&customer, &s.id, why);
+                // One notification a day, not one for each server.
+                let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+                let _ = timely_core::system::dispatch_alert("backup", "warning", &format!("cloud-nightly:{day}"), "A nightly backup of Timely Cloud is missing", &format!("Server {}: {why}. It is tried again every hour, and others may be missing too.", s.id)).await;
+            }
             tasks.finish(&tid, res.is_ok(), res.map_or_else(|e| e, |b| format!("Backup {}", b.file))).await;
         }
     }
@@ -4510,7 +4602,8 @@ async fn api_list_cts(State(state): State<AppState>, headers: HeaderMap) -> impl
             } else {
                 cts.into_iter().filter(|c| can_access_object(&info, &format!("/cts/{}", c.name), false)).collect()
             };
-            Json(json!({ "data": filtered })).into_response()
+            let guests: Vec<_> = filtered.iter().map(|c| GuestRef::Ct(c.name.clone(), Some(c.ctid))).collect();
+            Json(json!({ "data": with_suspended(json!(filtered), &guests) })).into_response()
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("list_containers task failed: {e}") }))).into_response(),

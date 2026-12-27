@@ -524,6 +524,12 @@ pub fn read_ct_net_mode(name: &str) -> String {
     parse_ct_net_mode_from_str(&cfg)
 }
 
+fn starts_with_host(config: &Path) -> Option<bool> {
+    let raw = fs::read_to_string(config).ok()?;
+    // The last one counts.
+    Some(raw.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "lxc.start.auto").last().is_some_and(|(_, v)| v.trim() == "1"))
+}
+
 pub fn list_containers() -> Result<Vec<ContainerView>, String> {
     let mut used_ids = crate::kvm::local_vm_ids();
     let mut list = match Command::new("lxc-ls")
@@ -535,6 +541,12 @@ pub fn list_containers() -> Result<Vec<ContainerView>, String> {
         }
         _ => Vec::new(),
     };
+    // Of a running one, LXC tells what was set when it was started.
+    for c in &mut list {
+        if let Some(on) = starts_with_host(&Path::new("/var/lib/lxc").join(&c.name).join("config")) {
+            c.autostart = on;
+        }
+    }
     // Scan /var/lib/lxc/*/config so a single malformed config never hides a CT from the sidebar
     if let Ok(entries) = fs::read_dir("/var/lib/lxc") {
         for entry in entries.flatten() {
@@ -543,15 +555,7 @@ pub fn list_containers() -> Result<Vec<ContainerView>, String> {
             if !cfg_path.is_file() || list.iter().any(|c| c.name == name) {
                 continue;
             }
-            let autostart = fs::read_to_string(&cfg_path)
-                .map(|raw| {
-                    raw.lines().any(|l| {
-                        l.split_once('=')
-                            .map(|(k, v)| k.trim() == "lxc.start.auto" && v.trim() == "1")
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
+            let autostart = starts_with_host(&cfg_path).unwrap_or(false);
             let idx = list.len() as u32;
             list.push(build_container_view(
                 name,
@@ -4884,6 +4888,17 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_with_the_host_is_read_from_the_settings() {
+        let file = std::env::temp_dir().join(format!("timely-auto-{}", std::process::id()));
+        for (text, want) in [("lxc.start.auto = 1\n", true), ("lxc.start.auto=0\n", false), ("# lxc.start.auto = 1\n", false), ("lxc.start.auto = 1\nlxc.start.auto = 0\n", false), ("", false)] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(starts_with_host(&file), Some(want), "{text}");
+        }
+        fs::remove_file(&file).unwrap();
+        assert_eq!(starts_with_host(&file), None);
+    }
 
     #[test]
     fn a_container_gets_a_profile_of_its_own() {

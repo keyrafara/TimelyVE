@@ -127,6 +127,16 @@ pub struct Server {
     pub nightly_at: u64,
     #[serde(default)]
     pub nightly_tried: u64,
+    /// Why the last nightly backup is missing: `space` or `failed`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nightly_problem: String,
+    /// Switched off by the website, for example because it was not paid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspended: bool,
+    /// Whether it started with the host before it, or its customer, was
+    /// suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_with_host: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +150,9 @@ pub struct Backup {
     pub nightly: bool,
     /// What the server ran then.
     pub image: String,
+    /// What is in it, unpacked. 0 in backups of before.
+    #[serde(default)]
+    pub data_bytes: u64,
 }
 
 impl Backup {
@@ -357,9 +370,25 @@ impl Cloud {
             nightly: false,
             nightly_at: 0,
             nightly_tried: 0,
+            nightly_problem: String::new(),
+            suspended: false,
+            started_with_host: None,
         };
         c.servers.push(new.clone());
         Ok(new)
+    }
+
+    /// Servers whose start with the host does not fit to being suspended, with
+    /// their customer and whether they are.
+    fn unsettled(&self) -> Vec<(String, bool, Server)> {
+        let all = self.customers.iter().flat_map(|c| c.servers.iter().map(|s| (c.id.clone(), c.suspended || s.suspended, s.clone())));
+        all.filter(|(_, held, s)| !s.making && *held != s.started_with_host.is_some()).collect()
+    }
+
+    /// Bytes of servers that are being made, as far as their disks are not on
+    /// the storage yet.
+    pub(crate) fn not_there_yet(&self, space: &crate::space::Space) -> u64 {
+        self.customers.iter().flat_map(|c| &c.servers).filter(|s| s.making && s.kind == "ct").map(|s| space.missing_of(&format!("ct-{}.raw", s.id), s.disk_gb)).fold(0, u64::saturating_add)
     }
 
     fn nets(&self) -> Vec<u16> {
@@ -470,6 +499,9 @@ impl Cloud {
             nightly: false,
             nightly_at: 0,
             nightly_tried: 0,
+            nightly_problem: String::new(),
+            suspended: false,
+            started_with_host: None,
         });
         self.kept.retain(|k| kind != "ct" || k.name != id_of(&guest.guest));
         Ok(())
@@ -759,13 +791,18 @@ pub enum Reserved {
 /// Counts the server before it is made, so that two requests at the same time
 /// cannot both take what is left.
 pub fn reserve(customer: &str, want: &NewServer, guests: &[Size], job: &str, job_known: impl Fn(&str) -> bool) -> Result<Reserved, String> {
+    let _one = crate::space::one_at_a_time();
+    // Not while the settings are locked: a network storage may be slow.
+    let space = crate::space::look_before_writing(&load().storage);
     edit(|c| {
         if let Some(id) = &want.request_id {
             if let Some((server, job)) = c.answered(customer, id, job_known)? {
                 return Ok(Reserved::Before(server, job));
             }
         }
+        let being_made = space.as_ref().map_or(0, |s| c.not_there_yet(s));
         let mut server = c.reserve(customer, want, guests)?;
+        space.as_ref().map_err(Clone::clone)?.require(want.disk_gb, being_made)?;
         let (net, ip) = c.give_address(customer, &server.id, crate::cloud_net::free_number)?;
         server.ip = ip;
         if let Some(id) = &want.request_id {
@@ -786,9 +823,61 @@ pub fn give_up(customer: &str, server: &str) -> Result<(), String> {
     })
 }
 
-/// Counts a new size. [`resized`] has to follow, whatever comes of it.
-pub fn resize(customer: &str, server: &str, want: &NewSize, guests: &[Size]) -> Result<Server, String> {
-    edit(|c| c.resize(customer, server, want, guests))
+/// Switches a server off for the website, or allows it again. Says how it is now.
+pub fn suspend(customer: &str, server: &str, on: bool) -> Result<Server, String> {
+    edit_server(customer, server, |s| {
+        s.suspended = on;
+        Ok(s.clone())
+    })
+}
+
+/// Why the website cannot start a guest: `server` or `customer` is suspended.
+pub fn suspended(all: &Cloud, guest: &GuestRef) -> Option<&'static str> {
+    all.customers.iter().find_map(|c| c.servers.iter().find(|s| s.is(guest)).map(|s| (c, s))).and_then(|(c, s)| match (s.suspended, c.suspended) {
+        (true, _) => Some("server"),
+        (_, true) => Some("customer"),
+        _ => None,
+    })
+}
+
+/// Servers that must not start with the host any more, or may again: `now`
+/// tells whether a guest does, and `set` changes it.
+pub fn settle_starts(now: impl Fn(&GuestRef) -> Option<bool>, set: impl Fn(&GuestRef, bool) -> Result<(), String>) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (customer, held, s) in load().unsettled() {
+        let Some(guest) = s.guest() else { continue };
+        let before = if held { now(&guest) } else { s.started_with_host };
+        let Some(before) = before else { continue };
+        // Written down first: after a crash it is known what it was.
+        let keep = |v: Option<bool>| edit_server(&customer, &s.id, |s| {
+            s.started_with_host = v;
+            Ok(())
+        });
+        let done = if held { keep(Some(before)).and_then(|()| set(&guest, false)) } else { set(&guest, before).and_then(|()| keep(None)) };
+        if let Err(e) = done {
+            failed.push(format!("{}: {e}", s.id));
+        }
+    }
+    failed
+}
+
+/// Counts a new size. [`resized`] has to follow, whatever comes of it. `disk`:
+/// the path of the disk now. What comes with the server is held until it has
+/// its size.
+pub fn resize(customer: &str, server: &str, want: &NewSize, guests: &[Size], disk: &str) -> Result<(Server, Option<crate::space::Growing>), String> {
+    let _one = crate::space::one_at_a_time();
+    let mut c = load();
+    let before = c.customer(customer)?.server(server)?.disk_gb;
+    let more = c.resize(customer, server, want, guests)?.disk_gb.saturating_sub(before);
+    let room = crate::space::grow(disk, more, |storage, space| if c.storage == storage { c.not_there_yet(space) } else { 0 })?;
+    Ok((edit(|c| c.resize(customer, server, want, guests))?, room))
+}
+
+/// Whole GiB that new servers can still get, or `None` when the storage does
+/// not say so soon.
+pub fn disk_left_gb(c: &Cloud) -> Option<u64> {
+    let space = crate::space::look(&c.storage, std::time::Duration::from_millis(1500))?;
+    Some(space.left(c.not_there_yet(&space)) >> 30)
 }
 
 /// The server has the size that `guests` says.
@@ -903,6 +992,47 @@ mod tests {
 
     fn size(guest: GuestRef, cores: u32, memory_mb: u64, disk_gb: u64) -> Size {
         Size { net: None, guest, name: "x".into(), cores, memory_mb, disk_gb }
+    }
+
+    fn bare(id: &str) -> Customer {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": "", "suspended": false, "limits": Limits::NONE, "servers": [] })).unwrap()
+    }
+
+    #[test]
+    fn suspended_servers_do_not_start_with_the_host() {
+        let mut all = Cloud { customers: vec![bare("ann"), bare("bob")], ..Cloud::default() };
+        for (c, label) in [("ann", "a"), ("ann", "b"), ("bob", "a")] {
+            let mut s: Server = serde_json::from_str(r#"{"kind":"ct","id":"","label":"","cores":1,"memory_mb":1,"disk_gb":1}"#).unwrap();
+            (s.id, s.label) = (format!("{c}-{label}"), label.into());
+            all.customer_mut(c).unwrap().servers.push(s);
+        }
+        let ids = |all: &Cloud| all.unsettled().into_iter().map(|(_, held, s)| (s.id, held)).collect::<Vec<_>>();
+        let why = |all: &Cloud, id: &str| suspended(all, &GuestRef::Ct(id.into(), None));
+        assert!(ids(&all).is_empty() && why(&all, "ann-a").is_none());
+        all.customer_mut("ann").unwrap().servers[0].suspended = true;
+        assert_eq!(ids(&all), [("ann-a".to_string(), true)]);
+        assert_eq!((why(&all, "ann-a"), why(&all, "ann-b"), why(&all, "other")), (Some("server"), None, None));
+        all.customer_mut("ann").unwrap().servers[0].started_with_host = Some(true);
+        assert!(ids(&all).is_empty());
+        // The whole customer, and allowed again while one server stays off.
+        all.customer_mut("ann").unwrap().suspended = true;
+        assert_eq!((ids(&all), why(&all, "ann-b")), (vec![("ann-b".to_string(), true)], Some("customer")));
+        all.customer_mut("ann").unwrap().servers[1].started_with_host = Some(false);
+        all.customer_mut("ann").unwrap().suspended = false;
+        assert_eq!(ids(&all), [("ann-b".to_string(), false)]);
+        // Files of before know nothing of this.
+        let old: Server = serde_json::from_str(r#"{"kind":"ct","id":"a","label":"a","cores":1,"memory_mb":1,"disk_gb":1}"#).unwrap();
+        assert!(!old.suspended && !serde_json::to_string(&old).unwrap().contains("suspended"));
+    }
+
+    #[test]
+    fn servers_being_made_count_until_their_disk_is_there() {
+        let mut all = Cloud { customers: vec![bare("ann")], ..Cloud::default() };
+        let mut s: Server = serde_json::from_str(r#"{"kind":"ct","id":"ann-a","label":"a","cores":1,"memory_mb":1,"disk_gb":7,"making":true}"#).unwrap();
+        all.customers[0].servers.push(s.clone());
+        s.making = false;
+        all.customers[0].servers.push(Server { id: "ann-b".into(), ..s });
+        assert_eq!(all.not_there_yet(&crate::space::Space::default()), 7 << 30);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub mod set_aside;
 pub mod shared_files;
 pub mod smb;
 pub mod state;
+pub mod space;
 pub mod storage;
 pub mod storage_pools;
 pub mod system;
