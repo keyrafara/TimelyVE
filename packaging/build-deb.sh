@@ -21,10 +21,28 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * Security: what the panel sets in a container now always stays in that
-    container. Recommended for everyone, above all for hosts where other
-    people are root in a container. Containers keep running during the update
-    and need no restart.
+  * Docker works in containers, also current versions. Docker on the host no
+    longer takes the internet away from the guests.
+  * Containers made from a template file or a backup start and get their
+    network again on hosts with AppArmor. Existing containers go on running
+    during the update, and get the new settings when they are next stopped
+    and started.
+  * New Alpine containers have SSH from the start. Existing ones do not get
+    it by themselves.
+  * New page Files: the folders behind shares and volumes, with search, a
+    trash, previews, and uploads that go on after a lost connection.
+  * SMB shares can be edited. Files belong to the user who makes them, and
+    connections stay open when a share changes. A folder that is there
+    already keeps its owners. If the list of shares says that its users
+    cannot write to it, change that with Edit. root can no longer sign in to
+    shares.
+  * Timely Cloud: the page is gone. The website gets a token under Datacenter,
+    Permissions, API Tokens, with the role Timely Cloud. The header
+    "TimelyCloud=" no longer works. A key in use becomes the token
+    root!timely-cloud, to be sent as TimelyAPIToken=root!timely-cloud=<key>.
+  * A certificate ordered with ACME renews itself, and a failure is a
+    notification.
+  * The audit log no longer grows without end.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

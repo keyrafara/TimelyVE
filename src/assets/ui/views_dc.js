@@ -1,6 +1,6 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261227b";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261227b";
-import { CLOUD_ROLE } from "./cloud.js?v=20261227b";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261227c";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261227c";
+import { CLOUD_ROLE } from "./cloud.js?v=20261227c";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
