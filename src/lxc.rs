@@ -1257,7 +1257,11 @@ if [ ! -x /usr/sbin/sshd ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq && apt-get install -y -qq openssh-server || exit 1
   elif command -v apk >/dev/null 2>&1; then
-    apk add --no-cache openssh-server || exit 1
+    # OpenRC says that the network is up before there is an address.
+    n=0
+    until apk add --no-cache openssh-server; do
+      n=$((n + 1)); [ $n -lt 30 ] || exit 1; sleep 5
+    done
   elif command -v dnf >/dev/null 2>&1; then
     dnf install -y openssh-server || exit 1
   elif command -v yum >/dev/null 2>&1; then
@@ -1273,13 +1277,32 @@ if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /e
   grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
 fi
 ssh-keygen -A >/dev/null 2>&1 || true
-systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
-systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || /usr/sbin/sshd || exit 1
+if command -v rc-update >/dev/null 2>&1; then
+  rc-update add sshd default 2>/dev/null || true
+  rc-service sshd restart || exit 1
+else
+  systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
+  systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || /usr/sbin/sshd || exit 1
+fi
 touch /etc/timely-ssh-ready
-systemctl disable timely-ssh-setup.service 2>/dev/null || true
+if command -v rc-update >/dev/null 2>&1; then
+  rc-update del timely-ssh-setup default 2>/dev/null || true
+else
+  systemctl disable timely-ssh-setup.service 2>/dev/null || true
+fi
 "#;
     let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network-online.target\nWants=network-online.target\nConditionPathExists=!/etc/timely-ssh-ready\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/timely-ssh-setup\nRemainAfterExit=yes\nTimeoutStartSec=600\n\n[Install]\nWantedBy=multi-user.target\n";
     let Some(disk) = Inside::open(rootfs) else { return };
+    // Alpine and others with OpenRC. In the background, because it starts SSH
+    // as a service while this one is being started.
+    if disk.is_dir("etc/runlevels/default") && !disk.is_dir("usr/lib/systemd/system") && !disk.is_dir("lib/systemd/system") {
+        let service = "#!/sbin/openrc-run\n\ndescription=\"TimelyVE first-boot SSH setup\"\n\ndepend() {\n\tneed net\n}\n\nstart() {\n\t[ -e /etc/timely-ssh-ready ] && return 0\n\tebegin \"Setting up SSH in the background\"\n\tstart-stop-daemon --start --background --make-pidfile --pidfile /run/timely-ssh-setup.pid --exec /usr/local/sbin/timely-ssh-setup\n\teend $?\n}\n";
+        if disk.make_dirs("usr/local/sbin", None) && disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) && disk.make_dirs("etc/init.d", None) {
+            disk.write("etc/init.d/timely-ssh-setup", service, Some(0o755), None);
+            disk.link("etc/runlevels/default", "timely-ssh-setup", "/etc/init.d/timely-ssh-setup");
+        }
+        return;
+    }
     let (units, wants) = ("etc/systemd/system", "etc/systemd/system/multi-user.target.wants");
     if !disk.make_dirs("usr/local/sbin", None) || !disk.make_dirs(wants, None) || !disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) {
         return;
@@ -1670,13 +1693,10 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
             }
         }
         if req.nesting.unwrap_or(false) {
-            if Path::new("/usr/share/lxc/config/nesting.conf").exists() && !cfg.contains("nesting.conf") {
-                cfg.push_str("lxc.include = /usr/share/lxc/config/nesting.conf\n");
-            }
             cfg.push_str("lxc.apparmor.allow_nesting = 1\nlxc.mount.auto = proc:mixed sys:mixed cgroup:mixed\n");
         }
-        if !has_lxc_apparmor_profile() && !cfg.contains("lxc.apparmor.profile") {
-            cfg.push_str("lxc.apparmor.profile = unconfined\n");
+        if let Some(with) = with_own_profile(&cfg, has_lxc_apparmor_profile()) {
+            cfg = with;
         }
         if let Some(d) = req.dns.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
             cfg.push_str(&format!("# timely-dns: {d}\n"));
@@ -3452,6 +3472,32 @@ pub fn convert_ct_to_template(name: &str) -> Result<String, String> {
     Ok(format!("Converted CT '{clean}' to template"))
 }
 
+/// The settings with the AppArmor profile that LXC makes for each container on
+/// its own, or `None` if they have one already. The profiles that all
+/// containers share stop systemd of today and Docker inside a container.
+pub fn with_own_profile(cfg: &str, apparmor: bool) -> Option<String> {
+    let value = |line: &str, key: &str| line.trim().strip_prefix(key).and_then(|r| r.trim_start().strip_prefix('=')).map(|v| v.trim().to_string());
+    // This file chooses the shared profile for nesting.
+    let shared_nesting = |l: &str| value(l, "lxc.include").is_some_and(|v| v.ends_with("/nesting.conf"));
+    let nesting = cfg.lines().any(shared_nesting);
+    // The last one counts.
+    let mut profile = None;
+    for line in cfg.lines() {
+        profile = if shared_nesting(line) { None } else { value(line, "lxc.apparmor.profile").or(profile) };
+    }
+    if profile.is_some() && !nesting {
+        return None;
+    }
+    let mut lines: Vec<String> =
+        cfg.lines().filter(|l| !shared_nesting(l) && value(l, "lxc.apparmor.profile").is_none()).map(str::to_string).collect();
+    let profile = profile.unwrap_or_else(|| if apparmor { "generated" } else { "unconfined" }.into());
+    lines.push(format!("lxc.apparmor.profile = {profile}"));
+    if nesting && !lines.iter().any(|l| value(l, "lxc.apparmor.allow_nesting").is_some()) {
+        lines.push("lxc.apparmor.allow_nesting = 1".into());
+    }
+    Some(format!("{}\n", lines.join("\n")))
+}
+
 pub fn has_lxc_apparmor_profile() -> bool {
     fs::read_to_string("/sys/kernel/security/apparmor/profiles")
         .map(|s| s.contains("lxc-container-default"))
@@ -3667,8 +3713,8 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 }
                 out_lines.push(line.to_string());
             }
-            if !has_lxc_apparmor_profile() && !cfg.contains("lxc.apparmor.profile") {
-                out_lines.push("lxc.apparmor.profile = unconfined".to_string());
+            if let Some(with) = with_own_profile(&out_lines.join("\n"), has_lxc_apparmor_profile()) {
+                out_lines = with.lines().map(str::to_string).collect();
                 changed = true;
             }
             if let Some(ref cpuset) = desired_cpuset {
@@ -4836,6 +4882,24 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_gets_a_profile_of_its_own() {
+        assert_eq!(with_own_profile("lxc.uts.name = a\n", true).unwrap(), "lxc.uts.name = a\nlxc.apparmor.profile = generated\n");
+        assert_eq!(with_own_profile("lxc.uts.name = a\n", false).unwrap(), "lxc.uts.name = a\nlxc.apparmor.profile = unconfined\n");
+        for own in ["generated", "unconfined", "mine"] {
+            assert_eq!(with_own_profile(&format!("lxc.apparmor.profile = {own}\n"), true), None);
+        }
+        let nested = "lxc.include = /usr/share/lxc/config/nesting.conf\nlxc.apparmor.allow_nesting = 1\n";
+        assert_eq!(with_own_profile(nested, true).unwrap(), "lxc.apparmor.allow_nesting = 1\nlxc.apparmor.profile = generated\n");
+        // What was there before the shared one hid it.
+        let both = "lxc.apparmor.profile = generated\nlxc.include = /usr/share/lxc/config/nesting.conf\n";
+        assert_eq!(with_own_profile(both, true).unwrap(), "lxc.apparmor.profile = generated\nlxc.apparmor.allow_nesting = 1\n");
+        let chosen = "lxc.include = /usr/share/lxc/config/nesting.conf\nlxc.apparmor.profile = unconfined\n";
+        assert_eq!(with_own_profile(chosen, true).unwrap(), "lxc.apparmor.profile = unconfined\nlxc.apparmor.allow_nesting = 1\n");
+        let done = with_own_profile(both, true).unwrap();
+        assert_eq!(with_own_profile(&done, true), None);
+    }
 
     #[test]
     fn a_password_changes_only_the_line_of_root() {

@@ -128,6 +128,12 @@ pub fn keep_nat_forwarding() {
         return;
     }
     let uplinks = default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default());
+    let mut behind_host: Vec<String> = guest_bridges.iter().filter(|b| *b != "vmbr1" || serves_vmbr1()).filter(|b| crate::cloud_net::number(b).is_none()).cloned().collect();
+    behind_host.extend(crate::sdn::list_vnets().into_iter().filter(|v| v.zone_kind == "simple" && v.snat).map(|v| v.name));
+    if guest_bridges.iter().any(|b| crate::cloud_net::number(b).is_some()) {
+        behind_host.push(crate::cloud_net::ANY_BRIDGE.into());
+    }
+    crate::docker::keep_passing(&behind_host, &uplinks);
     for iface in uplinks.iter().chain(&guest_bridges) {
         let path = format!("/proc/sys/net/ipv4/conf/{iface}/forwarding");
         if Path::new(&path).exists() && !on(&path) {

@@ -16,6 +16,8 @@ use std::sync::Mutex;
 use crate::guest_dhcp::Service;
 
 const PREFIX: &str = "tcloud";
+/// All of these bridges, as iptables writes it.
+pub(crate) const ANY_BRIDGE: &str = "tcloud+";
 /// 10.201.0.0/24 and the following ones.
 const FIRST: u32 = u32::from_be_bytes([10, 201, 0, 0]);
 const NETS: u16 = 2000;

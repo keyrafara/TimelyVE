@@ -172,6 +172,7 @@ pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog
     let wrapper = format!(
         "umask 077; f=/root/.timely-setup; rm -f $f; cat > $f; [ $(wc -c < $f) -eq {size} ] || exit 1; chmod 700 $f\n\
          if command -v systemctl >/dev/null 2>&1; then timeout 300 systemctl is-system-running --wait >/dev/null 2>&1; fi\n\
+         n=0; while [ -e /etc/init.d/timely-ssh-setup ] && [ ! -e /etc/timely-ssh-ready ] && [ $n -lt 60 ]; do sleep 5; n=$((n + 1)); done\n\
          umask 022; cd /root; timeout -k 10 {seconds} $f </dev/null; c=$?; rm -f $f; exit $c"
     );
     let mut child = tokio::process::Command::new("lxc-attach")

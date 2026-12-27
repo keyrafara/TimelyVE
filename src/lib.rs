@@ -8,6 +8,7 @@ pub mod cluster;
 pub mod console;
 pub mod ct_image;
 mod ct_volumes;
+mod docker;
 pub mod enterprise;
 pub mod esxi;
 pub mod firewall;
