@@ -296,7 +296,7 @@ fn only_disk(name: &str) -> Result<std::path::PathBuf, String> {
 
 /// Whether servers on this storage can be made anew and restored.
 pub fn can_replace(storage: &str) -> bool {
-    !crate::storage_pools::list_pools().iter().any(|p| p.id == storage && p.kind == "zfs")
+    crate::storage_pools::kind_of(storage).as_deref() != Some("zfs")
 }
 
 fn stop(name: &str) -> Result<(), String> {
