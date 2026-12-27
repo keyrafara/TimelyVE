@@ -2546,10 +2546,7 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push_str(&l);
         cfg.push('\n');
     }
-    if !crate::lxc::has_lxc_apparmor_profile() {
-        cfg.push_str("lxc.apparmor.profile = unconfined\n");
-    }
-    cfg
+    crate::lxc::with_own_profile(&cfg, crate::lxc::has_lxc_apparmor_profile()).unwrap_or(cfg)
 }
 
 pub fn delete_backup(name: &str) -> Result<(), String> {
