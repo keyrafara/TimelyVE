@@ -558,6 +558,7 @@ async fn main() {
     timely_core::lxc::ensure_guest_dmi();
     timely_core::lxc::repair_ct_configs();
     timely_core::cloud::after_restart(&guest_sizes());
+    std::thread::spawn(timely_core::ct_profile::watch);
     std::thread::spawn(|| loop {
         timely_core::workdir::remove_leftovers();
         std::thread::sleep(std::time::Duration::from_secs(3600));

@@ -7,6 +7,7 @@ pub mod cloud_server;
 pub mod cluster;
 pub mod console;
 pub mod ct_image;
+pub mod ct_profile;
 mod ct_volumes;
 mod docker;
 pub mod enterprise;
