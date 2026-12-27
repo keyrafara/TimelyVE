@@ -1,6 +1,7 @@
 import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261227b";
 import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261227b";
 import { renderShellPane } from "./console.js?v=20261227b";
+import { renderNasView } from "./nas.js?v=20261227b";
 
 // What TimelyVE does for guests on a bridge, or why it does nothing.
 const GUEST_SERVICE = {
@@ -375,6 +376,8 @@ export function renderNodeView(t, host, toolbar) {
         <tbody>${(state.sriov?.sriov || []).map((s) => `<tr><td><code>${esc(s.bdf)}</code></td><td><code>${esc(s.driver || "-")}</code></td><td>${s.num_vfs} / ${s.total_vfs}</td><td><code>${esc((s.mdev_types || []).join(", ") || "-")}</code></td><td>${s.total_vfs > 0 ? `<form class="sriov-form action-row" data-sriov-bdf="${esc(s.bdf)}"><input name="numvfs" type="number" min="0" max="${s.total_vfs}" value="${s.num_vfs}" style="width:68px;" /><button type="submit" class="btn-secondary btn-xs">Set VFs</button></form>` : "-"}</td></tr>`).join("") || `<tr><td colspan="5">No SR-IOV or mdev-capable PCIe devices detected on host.</td></tr>`}</tbody></table></div>
         <div class="table-wrap"><table><thead><tr><th>Active mdev UUID</th><th>Parent BDF</th><th>Type</th></tr></thead>
         <tbody>${(state.sriov?.mdev || []).map((m) => `<tr><td><code>${esc(m.uuid)}</code></td><td><code>${esc(m.parent)}</code></td><td><code>${esc(m.mdev_type)}</code></td></tr>`).join("") || `<tr><td colspan="3">No active mediated devices (vGPU/mdev).</td></tr>`}</tbody></table></div></section>`;
+    } else if (state.tab === "nas") {
+      html = renderNasView();
     } else if (state.tab === "smb") {
       const s = state.smb || { installed: false, active: false, shares: [], users: [] };
       const hostIp = window.location.hostname || "timelyve";
@@ -394,7 +397,7 @@ export function renderNodeView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>Directory / Mounted Disk</label><input name="path" required placeholder="/mnt/timely-disks/media" list="mounted-paths-list" /><datalist id="mounted-paths-list">${state.pools.map((p) => `<option value="${esc(p.mountpoint)}"></option>`).join("")}</datalist></div>
           <div class="field-group" style="margin:0;"><label>Access</label><select name="guest_ok"><option value="1">Public (Guest)</option><option value="0">Private (SMB User)</option></select></div>
           <div class="field-group" style="margin:0;"><label>Permission</label><select name="read_only"><option value="0">Read / Write</option><option value="1">Read Only</option></select></div>
-          <div class="field-group" style="margin:0;"><label>Valid Users (if Private)</label><input name="valid_users" placeholder="nasadmin" /></div>
+          <div class="field-group" style="margin:0;"><label>Only these users (if Private)</label><input name="valid_users" placeholder="${esc((s.users || []).join(" ") || "nasadmin")}" /></div>
           <button type="submit" class="btn-primary">Create Share</button>
         </form>` : ""}
         ${state.openDrawer === "smb-user" ? `<form id="smb-user-form" class="drawer-form field-row" style="align-items:end;">
@@ -403,7 +406,7 @@ export function renderNodeView(t, host, toolbar) {
           <button type="submit" class="btn-primary">Save SMB User</button>
         </form>` : ""}
         <div class="table-wrap"><table><thead><tr><th>Share Name</th><th>Path</th><th>Access</th><th>Permission</th><th>Action</th></tr></thead>
-        <tbody>${(s.shares || []).map((sh) => `<tr><td><strong>${esc(sh.name)}</strong></td><td><code>${esc(sh.path)}</code></td><td>${sh.guest_ok ? "Public (Guest)" : `Private (${esc(sh.valid_users || "auth")})`}</td><td>${sh.read_only ? "Read Only" : "Read / Write"}</td><td><button type="button" class="btn-danger btn-xs" data-smb-del="${esc(sh.name)}">Remove</button></td></tr>`).join("") || `<tr><td colspan="5">No SMB shares yet. Click <strong>+ Add Share</strong> to turn any disk or folder into a NAS share.</td></tr>`}</tbody></table></div>
+        <tbody>${(s.shares || []).map((sh) => `<tr><td><strong>${esc(sh.name)}</strong></td><td><code>${esc(sh.path)}</code></td><td>${sh.available === false ? `<span class="status-tag status-stopped">Off: no user left</span>` : sh.guest_ok ? "Public (Guest)" : sh.valid_users ? `<span data-raw>${esc(sh.valid_users)}</span>` : "All SMB users"}${sh.browseable === false ? ` <span class="muted">Hidden</span>` : ""}</td><td>${sh.read_only ? "Read Only" : "Read / Write"}${sh.writable ? "" : ` <span class="status-tag status-stopped" title="The folder belongs to somebody else. Edit the share to change that.">Folder not writable</span>`}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-smb-edit="${esc(sh.name)}">Edit</button><button type="button" class="btn-danger btn-xs" data-smb-del="${esc(sh.name)}">Remove</button></div></td></tr>`).join("") || `<tr><td colspan="5">No SMB shares yet. Click <strong>+ Add Share</strong> to turn any disk or folder into a NAS share.</td></tr>`}</tbody></table></div>
       </section>
       <section class="panel">
         <div class="panel-head"><h2>SMB Users (Windows / Mac Authentication)</h2></div>

@@ -20,7 +20,7 @@ use axum::{
 use futures_util::{stream, FutureExt, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use timely_core::auth::{
@@ -58,6 +58,7 @@ use timely_core::cluster::{
 };
 use timely_core::console::{has_visible_text, ConsoleHistory, Utf8Stream};
 use timely_core::busy;
+use timely_core::nas_files;
 use timely_core::cloud;
 use timely_core::forget::GuestRef;
 use timely_core::esxi::{
@@ -116,8 +117,8 @@ use timely_core::sdn::{
     apply_frr_live, frr_status, list_replication_jobs, list_sdn_ipam, list_vnets, AddReplicationRequest, AddVnetRequest,
 };
 use timely_core::smb::{
-    add_share, delete_share, delete_smb_user, install_samba, set_smb_user, smb_status,
-    AddShareRequest, SetSmbUserRequest,
+    add_share, delete_share, delete_smb_user, edit_share, install_samba, set_smb_user, smb_status,
+    AddShareRequest, EditShareRequest, SetSmbUserRequest,
 };
 use timely_core::storage::{
     delete_iso_in, delete_orphan_volume_in, delete_snippet_in, download_iso_in, isos_dir_for,
@@ -807,9 +808,15 @@ async fn main() {
         .route("/api/v1/smb", get(api_smb_status))
         .route("/api/v1/smb/install", post(api_smb_install))
         .route("/api/v1/smb/shares", post(api_smb_add_share))
-        .route("/api/v1/smb/shares/{name}", delete(api_smb_del_share))
+        .route("/api/v1/smb/shares/{name}", put(api_smb_edit_share).delete(api_smb_del_share))
         .route("/api/v1/smb/users", post(api_smb_set_user))
         .route("/api/v1/smb/users/{username}", delete(api_smb_del_user))
+        .route("/api/v1/nas", get(api_nas_places))
+        .route("/api/v1/nas/list", get(api_nas_list))
+        .route("/api/v1/nas/file", get(api_nas_file))
+        .route("/api/v1/nas/change", post(api_nas_change))
+        .route("/api/v1/nas/trash", get(api_nas_trash))
+        .route("/api/v1/nas/upload", get(api_nas_upload_offset).put(api_nas_upload_part).delete(api_nas_upload_cancel).layer(DefaultBodyLimit::max(9 << 20)))
         .route("/api/v1/vms/{id}/cloudinit", post(api_vm_cloudinit))
         .route("/api/v1/vms/{id}/cloudinit/dump", get(api_dump_vm_cloudinit))
         .route("/api/v1/vms/{id}/pending/revert", post(api_revert_vm_pending))
@@ -937,8 +944,8 @@ async fn security_middleware(
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
+    // Files of the NAS bring a stricter one.
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(
         HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss: https://cloudflareinsights.com; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"),
     );
     res
@@ -6631,6 +6638,213 @@ async fn api_smb_add_share(
     }
 }
 
+async fn api_smb_edit_share(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>, Json(req): Json<EditShareRequest>) -> impl IntoResponse {
+    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    let of = name.clone();
+    let res = aside(move || edit_share(&of, req)).await;
+    state.tasks.record_instant("smb-share-edit", &name, &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
+    match res {
+        Ok(s) => Json(json!({ "data": s })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+// --- Files of the NAS, for administrators only ---
+
+#[derive(Deserialize)]
+struct NasQuery {
+    root: String,
+    #[serde(default)]
+    path: String,
+    /// Names to look for, below the path.
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    download: bool,
+}
+
+/// For answers that change nothing.
+async fn nas_answer<T: serde::Serialize + Send + 'static>(state: &AppState, headers: &HeaderMap, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> axum::response::Response {
+    if let Err(e) = require_admin(state, headers).await { return e.into_response(); }
+    match aside(work).await {
+        Ok(data) => Json(json!({ "data": data })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_nas_places(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    nas_answer(&state, &headers, || Ok(nas_files::places())).await
+}
+
+async fn api_nas_list(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NasQuery>) -> impl IntoResponse {
+    nas_answer(&state, &headers, move || {
+        let root = nas_files::place(&q.root)?;
+        if q.q.trim().is_empty() { root.list(&q.path) } else { root.search(&q.path, &q.q) }
+    })
+    .await
+}
+
+async fn api_nas_trash(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NasQuery>) -> impl IntoResponse {
+    nas_answer(&state, &headers, move || Ok(nas_files::place(&q.root)?.trash())).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum NasChange {
+    Folder { path: String, name: String },
+    Rename { path: String, name: String },
+    Move { paths: Vec<String>, to: String },
+    Trash { paths: Vec<String> },
+    Restore { ids: Vec<String> },
+    Delete { ids: Vec<String> },
+}
+
+#[derive(Deserialize)]
+struct NasChangeRequest {
+    root: String,
+    #[serde(flatten)]
+    change: NasChange,
+}
+
+async fn api_nas_change(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<NasChangeRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let (what, on) = match &req.change {
+        NasChange::Folder { path, name } => ("nas-folder", format!("{path}/{name}")),
+        NasChange::Rename { path, name } => ("nas-rename", format!("{path} -> {name}")),
+        NasChange::Move { paths, to } => ("nas-move", format!("{} -> {to}/", paths.join(", "))),
+        NasChange::Trash { paths } => ("nas-trash", paths.join(", ")),
+        NasChange::Restore { ids } => ("nas-restore", ids.join(", ")),
+        NasChange::Delete { ids } => ("nas-delete", ids.join(", ")),
+    };
+    let target = format!("{}: {}", req.root, on.chars().take(200).collect::<String>());
+    // What works is done, and the first thing that does not is told.
+    let res = aside(move || {
+        let root = nas_files::place(&req.root)?;
+        let each = |all: &[String], f: &dyn Fn(&str) -> Result<(), String>| all.iter().fold(Ok(()), |res, p| res.and(f(p).map_err(|e| format!("{p}: {e}"))));
+        match &req.change {
+            NasChange::Folder { path, name } => root.make_dir(path, name.trim()),
+            NasChange::Rename { path, name } => root.rename(path, name.trim()),
+            NasChange::Move { paths, to } => each(paths, &|p| root.move_into(p, to)),
+            NasChange::Trash { paths } => each(paths, &|p| root.to_trash(p)),
+            NasChange::Restore { ids } => each(ids, &|id| root.restore(id).map(drop)),
+            NasChange::Delete { ids } => each(ids, &|id| root.delete_trashed(id)),
+        }
+    })
+    .await;
+    record_audit(&info.username, what, &target, res.is_ok(), res.as_ref().err().map_or("", String::as_str));
+    match res {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+struct NasUpload {
+    root: String,
+    offset: u64,
+    file: nas_files::Upload,
+}
+
+/// Where to go on with an upload.
+async fn api_nas_upload_offset(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    nas_answer(&state, &headers, move || {
+        let u = nas_upload(&q)?;
+        nas_files::place(&u.root)?.upload_offset(&u.file)
+    })
+    .await
+}
+
+async fn api_nas_upload_part(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: axum::body::Bytes) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let res = aside(move || {
+        let u = nas_upload(&q)?;
+        let done = nas_files::place(&u.root)?.upload_part(&u.file, u.offset, &body)?;
+        Ok((format!("{}: {}/{}", u.root, u.file.path, done.name), done))
+    })
+    .await;
+    match res {
+        Ok((target, done)) => {
+            if done.done {
+                record_audit(&info.username, "nas-upload", &target, true, "");
+            }
+            Json(json!({ "data": done })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_nas_upload_cancel(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    nas_answer(&state, &headers, move || {
+        let u = nas_upload(&q)?;
+        nas_files::place(&u.root)?.cancel_upload(&u.file)
+    })
+    .await
+}
+
+fn nas_upload(q: &HashMap<String, String>) -> Result<NasUpload, String> {
+    let text = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let number = |k: &str| q.get(k).map_or(Ok(0), |v| v.parse::<u64>().map_err(|_| format!("'{k}' is not a number")));
+    Ok(NasUpload {
+        root: text("root"),
+        offset: number("offset")?,
+        file: nas_files::Upload { path: text("path"), name: text("name"), size: number("size")?, modified: number("modified")?, replace: text("replace") == "1" },
+    })
+}
+
+/// A file to look at or to keep. Nothing in it can run in the panel: types with
+/// programs are text, and the policy shuts the rest into a sandbox.
+async fn api_nas_file(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NasQuery>) -> impl IntoResponse {
+    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    let (path, keep) = (q.path.clone(), q.download);
+    let (file, size) = match aside(move || nas_files::place(&q.root)?.read_file(&q.path)).await {
+        Ok(f) => f,
+        Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    };
+    let name = path.rsplit('/').next().unwrap_or("file").to_string();
+    let kind = nas_files::shown_as(&name).filter(|_| !keep);
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| nas_files::range_of(r, size));
+    let (from, len) = range.map_or((0, size), |(a, b)| (a, b - a + 1));
+    let mut file = tokio::fs::File::from_std(file);
+    if let Err(e) = file.seek(std::io::SeekFrom::Start(from)).await {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    let parts = stream::try_unfold((file, len), |(mut file, left)| async move {
+        if left == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let mut buf = vec![0u8; left.min(256 << 10) as usize];
+        let n = file.read(&mut buf).await?;
+        buf.truncate(n);
+        // It got shorter meanwhile: end the connection instead of waiting.
+        if n == 0 { Err(std::io::ErrorKind::UnexpectedEof.into()) } else { Ok(Some((axum::body::Bytes::from(buf), (file, left - n as u64)))) }
+    });
+    let mut res = Body::from_stream(parts).into_response();
+    if range.is_some() {
+        *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    let quoted: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"._-".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    // The viewer for PDF of the browser does not work in a sandbox.
+    let policy = if kind == Some("application/pdf") { "default-src 'none'; style-src 'unsafe-inline'; object-src 'self'; frame-ancestors 'self'" } else { "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; frame-ancestors 'self'; sandbox" };
+    let h = res.headers_mut();
+    for (key, value) in [
+        (header::CONTENT_TYPE, kind.unwrap_or("application/octet-stream").to_string()),
+        (header::CONTENT_DISPOSITION, format!("{}; filename*=UTF-8''{quoted}", if kind.is_some() { "inline" } else { "attachment" })),
+        (header::CONTENT_LENGTH, len.to_string()),
+        (header::ACCEPT_RANGES, "bytes".into()),
+        (header::CACHE_CONTROL, "private, no-cache".into()),
+        (header::CONTENT_SECURITY_POLICY, policy.into()),
+    ] {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            h.insert(key, value);
+        }
+    }
+    if let Some((a, b)) = range {
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes {a}-{b}/{size}")) {
+            h.insert(header::CONTENT_RANGE, value);
+        }
+    }
+    res
+}
+
 async fn api_smb_del_share(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6695,7 +6909,7 @@ fn peer_proxy_path_allowed(info: &SessionInfo, method: &str, path: &str) -> bool
     let is_post = method == "POST";
     let admin_only = matches!(
         segs.first().copied(),
-        Some("cluster" | "users" | "tokens" | "realms" | "auth" | "shell" | "acme" | "metrics" | "notifications" | "raid" | "zfs" | "lvmthin" | "ha")
+        Some("cluster" | "users" | "tokens" | "realms" | "auth" | "shell" | "acme" | "metrics" | "notifications" | "raid" | "zfs" | "lvmthin" | "ha" | "nas" | "smb")
     ) || matches!(segs.as_slice(), ["node", "power" | "cert"] | ["disks", "wipe" | "format"])
         || (!is_get && matches!(segs.as_slice(), ["storage", "zfs" | "lvmthin" | "iscsi" | "pools" | "snippets", ..]));
     if admin_only {

@@ -1,4 +1,4 @@
-import { $, api, esc, flash, groupNatRules, natCopyAllText, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261227b";
+import { $, api, esc, flash, groupNatRules, natCopyAllText, openQuickFormModal, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261227b";
 import { connectShell } from "./console.js?v=20261227b";
 import { renderContextNav } from "./tree.js?v=20261227b";
 
@@ -295,6 +295,24 @@ export async function handleNodeClick(e, ctx) {
       flash("Installing Samba...");
       try { await api("/smb/install", "POST"); flash("Samba installed and active."); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    const smbEdit = e.target.closest("[data-smb-edit]");
+    if (smbEdit) {
+      const sh = state.smb.shares.find((x) => x.name === smbEdit.dataset.smbEdit);
+      if (!sh) return true;
+      const allowed = new Set((sh.valid_users || "").split(/[, ]+/).filter(Boolean));
+      const known = [...new Set([...(state.smb.users || []), ...allowed])];
+      const pick = (name, now, options) => `<select name="${name}">${options.map(([value, label]) => `<option value="${value}" ${value === now ? "selected" : ""}>${label}</option>`).join("")}</select>`;
+      openQuickFormModal(`Edit share '${sh.name}'`, `<form id="smb-edit-form" data-share="${esc(sh.name)}">
+        <div class="field-group"><label>Directory / Mounted Disk</label><input name="path" required value="${esc(sh.path)}" autocapitalize="none" spellcheck="false" /></div>
+        <div class="field-row"><div class="field-group"><label>Access</label>${pick("guest_ok", sh.guest_ok ? "1" : "0", [["1", "Public (Guest)"], ["0", "Private (SMB User)"]])}</div>
+        <div class="field-group"><label>Permission</label>${pick("read_only", sh.read_only ? "1" : "0", [["0", "Read / Write"], ["1", "Read Only"]])}</div></div>
+        <fieldset class="smb-users"><legend>Only these users</legend>${known.map((u) => `<label class="check-row"><input type="checkbox" name="user" value="${esc(u)}" ${allowed.has(u) ? "checked" : ""} /> <span data-raw>${esc(u)}</span></label>`).join("") || `<span class="muted">No private SMB users created.</span>`}<p class="helper-text">Without a choice, a private share is for all SMB users.</p></fieldset>
+        <label class="check-row"><input type="checkbox" name="browseable" ${sh.browseable !== false ? "checked" : ""} /> Show it in the network</label>
+        <label class="check-row"><input type="checkbox" name="let_users_write" /> Let the users write to everything that is in the folder now</label>
+        <p class="helper-text">Who owns the files does not change. New files belong to the user who makes them.</p>
+        <div class="action-row" style="margin-top:14px;"><button type="submit" class="btn-primary">Save</button></div></form>`);
       return true;
     }
     const smbDel = e.target.closest("[data-smb-del]");
@@ -628,6 +646,21 @@ export async function handleNodeSubmit(e, formId, ctx) {
         });
         state.openDrawer = ""; flash("SMB share created & Samba reloaded."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (formId === "smb-edit-form") {
+      const fd = new FormData(e.target);
+      try {
+        await api(`/smb/shares/${encodeURIComponent(e.target.dataset.share)}`, "PUT", {
+          path: String(fd.get("path")),
+          browseable: fd.has("browseable"),
+          guest_ok: fd.get("guest_ok") === "1",
+          read_only: fd.get("read_only") === "1",
+          valid_users: fd.getAll("user").join(" "),
+          let_users_write: fd.has("let_users_write"),
+        });
+        $("#quick-form-modal").close(); flash("Share saved."); await refreshAll();
+      } catch (err) { flash(err.message, true); }
       return true;
     }
     if (formId === "snippet-form") {
