@@ -1,0 +1,91 @@
+name: Test a release
+
+# Started by hand. Takes the files of a release as people download them, and
+# installs them in virtual machines. It changes nothing in the repository or
+# the release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version to test, e.g. 1.2.0"
+        required: true
+      before:
+        description: "Version to update from"
+        required: true
+        default: "1.1.0"
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  BEFORE: ${{ inputs.before }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  update:
+    name: Update on ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [debian-13, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download both versions
+        run: |
+          for v in "$BEFORE" "$VERSION"; do
+            gh release download "timelyve-v$v" -R "$GITHUB_REPOSITORY" -D "files/$v" -p '*.deb' -p SHA256SUMS
+            (cd "files/$v" && sha256sum --ignore-missing -c SHA256SUMS)
+          done
+      - name: Test the update
+        run: bash packaging/test-release.sh update "${{ matrix.system }}" "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" "files/$VERSION/timelyve_${VERSION}_amd64.deb"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-${{ matrix.system }}
+          path: build/test-release/*.log
+          if-no-files-found: ignore
+
+  iso:
+    name: ISO with ${{ matrix.firmware }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [bios, uefi]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+      - name: Download the ISO
+        run: |
+          gh release download "timelyve-v$VERSION" -R "$GITHUB_REPOSITORY" -D files -p '*.iso' -p SHA256SUMS
+          cd files && sha256sum --ignore-missing -c SHA256SUMS
+      - name: Install it and start from the disk
+        run: bash packaging/test-release.sh iso "${{ matrix.firmware }}" "files/timelyve-${VERSION}-amd64.iso"
+      - name: Keep the logs and the last screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iso-${{ matrix.firmware }}
+          path: |
+            build/test-release/*.log
+            build/test-release/screen.ppm
+          if-no-files-found: ignore
