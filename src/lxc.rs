@@ -1259,7 +1259,9 @@ if [ ! -x /usr/sbin/sshd ]; then
   elif command -v apk >/dev/null 2>&1; then
     # OpenRC says that the network is up before there is an address.
     n=0
-    until apk add --no-cache openssh-server; do
+    until apk add --no-cache openssh-server openssh-sftp-server; do
+      # An error of another package must not keep SSH away.
+      [ -x /usr/sbin/sshd ] && [ -e /etc/init.d/sshd ] && break
       n=$((n + 1)); [ $n -lt 30 ] || exit 1; sleep 5
     done
   elif command -v dnf >/dev/null 2>&1; then
