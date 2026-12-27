@@ -3559,7 +3559,12 @@ fn cloud_abilities(c: &cloud::Cloud) -> Vec<&'static str> {
 async fn api_cloud_info(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_cloud(&state, &headers).await { return e.into_response(); }
     let c = cloud::load();
-    Json(json!({ "data": { "version": env!("CARGO_PKG_VERSION"), "images": c.images, "limits": c.limits, "public_host": public_host(&c), "abilities": cloud_abilities(&c) } })).into_response()
+    Json(json!({ "data": cloud_info(&c, &public_host(&c)) })).into_response()
+}
+
+/// `total`: what all customers together may have now, saved or by default.
+fn cloud_info(c: &cloud::Cloud, public_host: &str) -> serde_json::Value {
+    json!({ "version": env!("CARGO_PKG_VERSION"), "images": c.images, "limits": c.limits, "total": c.total, "public_host": public_host, "abilities": cloud_abilities(c) })
 }
 
 async fn api_list_customers(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -8505,6 +8510,19 @@ mod tests {
             }
         }
         assert!(seen > 20);
+    }
+
+    #[test]
+    fn the_website_learns_the_limits_for_all_together() {
+        let saved: cloud::Cloud = serde_json::from_str(r#"{"total":{"servers":7,"cores":6,"memory_mb":5120,"disk_gb":40}}"#).unwrap();
+        let info = cloud_info(&saved, "cloud.example.com");
+        assert_eq!(info["total"], json!({ "servers": 7, "cores": 6, "memory_mb": 5120, "disk_gb": 40 }));
+        // Nothing saved: what the host gives by default, in the same words as `limits`.
+        let info = cloud_info(&serde_json::from_str("{}").unwrap(), "");
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&info["total"]), keys(&info["limits"]));
+        assert!(info["total"].as_object().unwrap().values().all(|v| v.as_u64().is_some_and(|n| n > 0)));
+        assert_eq!(keys(&info), ["abilities", "images", "limits", "public_host", "total", "version"], "nothing else about the host");
     }
 
     #[test]

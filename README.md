@@ -218,7 +218,7 @@ looked at, and their servers stopped.
 
 | Request | What it does |
 | --- | --- |
-| `GET /info` | Version, images on offer, limits of a new customer, `public_host`, and `abilities`: what this host can do |
+| `GET /info` | Version, images on offer, `limits` of a new customer, `total`: the limits for all customers together, `public_host`, and `abilities`: what this host can do |
 | `GET /customers`, `GET /customers/{id}` | Customers with limits, usage and servers |
 | `POST /customers` | `{"id":"ann","name":"Ann","limits":{"servers":2,"cores":2,"memory_mb":2048,"disk_gb":20}}`; without `limits`, those of a new customer |
 | `PUT /customers/{id}`, `DELETE /customers/{id}` | Change `name`, `limits`, `suspended`; remove a customer without servers |
