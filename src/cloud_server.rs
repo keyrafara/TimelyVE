@@ -161,6 +161,24 @@ pub fn check_script(script: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the setup of SSH in a new server is over. The customer could make it
+/// say so earlier, and only gets it wrong for their own server.
+pub fn ssh_ready(ct: &ContainerView) -> bool {
+    ct.state.eq_ignore_ascii_case("running")
+        && crate::lxc::find_ct_pid(&ct.name)
+            .and_then(|pid| crate::inside::Inside::open(Path::new(&format!("/proc/{pid}/root"))))
+            .is_some_and(|disk| disk.exists("etc/timely-ssh-ready"))
+}
+
+/// The setup of SSH tries until it works, and may hold the packages for as long.
+/// After a quarter of an hour it has to make way, and goes on at the next start.
+const WAIT_FOR_SSH: &str = "\
+working() { [ ! -e /etc/timely-ssh-ready ] && [ ! -e /run/timely-ssh-none ] || return 1; \
+if [ -d /run/systemd/system ]; then case \"$(systemctl is-active timely-ssh-setup 2>/dev/null)\" in active|activating) return 0;; esac; return 1; fi; \
+[ -e /etc/runlevels/default/timely-ssh-setup ]; }; \
+n=0; while working && [ $n -lt 300 ]; do sleep 3; n=$((n + 1)); done; \
+if working; then systemctl stop timely-ssh-setup 2>/dev/null || pkill -f timely-ssh-setup 2>/dev/null; fi";
+
 /// Run a script as root of the server. Neither it nor what it writes is seen
 /// on the host.
 pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog>>) -> Result<(), String> {
@@ -173,7 +191,7 @@ pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog
     let wrapper = format!(
         "umask 077; f=/root/.timely-setup; rm -f $f; cat > $f; [ $(wc -c < $f) -eq {size} ] || exit 1; chmod 700 $f\n\
          if command -v systemctl >/dev/null 2>&1; then timeout 300 systemctl is-system-running --wait >/dev/null 2>&1; fi\n\
-         n=0; while [ -e /etc/init.d/timely-ssh-setup ] && [ ! -e /etc/timely-ssh-ready ] && [ $n -lt 60 ]; do sleep 5; n=$((n + 1)); done\n\
+         {WAIT_FOR_SSH}\n\
          umask 022; cd /root; timeout -k 10 {seconds} $f </dev/null; c=$?; rm -f $f; exit $c"
     );
     let mut child = tokio::process::Command::new("lxc-attach")
@@ -201,7 +219,7 @@ pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog
         child.wait().await
     };
     // `timeout` belongs to the server and may do something else.
-    let ended = tokio::time::timeout(Duration::from_secs(seconds + 360), work).await;
+    let ended = tokio::time::timeout(Duration::from_secs(seconds + 1300), work).await;
     // What the script left running may still have the output open.
     let reading = reader.abort_handle();
     let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
@@ -672,6 +690,15 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scripts_for_new_servers_are_ones() {
+        for script in [WAIT_FOR_SSH, include_str!("first_ssh.sh")] {
+            let mut sh = std::process::Command::new("sh").arg("-n").stdin(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes()).unwrap();
+            assert!(sh.wait().unwrap().success());
+        }
+    }
 
     #[test]
     fn the_size_of_a_backup_follows_from_the_last_ones() {
