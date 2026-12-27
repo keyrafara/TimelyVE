@@ -116,7 +116,8 @@ update() {
   until_ok 120 "login" on '. ./helpers; [ "$(login)" = 200 ]'
   LIMIT=600 on '. ./helpers; make before' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container"; }
   ok "a container runs"
-  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the container" on '. ./helpers; [ "$(inside before)" = before ]'; fi
+  # Versions up to 1.1.1 do not set up SSH in Alpine, so it is tested in the new one.
+  until_ok 120 "the container has an address" on '. ./helpers; [ -n "$(address before)" ]'
   pid="$(on 'lxc-info -n before -pH')"
 
   LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
@@ -129,12 +130,13 @@ update() {
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
   LIMIT=600 on '. ./helpers; login >/dev/null; make after' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a new container"; }
   ok "a new container runs"
+  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi
 
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
   until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
-  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in both" on '. ./helpers; [ "$(inside before)" = before ] && [ "$(inside after)" = after ]'; fi
+  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; fi
   until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
 }
 
@@ -188,7 +190,9 @@ iso() {
   fi
   rm -f "$WORK/disk.qcow2"
   qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 16G
-  machine "${flash[@]}" -vga std -drive "file=$WORK/disk.qcow2,if=virtio,cache=unsafe" -cdrom "$file" -boot order=cd,once=d
+  # The disk first: it is empty until the installation is over.
+  machine "${flash[@]}" -vga std -drive "file=$WORK/disk.qcow2,if=none,id=disk,cache=unsafe" -device virtio-blk-pci,drive=disk,bootindex=1 \
+    -drive "file=$file,if=none,id=cd,media=cdrom,readonly=on" -device ide-cd,drive=cd,bootindex=2
   installer_waits || fail "the installer starts"
   ok "the installer starts"
   # Disk, network, password twice, summary.
