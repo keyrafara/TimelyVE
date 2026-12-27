@@ -633,7 +633,9 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>DNS Provider (DNS-01)</label><select name="dns_provider"><option value="">None</option><option value="cloudflare" ${a.dns_provider === "cloudflare" ? "selected" : ""}>Cloudflare</option><option value="digitalocean" ${a.dns_provider === "digitalocean" ? "selected" : ""}>DigitalOcean</option><option value="route53" ${a.dns_provider === "route53" ? "selected" : ""}>AWS Route53</option><option value="rfc2136" ${a.dns_provider === "rfc2136" ? "selected" : ""}>RFC2136 (BIND/TSIG)</option></select></div>
           <div class="field-group" style="margin:0;"><label>DNS API Token / Creds</label><input name="dns_api_token" type="password" value="${esc(a.dns_api_token || "")}" placeholder="Optional for HTTP-01" /></div>
           <button type="submit" class="btn-secondary">Save ACME Account</button>
-        </form></section>
+        </form>
+        <p class="helper-text">A certificate ordered here renews itself 30 days before it runs out. If that fails, you get a notification.</p>
+        ${a.renewal?.error ? `<div class="pending-box"><span>${esc(`The last renewal failed on ${formatDateTime(a.renewal.last_try)}`)}</span><div data-raw>${esc(a.renewal.error)}</div></div>` : ""}</section>
         <section class="panel"><div class="panel-head"><h2>Active Node TLS Certificate</h2><span class="status-tag status-${tc.present ? "running" : "stopped"}">${tc.present ? "Installed" : "Missing"}</span></div>
         <table class="kv-table" style="margin-bottom:12px;"><tbody>
           <tr><td>Subject</td><td><code>${esc(tc.subject || "-")}</code></td></tr>

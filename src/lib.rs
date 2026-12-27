@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod backup;
 pub mod busy;
+pub mod cert_renewal;
 pub mod cloud;
 pub mod cloud_net;
 pub mod cloud_server;
