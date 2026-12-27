@@ -1238,7 +1238,7 @@ fn read_ct_dns(name: &str, rootfs_path: &str) -> String {
 /// comes up SSH-ready: openssh-server installed+enabled, PermitRootLogin yes.
 /// UsePAM no because pam_unix/unix_chkpwd password checks fail inside these
 /// LXC guests (setgid helper blocked); sshd then verifies shadow directly.
-/// Root password itself is set separately via chpasswd into guest shadow;
+/// Root password itself is set separately, as a hash in the shadow file;
 /// nothing plaintext is stored here. Unit disables itself after success and
 /// retries on next boot if the install failed (e.g. no network yet).
 pub fn install_first_boot_ssh(rootfs: &Path) {
@@ -1471,6 +1471,12 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         req.ipv6_gateway.as_deref().map(str::trim),
         effective_dns.as_deref(),
     );
+    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
+        if !set_new_password(Path::new(&orig_rootfs), pw) {
+            let _ = fs::remove_dir_all(&ct_dir);
+            return Err("Failed to set root password in container".into());
+        }
+    }
     if let Some(ssh_k) = req.ssh_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !k.contains('\n')) {
         let keys = "root/.ssh/authorized_keys";
         if let Some(disk) = Inside::open(Path::new(&orig_rootfs)).filter(|d| d.make_dirs("root/.ssh", Some(0o700))) {
@@ -1489,12 +1495,6 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     // Shift rootfs UID/GIDs by +100000 when creating an unprivileged container
     if req.unprivileged.unwrap_or(false) {
         shift_dir_uids(Path::new(&orig_rootfs), 100_000);
-    }
-    if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
-        if !set_new_password(Path::new(&orig_rootfs), pw, req.unprivileged.unwrap_or(false)) {
-            let _ = fs::remove_dir_all(&ct_dir);
-            return Err("Failed to set root password in container (chpasswd)".into());
-        }
     }
 
     let rootfs_spec;
@@ -1673,23 +1673,36 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     Ok(())
 }
 
-/// Set the password of root in the files of a new container, with the user IDs
-/// that the container will have.
-fn set_new_password(rootfs: &Path, password: &str, unprivileged: bool) -> bool {
+/// `/etc/shadow` with another password for root, or `None` if root is not in it.
+fn shadow_with_password(shadow: &str, hash: &str, today: u64) -> Option<String> {
+    let mut found = false;
+    let lines: Vec<String> = shadow
+        .lines()
+        .map(|line| match line.split(':').collect::<Vec<_>>()[..] {
+            ["root", _, _, ref rest @ ..] if !found => {
+                found = true;
+                format!("root:{hash}:{today}:{}", rest.join(":"))
+            }
+            _ => line.to_string(),
+        })
+        .collect();
+    found.then(|| format!("{}\n", lines.join("\n")))
+}
+
+/// Set the password of root in the files of a new container. No program of the
+/// template runs for that.
+fn set_new_password(rootfs: &Path, password: &str) -> bool {
     use std::io::Write;
     use std::process::Stdio;
-    let mut cmd = if unprivileged {
-        let mut cmd = Command::new("lxc-usernsexec");
-        cmd.args(["-m", "b:0:100000:65536", "--", "chroot"]);
-        cmd
-    } else {
-        Command::new("chroot")
-    };
-    let Ok(mut child) = cmd.args([".", "/usr/sbin/chpasswd"]).current_dir(rootfs).stdin(Stdio::piped()).spawn() else { return false };
+    let Ok(mut child) = Command::new("openssl").args(["passwd", "-6", "-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return false };
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "root:{password}");
+        let _ = writeln!(stdin, "{password}");
     }
-    child.wait().is_ok_and(|st| st.success())
+    let Ok(out) = child.wait_with_output() else { return false };
+    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+    let Some(disk) = Inside::open(rootfs).filter(|_| out.status.success() && hash.starts_with("$6$")) else { return false };
+    disk.read("etc/shadow").and_then(|s| shadow_with_password(&s, &hash, days)).is_some_and(|s| disk.write("etc/shadow", &s, None, None))
 }
 
 pub fn shift_dir_uids(root: &Path, offset: u32) {
@@ -4766,6 +4779,14 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_changes_only_the_line_of_root() {
+        let shadow = "daemon:*:20000:0:99999:7:::\nroot:*:20000:0:99999:7:::\nrooty:x:1::::::\n";
+        assert_eq!(shadow_with_password(shadow, "$6$a$b", 20800).unwrap(), "daemon:*:20000:0:99999:7:::\nroot:$6$a$b:20800:0:99999:7:::\nrooty:x:1::::::\n");
+        assert_eq!(shadow_with_password("daemon:*:1::::::\n", "$6$a$b", 1), None);
+        assert_eq!(shadow_with_password("", "$6$a$b", 1), None);
+    }
 
     #[test]
     fn one_set_of_identity_lines_replaces_all_earlier_ones() {
