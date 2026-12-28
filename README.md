@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.2.0-informational.svg" alt="Version 1.2.0">
+  <img src="https://img.shields.io/badge/version-1.3.0-informational.svg" alt="Version 1.3.0">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -202,12 +202,21 @@ website; it gives it a small API and keeps the limits.
 - Every customer has **a network of their own** (`10.201.0.0/16` and the
   following ones). Servers of one customer reach each other and the internet,
   but no other customer, no other guest, not this host and not its LAN.
+- **Port 25 is closed** for servers that the website made: they cannot send mail
+  directly to the mail servers of others. Ports 465 and 587 are open. An
+  administrator can allow it for one server under Network, the website cannot.
+- **One server cannot use up the connections of the host.** By default it has
+  room for one sixteenth of them; an administrator can change that in the
+  settings of Timely Cloud. Both limits need the network of the customer, which
+  servers made with 1.1.0 do not have (`private_network` is `false`).
 - Every new server gets **a port for SSH** on this host, and customers can open
   ten more. Behind a router, forward the range of ports to the host.
 - A new server or a bigger disk is refused when it does not fit on the storage:
   what the disks of all guests there may still take is not free any more, and
   5% of the storage, at least 2 GiB, stay free. In the panel an administrator
   can still give out more.
+- Give a server at least 256 MiB of memory: with 128 MiB, the kernel of Debian
+  13 can end a program in it that writes a lot at once.
 - Backups are stored next to the servers and do not count as disk of the
   customer: up to three of their own and three nightly ones for each server.
   They never take what is promised to the disks of servers. When it gets tight,
@@ -235,7 +244,7 @@ These begin with `/customers/{id}/servers/{server}`:
 
 | Request | What it does |
 | --- | --- |
-| `GET` | Status, size, address, usage, `ssh`, `ssh_ready`: the setup of a new server is over, `ports`, `busy`, `suspended` |
+| `GET` | Status, size, address, usage, `ssh`, `ssh_ready`: the setup of a new server is over, `ports`, `busy`, `suspended`, `port_25_open` |
 | `PUT` | `{"cores":2,"memory_mb":1024,"disk_gb":10}`; a disk only grows. Answers with `restart_needed` |
 | `DELETE` | Remove a stopped server with its disk, ports and backups |
 | `POST /start`, `/stop`, `/restart`, `/kill` | |
@@ -255,6 +264,9 @@ terminal in both directions, and a text frame `{"cols":80,"rows":24}` sets its
 size.
 
 ## Building from source
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says where the parts are and how a release is
+made.
 
 You need a stable Rust toolchain and, for packaging, `dpkg-deb`. For the
 ISO you additionally need root plus `mmdebstrap`, `squashfs-tools`,
