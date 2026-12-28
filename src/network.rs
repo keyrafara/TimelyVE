@@ -207,6 +207,67 @@ fn has_address(bridge: &str, cidr: &str) -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == cidr))
 }
 
+/// Rules of the panel that somebody may have taken away with all others. Those of
+/// Timely Cloud look after themselves.
+const OWN_TABLES: [&str; 4] = ["timely_nat", "timely_guest_nat", "timely_sdn_nat", "timely_fw"];
+/// Which of them there were. Gone after a restart of the host, like the rules.
+const OWN_TABLES_FILE: &str = "/run/timely/own-tables";
+/// An empty table. When it is gone too, somebody took away all rules of the
+/// host, for example by a restart of nftables, and not only one of these.
+const MARK: &str = "timely_mark";
+
+/// `tables`: from `nft list tables`. `before`: which there were, if known.
+/// The tables that there are, and those to be made again.
+fn own_tables(tables: &str, before: Option<&str>) -> (Vec<&'static str>, Vec<&'static str>) {
+    let has = |name: &str| tables.lines().any(|l| l.split_whitespace().last() == Some(name));
+    let now: Vec<&str> = OWN_TABLES.into_iter().filter(|t| has(t)).collect();
+    let lost = before.filter(|_| !has(MARK)).unwrap_or_default();
+    (now, OWN_TABLES.into_iter().filter(|t| !has(t) && lost.split_whitespace().any(|l| l == *t)).collect())
+}
+
+/// Called every few seconds: guests behind NAT get their internet and their
+/// ports back when all rules of the host were taken away. A table that somebody
+/// removed alone stays away.
+pub fn keep_nat_rules() {
+    let Ok(out) = Command::new("nft").args(["list", "tables"]).output() else { return };
+    if !out.status.success() {
+        return;
+    }
+    let before = fs::read_to_string(OWN_TABLES_FILE).ok();
+    let tables = String::from_utf8_lossy(&out.stdout);
+    let marked = tables.lines().any(|l| l.split_whitespace().last() == Some(MARK));
+    let (mut now, lost) = own_tables(&tables, before.as_deref());
+    if !marked {
+        if before.is_some() {
+            println!("The rules of this host were taken away; those of the panel are made again");
+        }
+        for table in lost {
+            let made = match table {
+                "timely_nat" if Path::new("/sys/class/net").join(nat_bridge()).exists() => ensure_nat_bridge(),
+                "timely_guest_nat" => ensure_guest_nat(),
+                "timely_sdn_nat" => crate::sdn::apply_sdn(),
+                "timely_fw" if crate::firewall::get_fw_options().enabled => crate::firewall::apply_nftables(),
+                _ => Ok(()),
+            };
+            match made {
+                Ok(()) => now.push(table),
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+        if before.is_some() {
+            crate::nat::apply_all();
+        }
+        if let Err(e) = load_nft(&format!("table ip {MARK} {{ }}\n")) {
+            eprintln!("{e}");
+            return;
+        }
+    }
+    let now = now.join(" ");
+    if before.as_deref() != Some(&now) {
+        let _ = fs::write(OWN_TABLES_FILE, now);
+    }
+}
+
 /// Ensure host NAT bridge `timelynat0` (10.10.200.1/24), MASQUERADE nftables rule,
 /// DHCP and DNS are active for NAT containers.
 pub fn ensure_nat_bridge() -> Result<(), String> {
@@ -963,6 +1024,21 @@ fn reload_network() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nat_that_somebody_removed_stays_away() {
+        let all = "table ip nat\ntable ip timely_mark\ntable ip timely_nat\n";
+        assert_eq!(own_tables(all, None), (vec!["timely_nat"], vec![]));
+        // Everything is gone, or only the NAT.
+        assert_eq!(own_tables("", Some("timely_nat")), (vec![], vec!["timely_nat"]));
+        assert_eq!(own_tables("table ip timely_mark\n", Some("timely_nat")), (vec![], vec![]));
+        // After an update or a restart nobody knows what there was.
+        assert_eq!(own_tables("", None), (vec![], vec![]));
+        // Docker was faster, and one was never there.
+        assert_eq!(own_tables("table ip nat\ntable ip timely_guest_nat\n", Some("timely_nat timely_guest_nat")), (vec!["timely_guest_nat"], vec!["timely_nat"]));
+        assert_eq!(own_tables("", Some("")).1.len(), 0);
+        assert_eq!(own_tables("table bridge timely_fw_bridge\n", Some("timely_fw")).1, ["timely_fw"]);
+    }
 
     #[test]
     fn guest_rules_keep_handed_out_dns_and_block_the_rest() {
