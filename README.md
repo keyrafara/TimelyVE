@@ -247,7 +247,7 @@ These begin with `/customers/{id}/servers/{server}`:
 | `GET /backups`, `POST /backups` | List; make one, which answers with a `job` |
 | `DELETE /backups/{backup}`, `POST /backups/{backup}/restore` | Restoring answers with a `job` |
 | `PUT /backups/nightly` | `{"on":true}`. When there is no room for one, it is skipped, and `backups_nightly_problem` of the server says `space` |
-| `PUT /suspended` | `{"on":true}` stops one server. Until `false`, it does not start with the host, and every request that would change or start it is refused. Nothing in it is lost. `409`: it is marked already and stops when you ask again |
+| `PUT /suspended` | `{"on":true}` stops one server. Until `false`, it does not start with the host, and every request that would change or start it is refused; only `DELETE` works, unless the customer is suspended too. Nothing in it is lost. `409`: it is marked already and stops when you ask again |
 | `POST /console` | `{"ticket":"…"}` for one console, valid for 30 seconds |
 
 `GET /console?ticket=…` is a WebSocket and needs no key: binary frames are the

@@ -3740,8 +3740,17 @@ fn server_of(customer: &str, server: &str) -> Result<(Option<&'static str>, clou
     if s.making {
         return Err(STILL_MADE.into());
     }
-    let held = if c.suspended { Some(SUSPENDED) } else { s.suspended.then_some(SERVER_SUSPENDED) };
-    Ok((held, s, guest))
+    Ok((why_held(c.suspended, s.suspended), s, guest))
+}
+
+fn why_held(customer: bool, server: bool) -> Option<&'static str> {
+    if customer { Some(SUSPENDED) } else { server.then_some(SERVER_SUSPENDED) }
+}
+
+/// Why the website must not remove a server. One that only is suspended itself
+/// may go: that is how a server ends that nobody pays for any more.
+fn keeps_server(held: Option<&'static str>, by_key: bool) -> Option<&'static str> {
+    held.filter(|why| by_key && *why != SERVER_SUSPENDED)
 }
 
 async fn api_get_server(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>) -> impl IntoResponse {
@@ -3854,7 +3863,7 @@ async fn switch_off(customer: &str, s: &cloud::Server, guest: &GuestRef) -> Resu
 async fn api_remove_server(State(state): State<AppState>, headers: HeaderMap, Path((id, server)): Path<(String, String)>) -> impl IntoResponse {
     let by_key = match require_cloud(&state, &headers).await { Ok(k) => k, Err(e) => return e.into_response() };
     let (suspended, s, guest) = match server_of(&id, &server) { Ok(x) => x, Err(e) => return cloud_answer::<()>(Err(e)) };
-    if let Some(why) = suspended.filter(|_| by_key) {
+    if let Some(why) = keeps_server(suspended, by_key) {
         return cloud_answer::<()>(Err(why.into()));
     }
     if !s.made_by_cloud {
@@ -8530,6 +8539,18 @@ mod console_banner_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_website_removes_a_suspended_server_but_none_of_a_suspended_customer() {
+        assert_eq!(keeps_server(why_held(false, true), true), None);
+        assert_eq!(keeps_server(why_held(true, false), true), Some(SUSPENDED));
+        assert_eq!(keeps_server(why_held(true, true), true), Some(SUSPENDED));
+        assert_eq!(keeps_server(why_held(false, false), true), None);
+        // The administrator in the panel may always.
+        assert_eq!(keeps_server(why_held(true, true), false), None);
+        // Everything else stays refused for a suspended server.
+        assert_eq!(why_held(false, true), Some(SERVER_SUSPENDED));
+    }
 
     fn mk_task(id: &str, action: &str, target: &str, status: &str, user: &str, output: &str) -> timely_core::tasks::TaskEntry {
         timely_core::tasks::TaskEntry {
