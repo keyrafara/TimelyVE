@@ -779,6 +779,7 @@ async fn main() {
         .route("/api/v1/cloud/customers/{id}/servers/{server}/{action}", post(api_server_action))
         .route("/api/v1/cloud/jobs/{id}", get(api_get_cloud_job))
         .route("/api/v1/cloud/guests", post(api_give_guest))
+        .route("/api/v1/cloud/port-25", put(api_allow_port_25))
         .route("/api/v1/shell/ws", get(ws_shell))
         .route("/api/v1/vms", get(api_list_vms).post(api_create_vm))
         .route("/api/v1/vms/machine-types", get(api_vm_machine_types))
@@ -3231,12 +3232,16 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     // Session intentionally stays alive for the next attach.
 }
 
-/// Says why a guest is off when the website suspended it.
-fn with_suspended(mut views: serde_json::Value, guests: &[GuestRef]) -> serde_json::Value {
+/// Says why a guest is off when the website suspended it, and whether a server
+/// of the website may send mail.
+fn with_website(mut views: serde_json::Value, guests: &[GuestRef]) -> serde_json::Value {
     let all = cloud::load();
     for (view, guest) in views.as_array_mut().into_iter().flatten().zip(guests) {
         if let Some(who) = cloud::suspended(&all, guest) {
             view["suspended_by_website"] = json!(who);
+        }
+        if let Some(open) = cloud::port_25(&all, guest) {
+            view["website_port_25"] = json!(open);
         }
     }
     views
@@ -3253,7 +3258,7 @@ async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl
                 vms.into_iter().filter(|v| can_access_object(&info, &format!("/vms/{}", v.config.id), false)).collect()
             };
             let guests: Vec<_> = filtered.iter().map(|v| GuestRef::Vm(v.config.id)).collect();
-            Json(json!({ "data": with_suspended(vm_json(filtered), &guests) })).into_response()
+            Json(json!({ "data": with_website(vm_json(filtered), &guests) })).into_response()
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("list_vms task failed: {e}") }))).into_response(),
@@ -3534,6 +3539,7 @@ fn customer_view(c: &cloud::Customer, cts: &[timely_core::lxc::ContainerView], v
             ("ssh", own("ssh").first().map_or(json!(null), |r| json!({ "host": host, "port": r.public_port }))),
             ("ports", own("port").into_iter().map(port_view).collect()),
             ("ssh_ready", json!(ssh_ready)),
+            ("port_25_open", json!(!s.has_limits() || s.port_25)),
             ("suspended", json!(s.suspended)),
             ("backups_nightly", json!(s.nightly)),
             ("backups_nightly_problem", if s.nightly && !s.nightly_problem.is_empty() { json!(s.nightly_problem) } else { json!(null) }),
@@ -3557,19 +3563,24 @@ async fn api_get_cloud(State(state): State<AppState>, headers: HeaderMap) -> imp
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let c = cloud::load();
     let servers = c.customers.iter().map(|c| c.servers.len()).sum::<usize>();
-    Json(json!({ "data": { "storage": c.storage, "images": c.images, "limits": c.limits, "total": c.total, "servers": servers, "public_host": c.public_host, "ports": c.ports, "found_host": timely_core::telemetry::reachable_address(), "host": cloud::Host::read() } })).into_response()
+    let (usual, most) = timely_core::cloud_net::connection_limits();
+    Json(json!({ "data": { "connections": c.connections, "connections_usual": usual, "connections_most": most, "storage": c.storage, "images": c.images, "limits": c.limits, "total": c.total, "servers": servers, "public_host": c.public_host, "ports": c.ports, "found_host": timely_core::telemetry::reachable_address(), "host": cloud::Host::read() } })).into_response()
 }
 
 async fn api_save_cloud(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<cloud::Settings>) -> impl IntoResponse {
     let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let res = cloud::save_settings(req);
+    let res = aside(move || {
+        cloud::save_settings(req)?;
+        timely_core::cloud_net::keep();
+        Ok(())
+    }).await;
     record_audit(&info.username, "cloud-settings", "", res.is_ok(), res.as_ref().err().map_or("", String::as_str));
     cloud_answer(res)
 }
 
 /// What the web panel can offer to its customers with this host.
 fn cloud_abilities(c: &cloud::Cloud) -> Vec<&'static str> {
-    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup", "disk_check", "suspend_server", "ssh_ready"];
+    let mut all = vec!["resize", "cpu", "ports", "password", "ssh_keys", "console", "private_network", "setup", "disk_check", "suspend_server", "ssh_ready", "port_25_closed", "connection_limit"];
     if timely_core::cloud_server::can_replace(&c.storage) {
         all.extend(["reinstall", "backups"]);
     }
@@ -4326,6 +4337,26 @@ struct GiveGuest {
     id: String,
 }
 
+#[derive(Deserialize)]
+struct Port25 {
+    /// The container.
+    id: String,
+    on: bool,
+}
+
+/// For an administrator only: mail of one customer can cost the host its name.
+async fn api_allow_port_25(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<Port25>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let what = format!("{} {}", req.id, if req.on { "open" } else { "closed" });
+    let res = aside(move || {
+        cloud::allow_port_25(&GuestRef::Ct(req.id, None), req.on)?;
+        timely_core::cloud_net::keep();
+        Ok(())
+    }).await;
+    record_audit(&info.username, "cloud-port-25", &what, res.is_ok(), res.as_ref().err().map_or("", String::as_str));
+    cloud_answer(res)
+}
+
 async fn api_give_guest(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<GiveGuest>) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     let target = format!("{}:{}->{}", req.kind, req.id, req.customer);
@@ -4615,7 +4646,7 @@ async fn api_list_cts(State(state): State<AppState>, headers: HeaderMap) -> impl
                 cts.into_iter().filter(|c| can_access_object(&info, &format!("/cts/{}", c.name), false)).collect()
             };
             let guests: Vec<_> = filtered.iter().map(|c| GuestRef::Ct(c.name.clone(), Some(c.ctid))).collect();
-            Json(json!({ "data": with_suspended(json!(filtered), &guests) })).into_response()
+            Json(json!({ "data": with_website(json!(filtered), &guests) })).into_response()
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("list_containers task failed: {e}") }))).into_response(),

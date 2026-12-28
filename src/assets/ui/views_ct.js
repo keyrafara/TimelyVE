@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261227d";
-import { renderSvgChart } from "./charts.js?v=20261227d";
-import { renderShellPane } from "./console.js?v=20261227d";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261228a";
+import { renderSvgChart } from "./charts.js?v=20261228a";
+import { renderShellPane } from "./console.js?v=20261228a";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -282,6 +282,9 @@ export function renderCtView(t, host, toolbar) {
       </section>`;
     }
 
+  if (state.tab === "network" && typeof ct?.website_port_25 === "boolean") html += `<section class="panel"><div class="panel-head"><h2>Port 25 (Mail)</h2>
+      <div class="action-row"><button type="button" class="btn-secondary btn-sm" data-ct-port25="${ct.website_port_25 ? "" : "1"}">${ct.website_port_25 ? "Close" : "Allow"}</button></div></div>
+      <p class="helper-text">${ct.website_port_25 ? "This server of the website can send mail directly to other mail servers." : "This server of the website cannot send mail directly to other mail servers. Ports 465 and 587 are open."}</p></section>`;
   if (ct?.suspended_by_website) html = `<div class="pending-box" style="margin-bottom:12px;">${ct.suspended_by_website === "customer" ? "The website suspended the customer of this server." : "The website suspended this server."} <span>It does not start with the host, and the website cannot start it. You still can.</span></div>${html}`;
   return { html, heading };
 }

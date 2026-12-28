@@ -1988,6 +1988,11 @@ const WORDS = {
   "The website suspended this server.": "Situs menangguhkan server ini.",
   "It does not start with the host, and the website cannot start it. You still can.": "Server ini tidak ikut menyala bersama host, dan situs tidak bisa menyalakannya. Kamu tetap bisa.",
   "A nightly backup of Timely Cloud is missing": "Cadangan malam Timely Cloud tidak jadi",
+  "Port 25 (Mail)": "Port 25 (Email)",
+  "This server of the website can send mail directly to other mail servers.": "Server dari situs ini bisa mengirim email langsung ke server email lain.",
+  "This server of the website cannot send mail directly to other mail servers. Ports 465 and 587 are open.": "Server dari situs ini tidak bisa mengirim email langsung ke server email lain. Port 465 dan 587 tetap terbuka.",
+  "Connections per server": "Koneksi per server",
+  "Allow": "Izinkan",
 };
 
 // Texts with a changing part: $1 is copied, {1} is translated as well.
@@ -2350,6 +2355,9 @@ const RULES = [
   [/^SMB share '(.+)' not found$/, "Share SMB '$1' tidak ditemukan"],
   [/^Samba does not accept these settings: (.+)$/, "Samba menolak setelan ini: $1"],
   [/^The shares are as they were before: (.+)$/, "Share kembali seperti sebelumnya: $1"],
+  [/^All guests and the host share one table of connections\. 0 is the usual limit of this host, (\d+)\.$/, "Semua guest dan host berbagi satu tabel koneksi. 0 berarti batas biasa host ini, $1."],
+  [/^Connections per server: choose 100 to (\d+), or 0 for the usual limit of this host$/, "Koneksi per server: pilih 100 sampai $1, atau 0 untuk batas biasa host ini"],
+  [/^The connections of servers of Timely Cloud could not be limited: (.+)$/, "Koneksi server Timely Cloud tidak bisa dibatasi: $1"],
 ];
 
 const seen = new Map();
