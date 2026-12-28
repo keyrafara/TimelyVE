@@ -57,6 +57,53 @@ pub fn mac(ip: Ipv4Addr) -> String {
     format!("52:54:C1:{b:02X}:{c:02X}:{d:02X}")
 }
 
+/// The address that a container gets in the network of a customer, by its own
+/// settings: the network and the address.
+fn configured(config: &str) -> Option<(u16, Ipv4Addr)> {
+    let value = |key: &str| config.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == key).last().map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
+    let net = number(value("lxc.net.0.link")?)?;
+    let ip = match value("lxc.net.0.ipv4.address") {
+        Some(fixed) => fixed.split('/').next()?.parse().ok()?,
+        // From the DHCP server of the host, by the number of the card.
+        None => {
+            let bytes: Vec<u8> = value("lxc.net.0.hwaddr")?.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+            match bytes[..] {
+                [0x52, 0x54, 0xC1, b, c, d] => Ipv4Addr::new(10, b, c, d),
+                _ => return None,
+            }
+        }
+    };
+    (FIRST_HOST..=LAST_HOST).any(|h| address(net, h) == ip).then_some((net, ip))
+}
+
+/// The number of the card belongs to the address, and the next server gets both.
+fn with_card_of(config: &str, before: Ipv4Addr, now: Ipv4Addr) -> Option<String> {
+    let of_before = |l: &&str| l.split_once('=').is_some_and(|(k, v)| k.trim() == "lxc.net.0.hwaddr" && v.trim().eq_ignore_ascii_case(&mac(before)));
+    let line = config.lines().find(of_before)?;
+    Some(config.replacen(line, &format!("lxc.net.0.hwaddr = {}", mac(now)), 1))
+}
+
+/// Before a container starts: an administrator may have given it another
+/// address, and its ports and limits follow.
+pub fn follow_address(name: &str, config: &str) {
+    let Some((net, ip)) = configured(config) else { return };
+    match crate::cloud::follow_address(name, net, &ip.to_string()) {
+        Ok(None) => {}
+        Ok(Some(before)) => {
+            println!("Server '{name}' has the address {ip} now, not {before}");
+            if let Err(e) = crate::nat::follow_address(name, &before, &ip.to_string()) {
+                eprintln!("The ports of server '{name}' did not follow to {ip}: {e}");
+            }
+            if let Some(config) = before.parse().ok().and_then(|before| with_card_of(config, before, ip)) {
+                if let Err(e) = crate::state::save_text(Path::new(&format!("/var/lib/lxc/{name}/config")), &config) {
+                    eprintln!("Server '{name}' keeps the number of its old card: {e}");
+                }
+            }
+        }
+        Err(e) => eprintln!("Server '{name}': {e}. Its ports and limits stay with its old address"),
+    }
+}
+
 /// The next free address in a network.
 pub fn free_address(net: u16, used: &[String]) -> Result<Ipv4Addr, String> {
     (FIRST_HOST..=LAST_HOST)
@@ -369,6 +416,21 @@ mod tests {
         assert!(crate::kvm::valid_mac(&m));
         // As many bridges as there are names for: 15 characters at most.
         assert!(bridge(NETS).len() <= 15 && gateway(NETS).is_private());
+    }
+
+    #[test]
+    fn the_address_follows_from_the_settings_of_a_container() {
+        let of = |more: &str| configured(&format!("lxc.net.0.link = tcloud1\nlxc.net.0.hwaddr = 52:54:C1:C9:01:0A\n{more}")).map(|(n, ip)| (n, ip.to_string()));
+        assert_eq!(of(""), Some((1, "10.201.1.10".into())));
+        assert_eq!(of("lxc.net.0.ipv4.address = 10.201.1.77/24\n"), Some((1, "10.201.1.77".into())));
+        // The card follows, so that the next server can have the old address.
+        let (before, now) = ("10.201.1.10".parse().unwrap(), "10.201.1.77".parse().unwrap());
+        let moved = with_card_of("lxc.net.0.link = tcloud1\nlxc.net.0.hwaddr = 52:54:c1:c9:01:0a\n", before, now).unwrap();
+        assert_eq!(configured(&moved), Some((1, now)));
+        assert!(with_card_of("lxc.net.0.hwaddr = 52:54:00:00:00:64\n", before, now).is_none());
+        // Another network, the host, or no card of ours.
+        assert_eq!((of("lxc.net.0.ipv4.address = 10.201.2.10/24\n"), of("lxc.net.0.ipv4.address = 10.201.1.1/24\n")), (None, None));
+        assert_eq!((of("lxc.net.0.link = vmbr1\n"), of("lxc.net.0.hwaddr = 52:54:00:00:00:64\n")), (None, None));
     }
 
     #[test]

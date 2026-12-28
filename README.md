@@ -215,8 +215,6 @@ website; it gives it a small API and keeps the limits.
   what the disks of all guests there may still take is not free any more, and
   5% of the storage, at least 2 GiB, stay free. In the panel an administrator
   can still give out more.
-- Give a server at least 256 MiB of memory: with 128 MiB, the kernel of Debian
-  13 can end a program in it that writes a lot at once.
 - Backups are stored next to the servers and do not count as disk of the
   customer: up to three of their own and three nightly ones for each server.
   They never take what is promised to the disks of servers. When it gets tight,

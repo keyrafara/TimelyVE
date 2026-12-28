@@ -23,6 +23,11 @@ timelyve (${VERSION}) trixie; urgency=medium
 
   * New containers get SSH even when the network comes late, another apt is at
     work, or their setup is interrupted.
+  * Guests behind NAT get their internet and their ports back by themselves when
+    all firewall rules of the host were taken away, for example by a restart of
+    nftables. So does the firewall of the panel.
+  * Containers without a network start. A container whose making was interrupted
+    leaves no disk behind when it is removed.
   * Whether a running container starts with the host is shown as it is set now.
   * Timely Cloud: a server or a bigger disk that does not fit on the storage is
     refused, also for requests at the same moment. A nightly backup that does
@@ -32,6 +37,10 @@ timelyve (${VERSION}) trixie; urgency=medium
     administrator can allow port 25 for one server, under Network.
   * Timely Cloud: one server cannot use up the connections of the host. The
     limit can be changed in the settings of Timely Cloud.
+  * Timely Cloud: servers with little memory no longer lose a program when they
+    write a lot, the ports and limits of a server follow when an administrator
+    gives it another address, and what is suspended while it is being made or
+    installed stays off.
   * Guests made in the panel are not changed by any of these limits.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)

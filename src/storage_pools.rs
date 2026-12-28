@@ -208,17 +208,22 @@ pub fn in_time<T: Send + 'static>(key: &str, limit: Duration, look: impl FnOnce(
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Goes also when `look` panics or its thread cannot be started.
+    struct Looking(String);
+    impl Drop for Looking {
+        fn drop(&mut self) {
+            LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(&self.0));
+        }
+    }
     let (tell, told) = std::sync::mpsc::channel();
-    let of = key.to_string();
+    let looking = Looking(key.to_string());
     let started = std::thread::Builder::new().spawn(move || {
+        let looking = looking;
         let found = look();
-        LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(&of));
+        drop(looking);
         let _ = tell.send(found);
     });
-    if started.is_err() {
-        LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(key));
-        return None;
-    }
+    started.ok()?;
     told.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten()
 }
 
@@ -1201,6 +1206,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(in_time("test-dead", limit, || Some(3)), Some(3));
+    }
+
+    #[test]
+    fn a_look_that_fails_does_not_block_the_next_one() {
+        assert_eq!(in_time("test-panic", Duration::from_secs(5), || -> Option<u32> { panic!("on purpose") }), None);
+        assert_eq!(in_time("test-panic", Duration::from_secs(5), || Some(1)), Some(1));
     }
 
     #[test]

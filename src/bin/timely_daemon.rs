@@ -590,6 +590,7 @@ async fn main() {
         loop {
             timely_core::network::keep_nat_forwarding();
             for _ in 0..5 {
+                timely_core::network::keep_nat_rules();
                 timely_core::cloud_net::keep();
                 timely_core::guest_ports::keep_attached();
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -600,6 +601,13 @@ async fn main() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(10));
         timely_core::guest_dhcp::update_all();
+    });
+    // Also for those that did not get it at their start: with the host, or before
+    // an update.
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        timely_core::cloud_server::write_past_the_memory(None);
+        std::thread::sleep(std::time::Duration::from_secs(280));
     });
 
     tokio::spawn(cloud_nightly_backups(state.tasks.clone()));
@@ -3672,6 +3680,7 @@ fn accepted(server: &str, job: &str) -> axum::response::Response {
 /// Counts the server, then makes and starts it while the web panel asks how far it is.
 async fn api_create_server(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(want): Json<cloud::NewServer>) -> impl IntoResponse {
     if let Err(e) = require_cloud(&state, &headers).await { return e.into_response(); }
+    let customer = id.clone();
     let job = create_job_new();
     let reserved = aside({
         let job = job.clone();
@@ -3720,6 +3729,11 @@ async fn api_create_server(State(state): State<AppState>, headers: HeaderMap, Pa
                 }
                 cloud::made(&guest, made.is_ok())?;
                 made?;
+                // The customer may have been suspended meanwhile.
+                if let Some(why) = server_of(&customer, &server.id)?.0 {
+                    timely_core::cloud_server::settle_starts();
+                    return Err(format!("The server is there but did not start: {why}"));
+                }
                 create_job_stage(&stage_of, "starting");
                 container_action(&server.id, "start").map_err(|e| format!("The server is there but did not start: {e}"))
             }

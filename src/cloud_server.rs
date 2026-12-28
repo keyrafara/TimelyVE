@@ -179,6 +179,11 @@ if [ -d /run/systemd/system ]; then case \"$(systemctl is-active timely-ssh-setu
 n=0; while working && [ $n -lt 300 ]; do sleep 3; n=$((n + 1)); done; \
 if working; then systemctl stop timely-ssh-setup 2>/dev/null || pkill -f timely-ssh-setup 2>/dev/null; fi";
 
+/// It goes on when it had to make way.
+const SSH_AGAIN: &str = "\
+if [ ! -e /etc/timely-ssh-ready ]; then systemctl start --no-block timely-ssh-setup 2>/dev/null || \
+{ [ -e /etc/init.d/timely-ssh-setup ] && rc-service timely-ssh-setup restart; } >/dev/null 2>&1; fi";
+
 /// Run a script as root of the server. Neither it nor what it writes is seen
 /// on the host.
 pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog>>) -> Result<(), String> {
@@ -192,7 +197,7 @@ pub async fn set_up(name: &str, script: &str, log: std::sync::Arc<Mutex<SetupLog
         "umask 077; f=/root/.timely-setup; rm -f $f; cat > $f; [ $(wc -c < $f) -eq {size} ] || exit 1; chmod 700 $f\n\
          if command -v systemctl >/dev/null 2>&1; then timeout 300 systemctl is-system-running --wait >/dev/null 2>&1; fi\n\
          {WAIT_FOR_SSH}\n\
-         umask 022; cd /root; timeout -k 10 {seconds} $f </dev/null; c=$?; rm -f $f; exit $c"
+         umask 022; cd /root; timeout -k 10 {seconds} $f </dev/null; c=$?; rm -f $f; {SSH_AGAIN}; exit $c"
     );
     let mut child = tokio::process::Command::new("lxc-attach")
         .args(["-n", name, "--clear-env", "-v", PATHS, "-v", "HOME=/root", "-v", "USER=root", "-v", "LANG=C.UTF-8", "-v", "TERM=dumb"])
@@ -375,6 +380,17 @@ pub fn settle_starts() {
         },
     );
     failed.iter().for_each(|e| eprintln!("Start with the host of a suspended server could not be changed: {e}"));
+}
+
+/// What a server writes to its disk also goes through the memory of the host,
+/// and that is counted for the server. Where the kernel has no way to free it at
+/// that moment, it ends a program in a small one. Not every storage can do
+/// without. For one server of the website, or for all.
+pub fn write_past_the_memory(name: Option<&str>) {
+    let ours = cloud::load().customers.into_iter().flat_map(|c| c.servers).filter(|s| s.kind == "ct" && s.made_by_cloud && !s.making && name.is_none_or(|n| n == s.id));
+    for dev in ours.filter_map(|s| crate::lxc::find_loop_for_file(&only_disk(&s.id).ok()?.to_string_lossy())) {
+        let _ = std::process::Command::new("losetup").args(["--direct-io=on", &dev]).output();
+    }
 }
 
 /// Off, whatever runs in it.
@@ -693,7 +709,7 @@ mod tests {
 
     #[test]
     fn the_scripts_for_new_servers_are_ones() {
-        for script in [WAIT_FOR_SSH, include_str!("first_ssh.sh")] {
+        for script in [WAIT_FOR_SSH, SSH_AGAIN, include_str!("first_ssh.sh")] {
             let mut sh = std::process::Command::new("sh").arg("-n").stdin(Stdio::piped()).spawn().unwrap();
             std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes()).unwrap();
             assert!(sh.wait().unwrap().success());

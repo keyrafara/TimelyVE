@@ -3554,6 +3554,16 @@ fn repair_ct_config(name: &str) {
     repair_ct_config_file(name, Path::new(&format!("/var/lib/lxc/{name}/config")), Path::new(COMMON_CONF), &DMI_DIRS.map(Path::new));
 }
 
+/// A container without a network has a card of the type `empty`. LXC reads no
+/// settings of a `veth` for that one, and did not start the container.
+fn drop_pairs_of_no_veth(lines: &mut Vec<String>) -> bool {
+    let of = |l: &str| l.trim().strip_prefix("lxc.net.").and_then(|r| r.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string()));
+    let other: Vec<String> = lines.iter().filter_map(|l| of(l)).filter_map(|(k, v)| k.strip_suffix(".type").filter(|_| v != "veth").map(|n| format!("{n}.veth."))).collect();
+    let before = lines.len();
+    lines.retain(|l| !of(l).is_some_and(|(k, _)| other.iter().any(|o| k.starts_with(o))));
+    lines.len() != before
+}
+
 fn repair_ct_config_file(name: &str, path: &Path, common: &Path, own: &[&Path]) {
     let _lock = crate::state::lock();
     let Ok(raw) = fs::read_to_string(path) else { return };
@@ -3566,7 +3576,8 @@ fn repair_ct_config_file(name: &str, path: &Path, common: &Path, own: &[&Path]) 
     }
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let order = put_net_types_first(&mut lines);
-    if use_known_environment_key(&mut lines) || order {
+    let pairs = drop_pairs_of_no_veth(&mut lines);
+    if use_known_environment_key(&mut lines) || order || pairs {
         text = lines.join("\n") + "\n";
         done.push("settings that LXC could not read were repaired");
     }
@@ -3593,6 +3604,13 @@ pub fn repair_ct_configs() {
             repair_ct_config(name);
         }
     }
+}
+
+/// Disks with the name of a container that does not use them: it was being made
+/// when the panel or the host ended.
+fn unfinished_disks(name: &str, storages: &[crate::storage_pools::FileRoot]) -> Vec<String> {
+    let of = storages.iter().filter(|s| !s.network).map(|s| s.path.join("images").join(format!("ct-{name}.raw")));
+    of.filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
 pub fn container_action(name: &str, action: &str) -> Result<(), String> {
@@ -3626,6 +3644,9 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let net_mode = read_ct_net_mode(&clean);
         if net_mode == "nat" {
             crate::network::ensure_nat_bridge()?;
+        }
+        if let Ok(config) = fs::read_to_string(format!("/var/lib/lxc/{clean}/config")) {
+            crate::cloud_net::follow_address(&clean, &config);
         }
         // Not without its rules, and never in another network instead.
         for net in ct_net_values(&clean, ".link").iter().filter_map(|b| crate::cloud_net::number(b)) {
@@ -3725,6 +3746,8 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
             files.push(rpath);
         } else if let Some(ds) = zfs_dataset_for_mountpoint(&rpath) {
             zfs_datasets.push(ds);
+        } else if rpath == format!("/var/lib/lxc/{clean}/rootfs") {
+            files.extend(unfinished_disks(&clean, &crate::storage_pools::file_roots()));
         }
         for m in mounts {
             if let Some(src) = m.split_whitespace().next() {
@@ -3773,6 +3796,9 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let (_, _, _, _, _, _, _, _, _, _, _, _, _, rpath) = read_ct_config_meta(&clean);
         wait_loop_detached(&rpath);
         let _ = crate::kvm::run_guest_hookscript(&hook, &clean, "post-stop");
+    }
+    if action == "start" {
+        crate::cloud_server::write_past_the_memory(Some(&clean));
     }
     if action == "start" || action == "reboot" {
         let _ = crate::kvm::run_guest_hookscript(&hook, &clean, "post-start");
@@ -4846,6 +4872,29 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disk_of_an_unfinished_container_goes_with_it() {
+        let dir = std::env::temp_dir().join(format!("timely-unfinished-{}", std::process::id()));
+        fs::create_dir_all(dir.join("images")).unwrap();
+        for f in ["ct-a.raw", "ct-a2.raw", "vm-1.qcow2"] {
+            fs::write(dir.join("images").join(f), "x").unwrap();
+        }
+        let root = crate::storage_pools::FileRoot { id: "x".into(), path: dir.clone(), network: false, zfs: None };
+        assert_eq!(unfinished_disks("a", &[root.clone()]), [dir.join("images/ct-a.raw").to_string_lossy()]);
+        assert!(unfinished_disks("b", &[root]).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_container_without_a_network_can_be_read() {
+        let lines = |t: &str| t.lines().map(String::from).collect::<Vec<_>>();
+        let mut none = lines("lxc.net.0.type = empty\nlxc.net.0.veth.pair = veth102i0\nlxc.net.1.type = veth\nlxc.net.1.veth.pair = veth102i1\n");
+        assert!(drop_pairs_of_no_veth(&mut none) && !drop_pairs_of_no_veth(&mut none));
+        assert_eq!(none, lines("lxc.net.0.type = empty\nlxc.net.1.type = veth\nlxc.net.1.veth.pair = veth102i1\n"));
+        // The type that is missing here comes from the settings of the host.
+        assert!(!drop_pairs_of_no_veth(&mut lines("lxc.net.0.link = vmbr0\nlxc.net.0.veth.pair = veth102i0\n")));
+    }
 
     #[test]
     fn the_start_with_the_host_is_read_from_the_settings() {
