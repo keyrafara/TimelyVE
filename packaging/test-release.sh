@@ -118,6 +118,16 @@ update() {
   ok "a container runs"
   # Versions up to 1.1.1 do not set up SSH in Alpine, so it is tested in the new one.
   until_ok 120 "the container has an address" on '. ./helpers; [ -n "$(address before)" ]'
+  # Somebody outside with a mail server, to see that nothing limits this guest.
+  LIMIT=60 on 'cat > /root/outside; bash /root/outside' <<'END'
+ip netns add outside; ip link add out0 type veth peer name in0 netns outside
+ip addr add 10.99.0.1/24 dev out0; ip link set out0 up
+ip -n outside addr add 10.99.0.2/24 dev in0; ip -n outside link set in0 up; ip -n outside link set lo up; ip -n outside route add default via 10.99.0.1
+echo 'import socketserver as s; s.ThreadingTCPServer(("", 25), s.BaseRequestHandler).serve_forever()' > /root/mail.py
+ip netns exec outside setsid python3 /root/mail.py > /dev/null 2>&1 < /dev/null &
+END
+  local mail='nsenter -t "$(lxc-info -n before -pH)" -n python3 -c "import socket; socket.create_connection((\"10.99.0.2\", 25), 5)"'
+  until_ok 30 "a guest made by hand reaches port 25" on "$mail"
   pid="$(on 'lxc-info -n before -pH')"
 
   LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
@@ -128,6 +138,7 @@ update() {
   check "a wrong password is refused" on '. ./helpers; [ "$(login wrong)" != 200 ]; login >/dev/null'
   check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
+  check "and still reaches port 25" on "$mail"
   LIMIT=600 on '. ./helpers; login >/dev/null; make after' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a new container"; }
   ok "a new container runs"
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi

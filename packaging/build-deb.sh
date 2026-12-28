@@ -21,28 +21,18 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * Docker works in containers, also current versions. Docker on the host no
-    longer takes the internet away from the guests.
-  * Containers made from a template file or a backup start and get their
-    network again on hosts with AppArmor. Existing containers go on running
-    during the update, and get the new settings when they are next stopped
-    and started.
-  * New Alpine containers have SSH from the start. Existing ones do not get
-    it by themselves.
-  * New page Files: the folders behind shares and volumes, with search, a
-    trash, previews, and uploads that go on after a lost connection.
-  * SMB shares can be edited. Files belong to the user who makes them, and
-    connections stay open when a share changes. A folder that is there
-    already keeps its owners. If the list of shares says that its users
-    cannot write to it, change that with Edit. root can no longer sign in to
-    shares.
-  * Timely Cloud: the page is gone. The website gets a token under Datacenter,
-    Permissions, API Tokens, with the role Timely Cloud. The header
-    "TimelyCloud=" no longer works. A key in use becomes the token
-    root!timely-cloud, to be sent as TimelyAPIToken=root!timely-cloud=<key>.
-  * A certificate ordered with ACME renews itself, and a failure is a
-    notification.
-  * The audit log no longer grows without end.
+  * New containers get SSH even when the network comes late, another apt is at
+    work, or their setup is interrupted.
+  * Whether a running container starts with the host is shown as it is set now.
+  * Timely Cloud: a server or a bigger disk that does not fit on the storage is
+    refused, also for requests at the same moment. A nightly backup that does
+    not fit is skipped and reported. The website can suspend one server.
+  * Timely Cloud: servers that the website made cannot reach port 25 of others
+    any more, also those that are there already. Ports 465 and 587 are open. An
+    administrator can allow port 25 for one server, under Network.
+  * Timely Cloud: one server cannot use up the connections of the host. The
+    limit can be changed in the settings of Timely Cloud.
+  * Guests made in the panel are not changed by any of these limits.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

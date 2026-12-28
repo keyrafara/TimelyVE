@@ -1,20 +1,20 @@
 name: Test a release
 
-# Started by hand, or by a change of the test itself on a working branch, then
-# with the versions below. Takes the files of a release as people download them, and
-# installs them in virtual machines. It changes nothing in the repository or
-# the release.
+# Started by hand: takes the files of a release as people download them, and
+# installs them in virtual machines. After a change of the test itself on a
+# working branch: updates the last release to a package built from that branch.
+# It changes nothing in the repository or the release.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Released version to test, e.g. 1.2.0"
+        description: "Released version to test, e.g. 1.3.0"
         required: true
       before:
         description: "Version to update from"
         required: true
-        default: "1.1.0"
+        default: "1.2.0"
   push:
     branches: ["claude/**"]
     paths:
@@ -25,12 +25,33 @@ permissions:
   contents: read
 
 env:
-  VERSION: ${{ inputs.version || '1.2.0' }}
-  BEFORE: ${{ inputs.before || '1.1.0' }}
+  VERSION: ${{ inputs.version }}
+  BEFORE: ${{ inputs.before || '1.2.0' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
+  package:
+    name: Package of this branch
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build it
+        run: |
+          cargo build --release --locked
+          bash packaging/build-deb.sh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: build/*.deb
+
   update:
+    needs: package
+    if: "!cancelled() && needs.package.result != 'failure'"
     name: Update on ${{ matrix.system }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -47,14 +68,20 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
           sudo chmod 666 /dev/kvm
-      - name: Download both versions
+      - name: Download the release
         run: |
-          for v in "$BEFORE" "$VERSION"; do
+          for v in "$BEFORE" $VERSION; do
             gh release download "timelyve-v$v" -R "$GITHUB_REPOSITORY" -D "files/$v" -p '*.deb' -p SHA256SUMS
             (cd "files/$v" && sha256sum --ignore-missing -c SHA256SUMS)
           done
+      - name: Take the package of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: files/new
       - name: Test the update
-        run: bash packaging/test-release.sh update "${{ matrix.system }}" "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" "files/$VERSION/timelyve_${VERSION}_amd64.deb"
+        run: bash packaging/test-release.sh update "${{ matrix.system }}" "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" files/"${VERSION:-new}"/timelyve_*_amd64.deb
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -65,6 +92,7 @@ jobs:
 
   iso:
     name: ISO with ${{ matrix.firmware }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
