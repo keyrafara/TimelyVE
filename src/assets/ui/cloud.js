@@ -1,6 +1,6 @@
 // What the public website may use of this host. Its token is an API token
 // (Datacenter -> Permissions -> API Tokens) with the role "Timely Cloud".
-import { $, api, esc, flash, formatBytes, state } from "./core.js?v=20261227d";
+import { $, api, esc, flash, formatBytes, state } from "./core.js?v=20261228a";
 
 export const CLOUD_ROLE = "TimelyCloud";
 
@@ -25,6 +25,8 @@ export async function openCloudSettings() {
         <div class="field-group" style="margin:0;"><label>Last port</label><input name="port_to" type="number" min="1024" max="65535" value="${n(c.ports?.to)}" required /></div>
       </div>
       <p class="helper-text">Every new server gets a port of this host for SSH, and customers can open more. If the host is behind a router, forward these ports there.</p>
+      <div class="field-group"><label>Connections per server</label><input name="connections" type="number" min="0" max="${n(c.connections_most)}" value="${n(c.connections)}" required /></div>
+      <p class="helper-text">${esc(`All guests and the host share one table of connections. 0 is the usual limit of this host, ${n(c.connections_usual)}.`)}</p>
       <div class="action-row" style="margin-top:14px;"><button type="submit" class="btn-primary">Save</button></div>
     </form>`;
   $("#quick-form-modal").showModal();
@@ -41,6 +43,7 @@ export async function saveCloudSettings(form) {
       total: Object.fromEntries(["servers", "cores", "memory_mb", "disk_gb"].map((key) => [key, Math.max(0, Math.round(n(fd.get(`total_${key}`))))])),
       public_host: String(fd.get("public_host") || ""),
       ports: { from: n(fd.get("port_from")), to: n(fd.get("port_to")) },
+      connections: n(fd.get("connections")),
     });
     $("#quick-form-modal").close();
     flash("Timely Cloud settings saved.");

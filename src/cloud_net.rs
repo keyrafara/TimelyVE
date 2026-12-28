@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
+use crate::cloud::Networks;
 use crate::guest_dhcp::Service;
 
 const PREFIX: &str = "tcloud";
@@ -108,7 +109,7 @@ fn choose(used: &[u16], routes: &[String]) -> Result<u16, String> {
         .ok_or_else(|| "There is no free network left for a new customer".into())
 }
 
-fn ruleset(nets: &[u16], routes: &[String]) -> String {
+fn ruleset(nets: &[u16], mail: &[String], routes: &[String]) -> String {
     let own: String = nets
         .iter()
         .map(|n| {
@@ -123,6 +124,10 @@ fn ruleset(nets: &[u16], routes: &[String]) -> String {
     // With br_netfilter also what stays on a bridge comes along here.
     let same: String = nets.iter().map(|n| bridge(*n)).map(|b| format!("    iifname \"{b}\" oifname \"{b}\" accept\n")).collect();
     let sources: String = nets.iter().map(|n| format!("    iifname \"{}\" ip saddr != {}/24 drop\n", bridge(*n), address(*n, 0))).collect();
+    // Before what is established, so that closing the port also ends these. An
+    // answer to somebody who asks from port 25 is something else.
+    let others = if mail.is_empty() { String::new() } else { format!("ip saddr != {{ {} }} ", mail.join(", ")) };
+    let port_25 = format!("    {others}tcp dport 25 ct direction original reject with tcp reset\n");
     let masquerade: String = nets.iter().map(|n| format!("    ip saddr {}/24 oifname != \"{PREFIX}*\" masquerade\n", address(*n, 0))).collect();
     let closed = std::iter::once(CLOSED.to_string()).chain(routes.iter().cloned()).collect::<Vec<_>>().join(", ");
     format!(
@@ -131,24 +136,125 @@ fn ruleset(nets: &[u16], routes: &[String]) -> String {
          \x20 chain input {{\n    type filter hook input priority filter - 10; policy accept;\n    iifname \"{PREFIX}*\" jump to_host\n  }}\n\
          \x20 chain to_host {{\n    ct state established,related accept\n{own}    drop\n  }}\n\
          \x20 chain forward {{\n    type filter hook forward priority filter - 10; policy accept;\n{same}    iifname \"{PREFIX}*\" jump going_out\n    oifname \"{PREFIX}*\" jump coming_in\n  }}\n\
-         \x20 chain going_out {{\n    meta nfproto != ipv4 drop\n{sources}    ct state established,related accept\n    ip daddr @closed drop\n    oifname \"{PREFIX}*\" drop\n  }}\n\
+         \x20 chain going_out {{\n    meta nfproto != ipv4 drop\n{sources}{port_25}    ct state established,related accept\n    ip daddr @closed drop\n    oifname \"{PREFIX}*\" drop\n  }}\n\
          \x20 chain coming_in {{\n    ct state established,related accept\n    ct status dnat accept\n    drop\n  }}\n\
          \x20 chain postrouting {{\n    type nat hook postrouting priority srcnat; policy accept;\n{masquerade}  }}\n}}\n"
     )
 }
 
+const LIMITS: &str = "timely_cloud_limits";
+
+/// Connections that the kernel of this host can remember, for all guests and
+/// the host together. When there is no room, nobody gets a new one.
+fn table_size() -> u32 {
+    ["/proc/sys/net/netfilter/nf_conntrack_max", "/proc/sys/net/nf_conntrack_max"].iter().find_map(|p| fs::read_to_string(p).ok()?.trim().parse().ok()).unwrap_or(65536)
+}
+
+/// One server fills a quarter of the table at worst: one sixteenth is open, as
+/// much again may start at once, and what is closed stays for two minutes,
+/// while a sixtieth of the limit may start every second. That is 4096 open
+/// connections with the smallest table of today and 16384 with the usual one.
+fn usual(table: u32) -> u32 {
+    (table / 16).max(256)
+}
+
+/// What an administrator can choose: with more, one server alone fills the table.
+fn most(table: u32) -> u32 {
+    (table / 5).max(256)
+}
+
+/// The limit that is used when none is chosen, and the highest one.
+pub fn connection_limits() -> (u32, u32) {
+    let table = table_size();
+    (usual(table), most(table))
+}
+
+pub fn check_connections(n: u32) -> Result<(), String> {
+    let (_, most) = connection_limits();
+    if n != 0 && !(100..=most).contains(&n) {
+        return Err(format!("Connections per server: choose 100 to {most}, or 0 for the usual limit of this host"));
+    }
+    Ok(())
+}
+
+/// The table is only made anew for another limit: with it goes the memory of
+/// what is open already. It says its limit in the name of a chain.
+fn limits_made_for(n: u32) -> String {
+    format!("v1_{n}")
+}
+
+/// Limits for every server, by its address. What does not leave the network of
+/// a customer, or comes from no address of a server, counts for that network:
+/// there, nobody checks who the sender is.
+fn limits(n: u32) -> String {
+    let (rate, mark) = ((n / 60).max(5), limits_made_for(n));
+    let sets: String = ["address", "bridge"]
+        .iter()
+        .map(|by| {
+            let kind = if *by == "address" { "type ipv4_addr; size 65535" } else { "type ifname; size 4096" };
+            format!("  set open_{by} {{ {kind}; flags dynamic; }}\n  set new_{by} {{ {kind}; flags dynamic; }}\n")
+        })
+        .collect();
+    let chain = |name: &str, by: &str, key: &str| {
+        format!("  chain {name} {{\n    add @open_{by} {{ {key} ct count over {n} }} drop\n    add @new_{by} {{ {key} limit rate over {rate}/second burst {n} packets }} drop\n  }}\n")
+    };
+    let (outgoing, incoming, network) = (chain("outgoing", "address", "ip saddr"), chain("incoming", "address", "ip daddr"), chain("network", "bridge", "iifname"));
+    // Only the first packet of a connection. One without an answer stays "new".
+    format!(
+        "table inet {LIMITS}\ndelete table inet {LIMITS}\ntable inet {LIMITS} {{\n  set servers {{ type ipv4_addr; }}\n{sets}  chain {mark} {{ }}\n{outgoing}{incoming}{network}\
+         \x20 chain forward {{\n    type filter hook forward priority filter - 9; policy accept;\n    ct state != new accept\n    ct status & confirmed != 0 accept\n\
+         \x20   iifname \"{PREFIX}*\" oifname \"{PREFIX}*\" goto network\n    iifname \"{PREFIX}*\" ip saddr != @servers goto network\n    iifname \"{PREFIX}*\" goto outgoing\n\
+         \x20   oifname \"{PREFIX}*\" ip daddr @servers goto incoming\n  }}\n\
+         \x20 chain input {{\n    type filter hook input priority filter - 9; policy accept;\n    iifname \"{PREFIX}*\" ct state new ct status & confirmed == 0 goto network\n  }}\n}}\n"
+    )
+}
+
+fn limited(servers: &[String]) -> String {
+    let add = if servers.is_empty() { String::new() } else { format!("add element inet {LIMITS} servers {{ {} }}\n", servers.join(", ")) };
+    format!("flush set inet {LIMITS} servers\n{add}")
+}
+
+/// Nobody is kept apart by these, so that a host whose kernel does not know them
+/// goes on.
+fn limit(of: &Networks, there: bool) {
+    static DONE: Mutex<Option<(u32, String)>> = Mutex::new(None);
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let n = if of.connections == 0 { usual(table_size()) } else { of.connections };
+    let servers = limited(&of.servers);
+    if there && done.as_ref().is_some_and(|d| *d == (n, servers.clone())) {
+        return;
+    }
+    let made = there && Command::new("nft").args(["list", "chain", "inet", LIMITS, &limits_made_for(n)]).output().is_ok_and(|o| o.status.success());
+    let rules = if made { servers.clone() } else { limits(n) + &servers };
+    let failed = match crate::network::load_nft(&rules) {
+        Ok(()) => {
+            *done = Some((n, servers));
+            String::new()
+        }
+        Err(e) => format!("The connections of servers of Timely Cloud could not be limited: {e}"),
+    };
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !failed.is_empty() && *said != failed {
+        eprintln!("{failed}");
+    }
+    *said = failed;
+}
+
 /// Load the rules if they are not in place, or not for these networks. Returns
 /// whether somebody had taken them away.
-fn protect(nets: &[u16], always: bool) -> Result<bool, String> {
+fn protect(of: &Networks, always: bool) -> Result<bool, String> {
     static DONE: Mutex<String> = Mutex::new(String::new());
-    let rules = ruleset(nets, &host_routes());
+    let rules = ruleset(&of.nets, &of.mail, &host_routes());
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-    let there = || Command::new("nft").args(["list", "table", "inet", "timely_cloud"]).output().is_ok_and(|o| o.status.success());
-    let gone = !done.is_empty() && !there();
+    let tables = Command::new("nft").args(["list", "tables", "inet"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let there = |name: &str| tables.lines().any(|l| l.split_whitespace().last() == Some(name));
+    let gone = !done.is_empty() && !there("timely_cloud");
     if always || *done != rules || gone {
         crate::network::load_nft(&rules).map_err(|e| format!("The rules that keep customers apart could not be loaded: {e}"))?;
         *done = rules;
     }
+    limit(of, there(LIMITS));
     Ok(gone)
 }
 
@@ -164,13 +270,13 @@ fn ip(args: &[&str]) -> Result<(), String> {
 /// Before a server of the network starts: the rules first, then the bridge.
 /// Without the rules there is no network, and the server does not start.
 pub fn ensure(net: u16) -> Result<(), String> {
-    let nets = crate::cloud::networks();
-    if !nets.contains(&net) {
+    let of = crate::cloud::for_rules();
+    if !of.nets.contains(&net) {
         return Err(format!("The network {} belongs to no Timely Cloud customer of this host. Choose another network in the settings of the container", bridge(net)));
     }
     let name = bridge(net);
     let lock = crate::state::lock();
-    protect(&nets, true)?;
+    protect(&of, true)?;
     let new = !exists(net);
     let failed = |e: String| format!("The network of this customer could not be made: {e}");
     if new {
@@ -218,13 +324,14 @@ pub(crate) fn bridges() -> Vec<String> {
 /// Called every few seconds: somebody may have emptied nftables, and the host
 /// may be in another network now.
 pub fn keep() {
-    let nets = crate::cloud::networks();
+    let of = crate::cloud::for_rules();
+    let nets = &of.nets;
     let there: Vec<u16> = fs::read_dir("/sys/class/net").into_iter().flatten().flatten().filter_map(|e| number(&e.file_name().to_string_lossy())).collect();
     if nets.is_empty() && there.is_empty() {
         return;
     }
     let _lock = crate::state::lock();
-    match protect(&nets, false) {
+    match protect(&of, false) {
         Ok(false) => {}
         Ok(true) => {
             println!("The rules that keep customers apart were gone and are loaded again");
@@ -276,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_bridge_without_rules_is_closed() {
-        let rules = ruleset(&[1, 2], &["203.0.113.0/24".into()]);
+        let rules = ruleset(&[1, 2], &[], &["203.0.113.0/24".into()]);
         let chain = |name: &str| rules.split(&format!("chain {name} {{")).nth(1).unwrap().split("  }\n").next().unwrap().to_string();
         assert!(chain("to_host").trim_end().ends_with("drop") && chain("coming_in").trim_end().ends_with("drop"));
         assert!(rules.contains("iifname \"tcloud*\" jump to_host") && rules.contains("203.0.113.0/24"));
@@ -284,5 +391,22 @@ mod tests {
         let out = chain("going_out");
         assert!(out.find("saddr != 10.201.2.0/24 drop").unwrap() < out.find("established").unwrap());
         assert!(!chain("to_host").contains("8006"));
+        // Port 25 is closed before anything is let through, but for some.
+        assert!(out.find("    tcp dport 25 ct direction original reject").unwrap() < out.find("established").unwrap());
+        assert!(ruleset(&[1], &["10.201.1.10".into(), "10.201.1.12".into()], &[]).contains("ip saddr != { 10.201.1.10, 10.201.1.12 } tcp dport 25 ct"));
+    }
+
+    #[test]
+    fn one_server_cannot_fill_the_table() {
+        for table in [65536, 262_144, 1 << 20] {
+            let worst = |n: u32| 2 * n + n / 60 * 120;
+            assert!(worst(usual(table)) <= table / 4 && worst(most(table)) < table, "{table}");
+        }
+        assert_eq!((usual(65536), usual(262_144)), (4096, 16384));
+        assert!(check_connections(0).is_ok() && check_connections(100).is_ok() && check_connections(99).is_err() && check_connections(u32::MAX).is_err());
+        let rules = limits(4096);
+        assert!(rules.contains("chain v1_4096") && rules.contains("ip saddr ct count over 4096") && rules.contains("limit rate over 68/second burst 4096 packets"));
+        // Other servers do not make the counted connections forgotten.
+        assert!(!limited(&["10.201.1.10".into()]).contains("table") && limited(&[]).lines().count() == 1);
     }
 }

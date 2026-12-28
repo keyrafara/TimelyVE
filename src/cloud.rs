@@ -133,6 +133,9 @@ pub struct Server {
     /// Switched off by the website, for example because it was not paid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suspended: bool,
+    /// May reach the mail servers of others. Only an administrator allows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port_25: bool,
     /// Whether it started with the host before it, or its customer, was
     /// suspended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +171,11 @@ impl Backup {
 }
 
 impl Server {
+    /// Made by the website, in the network of its customer.
+    pub fn has_limits(&self) -> bool {
+        self.made_by_cloud && !self.ip.is_empty()
+    }
+
     pub fn guest(&self) -> Option<GuestRef> {
         match self.kind.as_str() {
             "vm" => self.id.parse().ok().map(GuestRef::Vm),
@@ -280,6 +288,9 @@ pub struct Cloud {
     pub public_host: String,
     #[serde(default)]
     pub ports: PortRange,
+    /// Open connections of one server at most. 0: as the host allows it.
+    #[serde(default)]
+    pub connections: u32,
     #[serde(default)]
     kept: Vec<Kept>,
 }
@@ -308,6 +319,7 @@ impl Default for Cloud {
             customers: Vec::new(),
             public_host: String::new(),
             ports: PortRange::default(),
+            connections: 0,
             kept: Vec::new(),
         }
     }
@@ -372,6 +384,7 @@ impl Cloud {
             nightly_tried: 0,
             nightly_problem: String::new(),
             suspended: false,
+            port_25: false,
             started_with_host: None,
         };
         c.servers.push(new.clone());
@@ -401,6 +414,13 @@ impl Cloud {
     fn addresses(&self, net: u16) -> Vec<String> {
         let servers = self.customers.iter().filter(|c| c.net == Some(net)).flat_map(|c| &c.servers).map(|s| s.ip.clone());
         servers.chain(self.kept.iter().filter(|k| k.net == net).map(|k| k.ip.clone())).filter(|ip| !ip.is_empty()).collect()
+    }
+
+    /// Addresses that may reach port 25 of others. What an administrator handed
+    /// over or took back is not a server of the website.
+    fn mail_addresses(&self) -> Vec<String> {
+        let servers = self.customers.iter().flat_map(|c| &c.servers).filter(|s| s.port_25 || !s.made_by_cloud).map(|s| s.ip.clone());
+        servers.chain(self.kept.iter().map(|k| k.ip.clone())).filter(|ip| !ip.is_empty()).collect()
     }
 
     /// `free` finds a number for a customer that has no network yet.
@@ -501,6 +521,7 @@ impl Cloud {
             nightly_tried: 0,
             nightly_problem: String::new(),
             suspended: false,
+            port_25: false,
             started_with_host: None,
         });
         self.kept.retain(|k| kind != "ct" || k.name != id_of(&guest.guest));
@@ -691,6 +712,8 @@ pub struct Settings {
     pub public_host: Option<String>,
     #[serde(default)]
     pub ports: Option<PortRange>,
+    #[serde(default)]
+    pub connections: Option<u32>,
 }
 
 /// A name or an address, without port and path.
@@ -711,6 +734,9 @@ pub fn save_settings(new: Settings) -> Result<(), String> {
     if let Some(ports) = &new.ports {
         ports.check()?;
     }
+    if let Some(n) = new.connections {
+        crate::cloud_net::check_connections(n)?;
+    }
     crate::known::storage(&new.storage)?;
     let images: Vec<String> = new.images.iter().map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect();
     if let Some(bad) = images.iter().find(|i| !valid_image(i)) {
@@ -723,6 +749,7 @@ pub fn save_settings(new: Settings) -> Result<(), String> {
         c.total = new.total;
         c.public_host = host.unwrap_or_else(|| c.public_host.clone());
         c.ports = new.ports.unwrap_or(c.ports);
+        c.connections = new.connections.unwrap_or(c.connections);
         Ok(())
     })
 }
@@ -894,6 +921,36 @@ pub fn edit_server<T>(customer: &str, server: &str, change: impl FnOnce(&mut Ser
     edit(|c| change(c.customer_mut(customer)?.servers.iter_mut().find(|s| s.id == server).ok_or_else(|| format!("Server '{server}' not found"))?))
 }
 
+/// Opens port 25 of others for a server of the website, or closes it.
+pub fn allow_port_25(guest: &GuestRef, on: bool) -> Result<(), String> {
+    edit(|c| {
+        let s = c.customers.iter_mut().flat_map(|c| &mut c.servers).find(|s| s.is(guest) && s.has_limits());
+        s.ok_or("This is no server that the website made")?.port_25 = on;
+        Ok(())
+    })
+}
+
+/// Whether a server of the website may reach port 25 of others. `None` for all
+/// other guests, which nothing limits.
+pub fn port_25(all: &Cloud, guest: &GuestRef) -> Option<bool> {
+    all.customers.iter().flat_map(|c| &c.servers).find(|s| s.is(guest) && s.has_limits()).map(|s| s.port_25)
+}
+
+/// What the rules of the customers' networks follow from.
+pub(crate) struct Networks {
+    pub nets: Vec<u16>,
+    /// Of all servers in them.
+    pub servers: Vec<String>,
+    pub mail: Vec<String>,
+    pub connections: u32,
+}
+
+pub(crate) fn for_rules() -> Networks {
+    let c = load();
+    let nets = c.nets();
+    Networks { servers: nets.iter().flat_map(|n| c.addresses(*n)).collect(), mail: c.mail_addresses(), connections: c.connections, nets }
+}
+
 /// Numbers of all networks that customers have.
 pub fn networks() -> Vec<u16> {
     load().nets()
@@ -996,6 +1053,25 @@ mod tests {
 
     fn bare(id: &str) -> Customer {
         serde_json::from_value(serde_json::json!({ "id": id, "name": "", "suspended": false, "limits": Limits::NONE, "servers": [] })).unwrap()
+    }
+
+    #[test]
+    fn port_25_is_open_for_what_the_website_did_not_make() {
+        let mut c = Cloud { customers: vec![bare("ann")], kept: vec![Kept { name: "old".into(), net: 1, ip: "10.201.1.13".into() }], ..Cloud::default() };
+        c.customers[0].net = Some(1);
+        for (n, made) in [(10, true), (11, true), (12, false)] {
+            let mut s: Server = serde_json::from_str(r#"{"kind":"ct","id":"","label":"","cores":1,"memory_mb":1,"disk_gb":1}"#).unwrap();
+            (s.id, s.ip, s.made_by_cloud) = (format!("ann-{n}"), format!("10.201.1.{n}"), made);
+            c.customers[0].servers.push(s);
+        }
+        let of = |c: &Cloud, id: &str| port_25(c, &GuestRef::Ct(id.into(), None));
+        assert_eq!((of(&c, "ann-10"), of(&c, "ann-12"), of(&c, "old"), of(&c, "web")), (Some(false), None, None, None));
+        assert_eq!(c.mail_addresses(), ["10.201.1.12", "10.201.1.13"]);
+        c.customers[0].servers[1].port_25 = true;
+        assert_eq!((of(&c, "ann-11"), c.mail_addresses().len()), (Some(true), 3));
+        // Made before there were networks: nothing changes for it.
+        c.customers[0].servers[0].ip.clear();
+        assert_eq!(of(&c, "ann-10"), None);
     }
 
     #[test]
