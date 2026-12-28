@@ -140,6 +140,10 @@ pub struct Server {
     /// suspended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_with_host: Option<bool>,
+    /// That is being changed. It is done again when the panel was ended, or the
+    /// change failed, before this was gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settling: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,6 +390,7 @@ impl Cloud {
             suspended: false,
             port_25: false,
             started_with_host: None,
+            settling: false,
         };
         c.servers.push(new.clone());
         Ok(new)
@@ -395,7 +400,7 @@ impl Cloud {
     /// their customer and whether they are.
     fn unsettled(&self) -> Vec<(String, bool, Server)> {
         let all = self.customers.iter().flat_map(|c| c.servers.iter().map(|s| (c.id.clone(), c.suspended || s.suspended, s.clone())));
-        all.filter(|(_, held, s)| !s.making && *held != s.started_with_host.is_some()).collect()
+        all.filter(|(_, held, s)| !s.making && (s.settling || *held != s.started_with_host.is_some())).collect()
     }
 
     /// Bytes of servers that are being made, as far as their disks are not on
@@ -523,6 +528,7 @@ impl Cloud {
             suspended: false,
             port_25: false,
             started_with_host: None,
+            settling: false,
         });
         self.kept.retain(|k| kind != "ct" || k.name != id_of(&guest.guest));
         Ok(())
@@ -774,6 +780,9 @@ fn change_customer(c: &mut Customer, req: CustomerRequest) -> Result<(), String>
         c.name = name.chars().filter(|ch| !ch.is_control()).take(80).collect::<String>().trim().to_string();
     }
     c.suspended = req.suspended.unwrap_or(c.suspended);
+    if req.suspended == Some(true) {
+        c.servers.iter_mut().for_each(|s| s.settling = true);
+    }
     Ok(())
 }
 
@@ -854,6 +863,8 @@ pub fn give_up(customer: &str, server: &str) -> Result<(), String> {
 pub fn suspend(customer: &str, server: &str, on: bool) -> Result<Server, String> {
     edit_server(customer, server, |s| {
         s.suspended = on;
+        // Also when it was so before: a new system may have come in between.
+        s.settling |= on;
         Ok(s.clone())
     })
 }
@@ -873,14 +884,18 @@ pub fn settle_starts(now: impl Fn(&GuestRef) -> Option<bool>, set: impl Fn(&Gues
     let mut failed = Vec::new();
     for (customer, held, s) in load().unsettled() {
         let Some(guest) = s.guest() else { continue };
-        let before = if held { now(&guest) } else { s.started_with_host };
-        let Some(before) = before else { continue };
+        let before = if held { s.started_with_host.or_else(|| now(&guest)) } else { s.started_with_host };
         // Written down first: after a crash it is known what it was.
-        let keep = |v: Option<bool>| edit_server(&customer, &s.id, |s| {
-            s.started_with_host = v;
+        let keep = |v: Option<bool>, settling: bool| edit_server(&customer, &s.id, |s| {
+            (s.started_with_host, s.settling) = (v, settling);
             Ok(())
         });
-        let done = if held { keep(Some(before)).and_then(|()| set(&guest, false)) } else { set(&guest, before).and_then(|()| keep(None)) };
+        let done = match before {
+            Some(_) if held => keep(before, true).and_then(|()| set(&guest, false)).and_then(|()| keep(before, false)),
+            Some(on) => set(&guest, on).and_then(|()| keep(None, false)),
+            None if s.settling && !held => keep(None, false),
+            None => continue,
+        };
         if let Err(e) = done {
             failed.push(format!("{}: {e}", s.id));
         }
@@ -919,6 +934,23 @@ pub fn resized(server: &str, guests: &[Size]) -> Result<(), String> {
 /// Change what is remembered about a server, if this customer still has it.
 pub fn edit_server<T>(customer: &str, server: &str, change: impl FnOnce(&mut Server) -> Result<T, String>) -> Result<T, String> {
     edit(|c| change(c.customer_mut(customer)?.servers.iter_mut().find(|s| s.id == server).ok_or_else(|| format!("Server '{server}' not found"))?))
+}
+
+/// The server has another address in the network of its customer now. Says which
+/// one it had. An address of another server stays with that one.
+pub fn follow_address(name: &str, net: u16, ip: &str) -> Result<Option<String>, String> {
+    let is = |s: &Server| s.kind == "ct" && s.id == name && !s.ip.is_empty() && !s.making;
+    let known = |c: &Cloud| c.customers.iter().filter(|c| c.net == Some(net)).flat_map(|c| &c.servers).any(|s| is(s) && s.ip != ip);
+    if !known(&load()) {
+        return Ok(None);
+    }
+    edit(|c| {
+        if c.addresses(net).iter().any(|a| a == ip) {
+            return Err(format!("{ip} is the address of another server"));
+        }
+        let s = c.customers.iter_mut().flat_map(|c| &mut c.servers).find(|s| is(s));
+        Ok(s.map(|s| std::mem::replace(&mut s.ip, ip.to_string())))
+    })
 }
 
 /// Opens port 25 of others for a server of the website, or closes it.
@@ -1096,6 +1128,14 @@ mod tests {
         all.customer_mut("ann").unwrap().servers[1].started_with_host = Some(false);
         all.customer_mut("ann").unwrap().suspended = false;
         assert_eq!(ids(&all), [("ann-b".to_string(), false)]);
+        // The panel was ended in between, or the website asks again after a new
+        // system: it is done again.
+        all.customer_mut("ann").unwrap().servers[1].started_with_host = None;
+        assert!(ids(&all).is_empty());
+        all.customer_mut("ann").unwrap().servers[0].settling = true;
+        assert_eq!(ids(&all), [("ann-a".to_string(), true)]);
+        change_customer(all.customer_mut("ann").unwrap(), serde_json::from_str(r#"{"id":"ann","suspended":true}"#).unwrap()).unwrap();
+        assert_eq!(ids(&all).len(), 2);
         // Files of before know nothing of this.
         let old: Server = serde_json::from_str(r#"{"kind":"ct","id":"a","label":"a","cores":1,"memory_mb":1,"disk_gb":1}"#).unwrap();
         assert!(!old.suspended && !serde_json::to_string(&old).unwrap().contains("suspended"));

@@ -69,6 +69,8 @@ until settings && package && start; do
   n=$((n + 1))
   pause=$((n * 3))
   [ "$pause" -le 30 ] || pause=30
+  # Some containers never get a network.
+  [ "$n" -le 30 ] || pause=300
   echo "SSH is not there yet, next try in $pause seconds"
   sleep "$pause"
 done

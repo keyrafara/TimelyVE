@@ -652,6 +652,23 @@ pub fn delete_guest_rules(guest_ip: &str) -> Result<DeleteGuestResult, String> {
     Ok(DeleteGuestResult { guest_ip: guest_ip.into(), deleted, external_remaining })
 }
 
+/// The ports of a guest lead to its new address.
+pub fn follow_address(name: &str, before: &str, now: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
+    let mut rules = load_rules();
+    let mut moved = Vec::new();
+    for rule in rules.iter_mut().filter(|r| r.guest_name == name && r.guest_ip == before) {
+        remove_rule_iptables(rule);
+        rule.guest_ip = now.to_string();
+        moved.push(rule.clone());
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    save_rules(&rules)?;
+    moved.iter().filter(|r| r.enabled).try_for_each(apply_rule)
+}
+
 /// Guest-delete hook: remove managed forwards belonging to a deleted
 /// guest, matched by name or IP. External/legacy rules stay untouched.
 pub fn delete_rules_for_guest(name: &str, guest_ip: &str) -> usize {
