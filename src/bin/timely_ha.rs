@@ -23,15 +23,31 @@ async fn main() {
         loop {
             interval.tick().await;
             timely_core::moving::settle().await;
-            run_due_schedules().await;
             run_alert_watchdog().await;
-            run_due_pbs_jobs().await;
-            run_due_replications().await;
             if let Some(cl) = load_cluster() {
                 if cl.nodes.len() > 1 {
                     let _ = sync_cluster_configs().await;
                 }
             }
+        }
+    });
+    // These can take hours, which the others do not wait for.
+    tokio::spawn(async {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            run_due_schedules().await;
+            run_due_pbs_jobs().await;
+            timely_core::restore_test::run_due().await;
+        }
+    });
+    tokio::spawn(async {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            run_due_replications().await;
         }
     });
     timely_core::ha::run().await;

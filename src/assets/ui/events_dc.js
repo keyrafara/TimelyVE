@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230k";
-import { renderContextNav } from "./tree.js?v=20261230k";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230l";
+import { renderContextNav } from "./tree.js?v=20261230l";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -60,6 +60,14 @@ export async function handleDcClick(e, ctx) {
           state.lastRecoveryCodes = [];
         }
         flash(enable_totp ? `TOTP enabled for ${uname}.` : `TOTP disabled for ${uname}.`);
+        await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
+      return true;
+    }
+    if (e.target.closest("[data-restore-test-run]")) {
+      try {
+        await api("/backups/restore-tests/run", "POST", {});
+        flash("The restore test has begun. Its result is in the task log and here.");
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
@@ -910,6 +918,27 @@ export async function handleDcSubmit(e, formId, ctx) {
         keep_monthly: Number(fd.get("keep_monthly") || 0),
       };
       renderMain();
+      return true;
+    }
+    if (formId === "restore-tests-form") {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const number = (name) => Number(fd.get(name) || 0);
+      try {
+        const saved = await api("/backups/restore-tests", "PUT", {
+          enabled: fd.get("enabled") === "1",
+          interval_hours: number("interval_hours"),
+          start_time: String(fd.get("start_time") || "").trim(),
+          storage: String(fd.get("storage")),
+          target_storage: String(fd.get("target_storage")),
+          guests: String(fd.get("guests") || "").split(",").map((g) => g.trim()).filter(Boolean),
+          guests_per_run: number("guests_per_run"),
+          wait_seconds: number("wait_seconds"),
+          speed_limit_mbps: number("speed_limit_mbps"),
+        });
+        state.restoreTests = { ...state.restoreTests, settings: saved.data };
+        flash("Restore tests saved."); await refreshAll();
+      } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
     if (formId === "dc-options-form") {

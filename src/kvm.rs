@@ -2319,14 +2319,18 @@ pub fn guest_id_in_use(id: u32) -> Option<String> {
 /// A disk of a VM whose config is gone. The ID looks free, but a new VM would
 /// overwrite the disk.
 pub fn disk_without_vm(id: u32) -> Option<PathBuf> {
+    disks_without_vm(id).into_iter().next()
+}
+
+pub fn disks_without_vm(id: u32) -> Vec<PathBuf> {
     if vm_config_path(id).exists() {
-        return None;
+        return Vec::new();
     }
     let own = format!("vm-{id}.qcow2");
     let extra = format!("vm-{id}-disk-");
-    vm_image_dirs().iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).find(|p| {
+    vm_image_dirs().iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| {
         p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == own || n.starts_with(&extra))
-    })
+    }).collect()
 }
 
 fn vm_image_dirs() -> Vec<PathBuf> {
@@ -3241,7 +3245,10 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
             "-netdev", "user,id=net0",
             "-device", &format!("{nic_dev},netdev=net0,mac={mac0}"),
         ]);
-    } else if net_mode != "none" {
+    } else if net_mode == "none" {
+        // Without it QEMU adds a network of its own.
+        cmd.args(["-nic", "none"]);
+    } else {
         let tap0 = format!("tap{id}i0");
         if setup_vm_tap(&tap0, &cfg.bridge, cfg.vlan) {
             if cfg.net0_rate_mbps > 0 {

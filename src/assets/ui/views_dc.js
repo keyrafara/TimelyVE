@@ -1,7 +1,36 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230k";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230k";
-import { renderPools, renderRoles } from "./access.js?v=20261230k";
-import { renderApiDoc } from "./api_doc.js?v=20261230k";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230l";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230l";
+import { renderPools, renderRoles } from "./access.js?v=20261230l";
+import { renderApiDoc } from "./api_doc.js?v=20261230l";
+
+/// Whether backups can be restored and started, tried on a schedule.
+function restoreTests() {
+  const { settings: s, results } = state.restoreTests || {};
+  if (!s) return "";
+  const pools = state.pools.length ? state.pools : [{ id: "local" }];
+  const storage = (name, chosen) => `<select name="${name}">${pools.map((p) => `<option value="${esc(p.id)}" ${p.id === chosen ? "selected" : ""}>${esc(p.id)}</option>`).join("")}</select>`;
+  const number = (label, name, min, max) => `<div class="field-group" style="margin:0;"><label>${label}</label><input name="${name}" type="number" min="${min}" max="${max}" value="${Number(s[name])}" style="width:94px;" /></div>`;
+  const rows = Object.entries(results?.guests || {}).sort((a, b) => b[1].at - a[1].at);
+  return `<section class="panel">
+          <div class="panel-head"><h2>Restore Tests</h2><span class="helper-text" style="margin:0;">Whether backups can be restored and started</span></div>
+          <form id="restore-tests-form" class="field-row" style="margin-bottom:8px;align-items:end;">
+            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="enabled" value="1" ${s.enabled ? "checked" : ""} /> Enabled</label>
+            ${number("Every (hours)", "interval_hours", 1, 8760)}
+            <div class="field-group" style="margin:0;"><label>Start Time</label><input name="start_time" value="${esc(s.start_time)}" placeholder="02:00" style="width:76px;" /></div>
+            <div class="field-group" style="margin:0;"><label>Backups from</label>${storage("storage", s.storage)}</div>
+            <div class="field-group" style="margin:0;"><label>Temporary disks on</label>${storage("target_storage", s.target_storage)}</div>
+            <div class="field-group" style="margin:0;"><label>Guests (empty = all)</label><input name="guests" value="${esc(s.guests.join(", "))}" placeholder="vm:100, ct:web" /></div>
+            ${number("Guests each time", "guests_per_run", 1, 1000)}
+            ${number("Time to start (s)", "wait_seconds", 30, 3600)}
+            ${number("Speed limit (MB/s, 0 = none)", "speed_limit_mbps", 0, 100000)}
+            <button type="submit" class="btn-primary">Save</button>
+            <button type="button" class="btn-secondary" data-restore-test-run>Test Now</button>
+          </form>
+          <p class="helper-text">The newest backup of a guest is restored as a temporary guest without a network, started, and removed again. The original is not touched. If that fails, a notification is sent. Guests that were tried longest ago come first.</p>
+          <div class="table-wrap"><table><thead><tr><th>Guest</th><th>Archive</th><th>Date</th><th>Result</th></tr></thead>
+          <tbody>${rows.map(([guest, r]) => `<tr><td><code>${esc(guest)}</code></td><td><code>${esc(r.archive)}</code></td><td>${formatDateTime(r.at)}</td><td><span class="status-tag status-${r.ok ? "running" : "stopped"}">${r.ok ? "ok" : "failed"}</span> <span class="helper-text">${esc(r.text)}</span></td></tr>`).join("") || `<tr><td colspan="4">Nothing was tried yet.</td></tr>`}</tbody></table></div>
+        </section>`;
+}
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -362,6 +391,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="table-wrap"><table><thead><tr><th>ID</th><th>Node / Target</th><th>Pool / Comp / Mode</th><th>Schedule</th><th>Retention (GFS)</th><th>Last Result</th><th>Actions</th></tr></thead>
           <tbody>${state.schedules.map((s) => `<tr><td>${s.id}</td><td><code>${esc(s.node || "all")}</code> · ${esc(s.selection_mode || "include")}: ${s.pool ? `pool ${esc(s.pool)}` : (s.vmid ? `VM ${s.vmid}` : (s.ct_name ? `CT ${esc(s.ct_name)}` : esc(s.target_type || "all")))}</td><td><code>${esc(s.target_storage || "local")}</code> (${esc(s.compression || "zstd")}, ${esc(s.mode || "snapshot")})</td><td>Every ${s.interval_hours}h${s.start_time ? ` @ ${esc(s.start_time)}` : ""}${s.speed_limit_mbps ? `<br><code>${s.speed_limit_mbps} MB/s</code>` : ""}</td><td>last=${s.keep_last || 5}${s.keep_daily ? ` d=${s.keep_daily}` : ""}${s.keep_weekly ? ` w=${s.keep_weekly}` : ""}${s.keep_monthly ? ` m=${s.keep_monthly}` : ""}${s.keep_yearly ? ` y=${s.keep_yearly}` : ""}</td><td>${s.last_status === "failed" ? `<span class="status-tag status-stopped">failed</span> ${s.last_attempt ? formatTime(s.last_attempt) : ""}<br><span class="helper-text">${esc(s.last_error || "")}</span>` : (s.last_status === "ok" ? `<span class="status-tag status-running">ok</span> ${formatTime(s.last_success || s.last_run)}${(s.last_created || []).length ? `<br><span class="helper-text">${esc(s.last_created.join(", "))}</span>` : ""}` : (s.last_run ? formatTime(s.last_run) : "Pending"))}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-sched-run="${s.id}">Run Now</button><button type="button" class="btn-danger btn-xs" data-sched-del="${s.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="7">No backup schedules configured.</td></tr>`}</tbody></table></div>
         </section>
+        ${restoreTests()}
         <section class="panel">
           <div class="panel-head"><h2>GFS Prune Simulator</h2><span class="helper-text" style="margin:0;">Preview which backups are kept vs pruned</span></div>
           <form id="prune-sim-form" class="field-row" style="margin-bottom:10px;align-items:end;">

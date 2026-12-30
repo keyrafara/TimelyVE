@@ -554,6 +554,20 @@ pub async fn create_vm_backup_in(
 /// How long a copy by QEMU may stand still before it is given up.
 const COPY_STALLED: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// What a VM has read from its disks since it was started.
+pub(crate) async fn bytes_read_by_vm(id: u32) -> Result<u64, String> {
+    #[cfg(unix)]
+    {
+        let stats = ask_qemu(id, serde_json::json!({ "execute": "query-blockstats" })).await?;
+        Ok(stats.as_array().into_iter().flatten().filter_map(|d| d["stats"]["rd_bytes"].as_u64()).sum())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        Err("only on Linux".into())
+    }
+}
+
 /// Copies by QEMU have these names, one for each disk.
 const COPY_JOB: &str = "timely-copy-";
 
@@ -946,7 +960,7 @@ pub async fn create_vm_backup_opts(
 
     let ts = now_secs();
     let (flag, ext) = if compression == "gzip" { ("-z", "tar.gz") } else { ("--zstd", "tar.zst") };
-    let archive_name = format!("timely-backup-vm-{id}-{ts}.{ext}");
+    let archive_name = free_name(&bdir, ts, |ts| format!("timely-backup-vm-{id}-{ts}.{ext}"));
     let archive_path = bdir.join(&archive_name);
 
     let stage = WorkDir::new(&format!("timely-bak-vm-{id}"))?;
@@ -1057,6 +1071,13 @@ async fn mount_image_for_backup(image: &str, rel: &str) -> Result<MountedVolume,
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The first of these names that no backup has. Two small ones can be made in
+/// the same second, and the second must not replace the first.
+fn free_name(dir: &Path, ts: u64, name: impl Fn(u64) -> String) -> String {
+    let taken = |ts: &u64| dir.join(name(*ts)).exists() || dir.join(format!("{}.enc", name(*ts))).exists();
+    name((ts..).find(|ts| !taken(ts)).unwrap_or(ts))
 }
 
 /// Kernel and runtime directories left out of a live container backup, unless
@@ -1269,7 +1290,7 @@ pub async fn create_ct_backup_opts(
     let ts = now_secs();
     let (flag, ext) = if compression == "gzip" { ("-z", "tar.gz") } else { ("--zstd", "tar.zst") };
     // Proxmox-compatible vzdump-lxc archive format (includes .raw disk contents + mpN + etc/vzdump/pct.conf)
-    let archive_name = format!("vzdump-lxc-{clean}-{ts}.{ext}");
+    let archive_name = free_name(&bdir, ts, |ts| format!("vzdump-lxc-{clean}-{ts}.{ext}"));
     let archive_path = bdir.join(&archive_name);
 
     let meta_stage = WorkDir::new(&format!("timely-ctbak-{clean}"))?;
@@ -1368,6 +1389,9 @@ pub struct RestoreOptions {
     /// MB/s, 0 for that of the host.
     #[serde(default)]
     pub speed_limit_mbps: u64,
+    /// Without a network or anything else of this host; see `restore_test`.
+    #[serde(skip)]
+    pub alone: bool,
     /// Restore on behalf of an Administrator. Never read from a request; the
     /// caller sets it after checking the role.
     #[serde(skip)]
@@ -1650,6 +1674,10 @@ async fn restore_vm_archive(
     cfg.vnc_port = before.as_ref().map_or_else(|| crate::kvm::allocate_vnc_port(new_id), |b| b.vnc_port);
     if new_id != orig_id {
         crate::kvm::own_addresses(&mut cfg, crate::kvm::guest_id_in_use(orig_id).is_some());
+    }
+
+    if opts.alone {
+        crate::restore_test::make_vm_alone(&mut cfg);
     }
 
     // Volumes named in the archive are only trusted when an Administrator
@@ -2227,6 +2255,9 @@ async fn unpack_ct_archive(
     }
     if crate::quota::limits_memory(&crate::forget::GuestRef::Ct(ct_name.to_string(), None)) {
         cfg = crate::quota::with_swap_limit(cfg);
+    }
+    if opts.alone {
+        cfg = crate::restore_test::alone_ct(&cfg, ct_name);
     }
     crate::state::save_text(ct_dir.join("config"), &cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
 
@@ -3088,6 +3119,7 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| c.name)
+                .filter(|name| !name.starts_with(crate::restore_test::NAME))
                 .collect(),
         };
         for ct in ct_targets {
@@ -3144,6 +3176,7 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
             _ => list_vms()
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|v| !v.config.name.starts_with(crate::restore_test::NAME))
                 .map(|v| v.config.id)
                 .collect(),
         };
@@ -4358,6 +4391,18 @@ mod tests {
         assert!(read_from_archive(&archive, "-z", "exact", 999).await.unwrap_err().contains("larger"));
         assert!(read_from_archive(&archive, "-z", "large", 1000).await.unwrap_err().contains("larger"));
         assert!(!read_from_archive(&archive, "-z", "missing", 1000).await.unwrap_err().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_in_the_same_second_gets_another_name() {
+        let dir = std::env::temp_dir().join(format!("timely-free-name-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let name = |ts: u64| format!("b-{ts}.tar.zst");
+        assert_eq!(free_name(&dir, 7, name), "b-7.tar.zst");
+        fs::write(dir.join("b-7.tar.zst"), "").unwrap();
+        fs::write(dir.join("b-8.tar.zst.enc"), "").unwrap();
+        assert_eq!(free_name(&dir, 7, name), "b-9.tar.zst");
         let _ = fs::remove_dir_all(&dir);
     }
 
