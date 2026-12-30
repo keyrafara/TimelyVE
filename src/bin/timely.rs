@@ -24,6 +24,21 @@ use timely_core::raid::list_disks_detailed;
 use timely_core::storage_pools::{ensure_remote_pools_mounted, list_pools};
 use timely_core::telemetry::collect_telemetry;
 
+fn pace(args: &[String]) -> ExitCode {
+    let limit = args.first().and_then(|n| n.parse().ok()).map(timely_core::speed::Limit);
+    let (Some(limit), Some(program)) = (limit, args.get(1)) else {
+        eprintln!("Usage: timely pace <bytes per second> <program> [args]");
+        return ExitCode::FAILURE;
+    };
+    match timely_core::speed::run_paced(limit, program, &args[2..]) {
+        Ok(status) => ExitCode::from(status.code().map_or(1, |c| c.clamp(0, 255) as u8)),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -61,6 +76,8 @@ async fn main() -> ExitCode {
         "ct" => handle_ct(&args[1..]).await,
         "storage" => handle_storage(&args[1..]),
         "backup" => handle_backup(&args[1..]).await,
+        // For the other programs of a backup; see src/speed.rs.
+        "pace" => return pace(&args[1..]),
         "cluster" => {
             if args.get(1).map(String::as_str) == Some("apply-synced") {
                 let mounts = timely_core::shared_files::apply();
@@ -227,6 +244,10 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             println!("Exported NBD drives on VM {id} port {port}");
             Ok(())
         }
+        Some("machine-types") => {
+            println!("{}", timely_core::kvm::list_qemu_machine_types().join(" "));
+            Ok(())
+        }
         Some("id-free") => match timely_core::kvm::local_guest_with_id(parse_id(args.get(1))?) {
             Some(owner) => Err(format!("the ID is already used by {owner}")),
             None => Ok(()),
@@ -242,10 +263,6 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             let id = parse_id(args.get(1))?;
             qmp_nbd_stop(id).await?;
             println!("Stopped NBD server on VM {id}");
-            Ok(())
-        }
-        Some("machine-types") => {
-            println!("{}", timely_core::kvm::list_qemu_machine_types().join(" "));
             Ok(())
         }
         Some("hotplug") => {

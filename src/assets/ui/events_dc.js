@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230j";
-import { renderContextNav } from "./tree.js?v=20261230j";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230k";
+import { renderContextNav } from "./tree.js?v=20261230k";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -860,6 +860,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           compression: String(fd.get("compression") || "zstd"),
           mode: String(fd.get("mode") || "snapshot"),
           start_time: String(fd.get("start_time") || "").trim(),
+          speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0),
           interval_hours: Number(fd.get("interval_hours") || 24),
           keep_last: Number(fd.get("keep_last") || 5),
           keep_daily: Number(fd.get("keep_daily") || 0),
@@ -921,6 +922,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           console: String(fd.get("console") || "novnc"),
           migration_type: String(fd.get("migration_type") || "secure"),
           migration_network: String(fd.get("migration_network") || "").trim(),
+          speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0),
           mac_prefix: String(fd.get("mac_prefix") || "52:54:00").trim(),
           max_workers: Number(fd.get("max_workers") || 4),
           next_id_min: Number(fd.get("next_id_min") || 100),

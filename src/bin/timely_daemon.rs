@@ -23,6 +23,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use timely_core::speed;
 use timely_core::auth::{
     add_acl, add_webauthn_cred, can_access_object, can_audit_host, matching_user_acls, session_acl_principal, constant_time_eq, create_token, create_user,
     delete_acl, delete_group, delete_resource_pool, delete_token, delete_user,
@@ -246,6 +247,9 @@ struct ResizeCtRequest {
 struct MigrateVmRequest {
     target_node: String,
     online: Option<bool>,
+    /// MB/s, 0 for that of the host.
+    #[serde(default)]
+    speed_limit_mbps: u64,
 }
 
 #[derive(Deserialize)]
@@ -349,6 +353,9 @@ struct BackupOptsQuery {
     storage: Option<String>,
     compression: Option<String>,
     mode: Option<String>,
+    /// MB/s, 0 for that of the host.
+    #[serde(default)]
+    speed_limit_mbps: u64,
 }
 
 #[derive(Deserialize)]
@@ -3978,6 +3985,7 @@ async fn api_backup_vm(
     Path(id): Path<u32>,
     Query(q): Query<BackupOptsQuery>,
 ) -> impl IntoResponse {
+    if let Err(e) = speed::check(q.speed_limit_mbps) { return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(); }
     let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Backup").await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
@@ -4001,6 +4009,7 @@ async fn api_backup_vm(
     };
     let tasks = state.tasks.clone();
     let tid = tasks.start("backup", &format!("vm-{id}")).await;
+    let limit = q.speed_limit_mbps;
     let st = q.storage;
     let comp = q.compression.unwrap_or_else(|| "zstd".into());
     let tid_ret = tid.clone();
@@ -4008,7 +4017,8 @@ async fn api_backup_vm(
     let tasks_h = tasks.clone();
     let jh = tokio::spawn(async move {
         let _lock = lock;
-        match async { encrypt_new_backup(st.as_deref(), create_vm_backup_opts(id, st.as_deref(), &comp, &mode).await?).await }.await {
+        let work = async { encrypt_new_backup(st.as_deref(), create_vm_backup_opts(id, st.as_deref(), &comp, &mode).await?).await };
+        match speed::job(limit, work).await {
             Ok(archive) => tasks.finish(&tid, true, format!("Created {archive} ({mode})")).await,
             Err(e) => tasks.finish(&tid, false, e).await,
         }
@@ -5208,7 +5218,8 @@ async fn api_migrate_vm(
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Migrate").await {
         return e.into_response();
     }
-    let res = migrate_vm_to_peer(id, &req.target_node, req.online.unwrap_or(false)).await;
+    if let Err(e) = speed::check(req.speed_limit_mbps) { return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(); }
+    let res = speed::job(req.speed_limit_mbps, migrate_vm_to_peer(id, &req.target_node, req.online.unwrap_or(false))).await;
     state
         .tasks
         .record_instant("vm-migrate", &format!("vm/{id}->{}", req.target_node), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
@@ -6117,6 +6128,7 @@ async fn api_backup_ct(
     Path(name): Path<String>,
     Query(q): Query<BackupOptsQuery>,
 ) -> impl IntoResponse {
+    if let Err(e) = speed::check(q.speed_limit_mbps) { return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(); }
     let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Backup").await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
@@ -6147,12 +6159,12 @@ async fn api_backup_ct(
     if was_running {
         let _ = container_action(&name, "stop");
     }
-    let res = create_ct_backup_opts(&name, q.storage.as_deref(), &comp, &mode).await;
+    let res = speed::job(q.speed_limit_mbps, create_ct_backup_opts(&name, q.storage.as_deref(), &comp, &mode)).await;
     if was_running {
         let _ = container_action(&name, "start");
     }
     let res = match res {
-        Ok(archive) => encrypt_new_backup(q.storage.as_deref(), archive).await,
+        Ok(archive) => speed::job(q.speed_limit_mbps, encrypt_new_backup(q.storage.as_deref(), archive)).await,
         e => e,
     };
     state
@@ -6947,7 +6959,8 @@ async fn api_migrate_ct(State(state): State<AppState>, headers: HeaderMap, Path(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let res = migrate_ct_to_peer(&name, &req.target_node, req.online.unwrap_or(true)).await;
+    if let Err(e) = speed::check(req.speed_limit_mbps) { return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(); }
+    let res = speed::job(req.speed_limit_mbps, migrate_ct_to_peer(&name, &req.target_node, req.online.unwrap_or(true))).await;
     state.tasks.record_instant("ct-migrate", &format!("{name}->{}", req.target_node), &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
     record_audit(&info.username, "ct-migrate", &name, res.is_ok(), &req.target_node);
     match res {

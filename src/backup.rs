@@ -7,6 +7,7 @@ use crate::kvm::{
     ensure_dirs, get_vm_config, list_vms, qga_fsfreeze, vm_config_path, vm_disk_path_for, DATA_ROOT,
 };
 use crate::workdir::{MountedVolume, RemoveOnDrop, WorkDir};
+use crate::speed::Limit;
 use crate::storage::sanitize_filename;
 
 const SCHEDULES_FILE: &str = "/etc/timely/backup-schedules.json";
@@ -48,6 +49,9 @@ pub struct BackupSchedule {
     pub mode: String,
     #[serde(default)]
     pub start_time: String,
+    /// 0 for that of the host.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed_limit_mbps: u64,
     pub enabled: bool,
     /// Unix time of the last *successful* run (0 = never). Failure does not
     /// advance this, so a broken job stays visibly overdue instead of
@@ -64,6 +68,10 @@ pub struct BackupSchedule {
     pub last_error: String,
     #[serde(default)]
     pub last_created: Vec<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 fn default_sel_mode() -> String {
@@ -111,6 +119,9 @@ pub struct AddScheduleRequest {
     pub mode: Option<String>,
     #[serde(default)]
     pub start_time: Option<String>,
+    /// MB/s for this job, 0 for that of the host.
+    #[serde(default)]
+    pub speed_limit_mbps: Option<u64>,
     pub enabled: Option<bool>,
 }
 
@@ -370,46 +381,56 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.finalize_hex()
 }
 
-fn sha256_file_hex(path: &Path) -> Result<String, String> {
+fn sha256_file_hex(path: &Path, limit: Limit) -> Result<String, String> {
     use std::io::Read;
     let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
     let mut chunk = [0u8; 128 * 1024];
+    let mut pace = limit.pace();
     loop {
         let n = f.read(&mut chunk).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
         h.update(&chunk[..n]);
+        pace.did(n);
     }
     Ok(h.finalize_hex())
 }
 
 /// Record `<name>.sha256` next to a freshly created/uploaded archive.
-pub fn write_checksum_sidecar_in_dir(dir: &Path, name: &str) -> Result<String, String> {
+pub fn write_checksum_sidecar_in_dir(dir: &Path, name: &str, limit: Limit) -> Result<String, String> {
     let clean = sanitize_filename(name)?;
     let path = dir.join(&clean);
     if !path.is_file() {
         return Err(format!("Backup '{clean}' not found"));
     }
-    let hex = sha256_file_hex(&path)?;
+    let hex = sha256_file_hex(&path, limit)?;
     crate::state::save_text(dir.join(format!("{clean}.sha256")), &format!("{hex}  {clean}\n"))
         .map_err(|e| format!("write checksum sidecar failed: {e}"))?;
     Ok(hex)
 }
 
 pub fn write_checksum_sidecar_in(storage: Option<&str>, name: &str) -> Result<String, String> {
-    write_checksum_sidecar_in_dir(&backups_dir_for(storage), name)
+    write_checksum_sidecar_in_dir(&backups_dir_for(storage), name, Limit(0))
 }
 
 /// Full archive-integrity probe: stream the whole archive through its
 /// decompressor / tar listing so truncation and bit-rot surface here,
 /// not during a real restore. `.enc` archives can only be checksum-
 /// verified without the encryption key.
-fn archive_integrity_ok(path: &Path, name: &str) -> Result<(), String> {
+fn archive_integrity_ok(path: &Path, name: &str, limit: Limit) -> Result<(), String> {
     let p = path.to_string_lossy().to_string();
     let run = |bin: &str, args: &[&str]| -> Result<(), String> {
-        let out = std::process::Command::new(bin)
+        // tar slows down what it unpacks, the others read it from here.
+        let mut command = std::process::Command::new(bin);
+        if limit.0 > 0 && bin != "tar" {
+            let input = fs::File::open(path).map_err(|e| e.to_string())?;
+            command = std::process::Command::new("timely");
+            command.args(["pace", &limit.0.to_string(), bin]).stdin(input);
+        }
+        let args = if limit.0 > 0 && bin != "tar" { &args[..args.len() - 1] } else { args };
+        let out = command
             .args(args)
             .stdout(std::process::Stdio::null())
             .output()
@@ -428,7 +449,9 @@ fn archive_integrity_ok(path: &Path, name: &str) -> Result<(), String> {
     }
     if name.ends_with(".tar.zst") || name.ends_with(".tar.gz") || name.ends_with(".tar.xz") {
         // `tar -tf` auto-detects compression and reads every member header.
-        return run("tar", &["-tf", &p]);
+        let unpack = limit.tar_unpack(path).unwrap_or_default();
+        let args: Vec<&str> = unpack.iter().map(String::as_str).chain(["-tf", &p]).collect();
+        return run("tar", &args);
     }
     if name.ends_with(".vma.zst") {
         return run("zstd", &["-t", "-q", &p]);
@@ -455,7 +478,7 @@ fn archive_integrity_ok(path: &Path, name: &str) -> Result<(), String> {
 /// integrity pass. The result is persisted to `<name>.verify.json`.
 /// Returns Err only when the backup does not exist; a corrupt archive
 /// is Ok(report) with `ok == false`.
-fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> {
+fn verify_backup_in_dir(dir: &Path, name: &str, limit: Limit) -> Result<VerifyReport, String> {
     let clean = sanitize_filename(name)?;
     let path = dir.join(&clean);
     if !path.is_file() {
@@ -475,7 +498,7 @@ fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> 
         baseline_created: false,
         error: String::new(),
     };
-    match sha256_file_hex(&path) {
+    match sha256_file_hex(&path, limit) {
         Ok(hex) => {
             report.sha256 = hex.clone();
             if let Some(exp) = &expected {
@@ -484,7 +507,7 @@ fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> 
                 }
             }
             if report.error.is_empty() {
-                if let Err(e) = archive_integrity_ok(&path, &clean) {
+                if let Err(e) = archive_integrity_ok(&path, &clean, limit) {
                     report.error = e;
                 }
             }
@@ -510,7 +533,8 @@ fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> 
 pub async fn verify_backup_in(storage: Option<&str>, name: &str) -> Result<VerifyReport, String> {
     let dir = backups_dir_for(storage);
     let name = name.to_string();
-    tokio::task::spawn_blocking(move || verify_backup_in_dir(&dir, &name))
+    let limit = crate::speed::now();
+    tokio::task::spawn_blocking(move || verify_backup_in_dir(&dir, &name, limit))
         .await
         .map_err(|e| format!("verify task failed: {e}"))?
 }
@@ -527,121 +551,131 @@ pub async fn create_vm_backup_in(
     create_vm_backup_opts(id, target_storage, compression, "snapshot").await
 }
 
-async fn qmp_run_drive_backup(id: u32, dev_id: &str, dst_path: &Path) -> Result<(), String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (id, dev_id, dst_path);
-        return Err("Live QMP backup requires Linux".into());
-    }
-    #[cfg(unix)]
-    {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+/// How long a copy by QEMU may stand still before it is given up.
+const COPY_STALLED: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Copies by QEMU have these names, one for each disk.
+const COPY_JOB: &str = "timely-copy-";
+
+#[cfg(unix)]
+async fn ask_qemu(id: u32, command: serde_json::Value) -> Result<serde_json::Value, String> {
+    use tokio::io::AsyncWriteExt;
+    // A connection for each question: QEMU serves one at a time, and a copy
+    // can take hours.
     let mut reader = crate::kvm::qmp_connect_handshake(id).await?;
-    let qmp_cmd = serde_json::json!({
-        "execute": "drive-backup",
-        "arguments": {
-            "device": dev_id,
-            "target": dst_path.to_string_lossy(),
+    reader.get_mut().write_all(format!("{command}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(60)).await
+}
+
+#[cfg(unix)]
+async fn copy_jobs(id: u32) -> Result<Vec<serde_json::Value>, String> {
+    let jobs = ask_qemu(id, serde_json::json!({ "execute": "query-jobs" })).await?;
+    let mut jobs = jobs.as_array().cloned().unwrap_or_default();
+    let number = |j: &serde_json::Value| j["id"].as_str().and_then(|name| name.strip_prefix(COPY_JOB)?.parse::<usize>().ok());
+    jobs.retain(|j| number(j).is_some());
+    jobs.sort_by_key(number);
+    Ok(jobs)
+}
+
+/// End all copies of this guest, also those of a backup that was killed.
+async fn end_live_copies(id: u32) {
+    #[cfg(unix)]
+    for _ in 0..60 {
+        let Ok(jobs) = copy_jobs(id).await else { return };
+        if jobs.is_empty() {
+            return;
+        }
+        for job in &jobs {
+            let end = if job["status"] == "concluded" { "job-dismiss" } else { "job-cancel" };
+            let _ = ask_qemu(id, serde_json::json!({ "execute": end, "arguments": { "id": job["id"] } })).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    #[cfg(not(unix))]
+    let _ = id;
+}
+
+/// Have QEMU begin a copy of all these disks as they are at one moment.
+#[cfg(unix)]
+async fn begin_live_copy(id: u32, disks: &[DiskCopy], limit: Limit) -> Result<(), String> {
+    let copy = |(n, disk): (usize, &DiskCopy)| {
+        serde_json::json!({ "type": "drive-backup", "data": {
+            "job-id": format!("{COPY_JOB}{n}"),
+            "device": disk.drive_id,
+            "target": disk.target.to_string_lossy(),
             "sync": "full",
-            "format": "qcow2"
-        }
-    });
-    reader
-        .get_mut()
-        .write_all(format!("{qmp_cmd}\n").as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    let _ = reader.get_mut().flush().await;
+            "format": "qcow2",
+            "speed": limit.0,
+            "auto-dismiss": false
+        } })
+    };
+    let actions: Vec<serde_json::Value> = disks.iter().enumerate().map(copy).collect();
+    ask_qemu(id, serde_json::json!({ "execute": "transaction", "arguments": { "actions": actions } })).await.map(|_| ())
+}
 
-    // Wait for drive-backup command reply within 15s (fail fast on error; skip interim events)
-    let mut completed = false;
-    let ack_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut line = String::new();
-    let mut got_ack = false;
-    while tokio::time::Instant::now() < ack_deadline {
-        line.clear();
-        let rem = ack_deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
-            Ok(Ok(0)) => return Err("QMP connection closed during drive-backup".into()),
-            Ok(Ok(_)) => {
-                if line.contains("BLOCK_JOB_COMPLETED") {
-                    completed = true;
-                } else if line.contains("BLOCK_JOB_ERROR") || line.contains("BLOCK_JOB_CANCELLED") {
-                    return Err(format!("QMP drive-backup aborted for {dev_id}: {}", line.trim()));
-                }
-                if let Some(res) = crate::kvm::classify_qmp_reply_line(&line) {
-                    res.map_err(|e| format!("QMP drive-backup error for {dev_id}: {e}"))?;
-                    got_ack = true;
-                    break;
-                }
-            }
-            Ok(Err(e)) => return Err(format!("QMP read failed: {e}")),
-            Err(_) => break,
-        }
-    }
-    if !got_ack {
-        return Err(format!("QMP drive-backup reply timed out for {dev_id}"));
-    }
-    if completed {
-        return if dst_path.exists() {
-            Ok(())
-        } else {
-            Err(format!("QMP drive-backup completed without output file for {dev_id}"))
-        };
-    }
+/// The parts of a disk that hold data: where they begin and how long they are.
+async fn data_of(disk: &DiskCopy) -> Vec<(u64, u64)> {
+    let out = tokio::process::Command::new("qemu-img").args(["map", "-U", "--output=json", "-f", disk.format, &disk.source]).output().await;
+    let parts: Vec<serde_json::Value> = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+    let data = parts.iter().filter(|p| p["data"] == true);
+    data.filter_map(|p| Some((p["start"].as_u64()?, p["length"].as_u64()?))).collect()
+}
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
-    let mut idle_ticks = 0u32;
-    while tokio::time::Instant::now() < deadline {
-        line.clear();
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(rem.min(std::time::Duration::from_millis(500)), reader.read_line(&mut line)).await {
-            Ok(Ok(0)) => return Err("QMP connection closed while running drive-backup".into()),
-            Ok(Ok(_)) => {
-                idle_ticks = 0;
-                if line.contains("BLOCK_JOB_COMPLETED") {
-                    return if dst_path.exists() {
-                        Ok(())
-                    } else {
-                        Err(format!("QMP drive-backup completed without output file for {dev_id}"))
-                    };
-                }
-                if line.contains("BLOCK_JOB_ERROR") || line.contains("BLOCK_JOB_CANCELLED") {
-                    return Err(format!("QMP drive-backup aborted for {dev_id}: {}", line.trim()));
-                }
-                continue;
-            }
-            Ok(Err(e)) => return Err(format!("QMP read failed: {e}")),
-            Err(_) => {
-                idle_ticks += 1;
-            }
+/// QEMU also takes its time for parts of a disk that were never written. To
+/// copy only `limit` of data in the next second it may go this far from `at`.
+fn stretched(limit: u64, at: u64, data: &[(u64, u64)]) -> u64 {
+    let mut left = limit;
+    for &(start, len) in data {
+        let from = start.max(at);
+        let there = (start + len).saturating_sub(from);
+        if there >= left {
+            return from + left - at;
         }
-        if idle_ticks < 4 {
-            continue;
-        }
-        idle_ticks = 0;
-        reader
-            .get_mut()
-            .write_all(b"{\"execute\":\"query-block-jobs\"}\n")
-            .await
-            .map_err(|e| format!("QMP query-block-jobs failed: {e}"))?;
-        let _ = reader.get_mut().flush().await;
-        let ret = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await?;
-        if let Some(arr) = ret.as_array() {
-            let active = arr.iter().any(|j| j.get("device").and_then(|d| d.as_str()) == Some(dev_id));
-            if !active {
-                return if dst_path.exists() {
-                    Ok(())
-                } else {
-                    Err(format!("QMP drive-backup ended without output file for {dev_id}"))
-                };
-            }
+        left -= there;
+    }
+    // Nothing more, or it is not known where the data is.
+    if data.is_empty() { limit } else { limit.saturating_mul(1000) }
+}
+
+/// Wait until these copies are complete. QEMU keeps how each of them ended.
+#[cfg(unix)]
+async fn wait_for_live_copy(id: u32, disks: &[DiskCopy], limit: Limit) -> Result<(), String> {
+    let mut data: Vec<Vec<(u64, u64)>> = Vec::new();
+    if limit.0 > 0 {
+        for disk in disks {
+            data.push(data_of(disk).await);
         }
     }
-    let cancel = serde_json::json!({ "execute": "block-job-cancel", "arguments": { "device": dev_id } });
-    let _ = reader.get_mut().write_all(format!("{cancel}\n").as_bytes()).await;
-    let _ = reader.get_mut().flush().await;
-    Err(format!("QMP drive-backup timed out on {dev_id}"))
+    let mut seen: Vec<u64> = Vec::new();
+    let mut moved = tokio::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if crate::kvm::read_running_pid(id).is_none() {
+            return Err(format!("VM {id} ended during the copy"));
+        }
+        // Somebody else may be talking to QEMU at the moment.
+        if let Ok(jobs) = copy_jobs(id).await {
+            if jobs.len() != disks.len() {
+                return Err("QEMU does not know the copy any more".into());
+            }
+            if let Some(why) = jobs.iter().find_map(|j| j["error"].as_str()) {
+                return Err(why.to_string());
+            }
+            if jobs.iter().all(|j| j["status"] == "concluded") {
+                return Ok(());
+            }
+            let at: Vec<u64> = jobs.iter().filter_map(|j| j["current-progress"].as_u64()).collect();
+            for (job, data) in jobs.iter().zip(&data).filter(|(job, _)| job["status"] == "running") {
+                let speed = stretched(limit.0, job["current-progress"].as_u64().unwrap_or(0), data);
+                let _ = ask_qemu(id, serde_json::json!({ "execute": "block-job-set-speed", "arguments": { "device": job["id"], "speed": speed } })).await;
+            }
+            if at != seen {
+                (seen, moved) = (at, tokio::time::Instant::now());
+            }
+        }
+        if moved.elapsed() > COPY_STALLED {
+            return Err(format!("nothing was copied for {} minutes", COPY_STALLED.as_secs() / 60));
+        }
     }
 }
 
@@ -657,8 +691,8 @@ enum GuestHold {
     Paused(u32),
     /// Guest shut down.
     Stopped(u32),
-    /// Guest file systems frozen while these drives are copied.
-    FsFrozen(u32, Vec<String>),
+    /// Its disks are being copied by QEMU, and its file systems may be frozen.
+    Copied(u32, bool),
     /// Container processes frozen.
     CtFrozen(String),
 }
@@ -683,11 +717,11 @@ impl GuestHold {
                 .await
                 .map_err(|e| e.to_string())?
             }
-            Self::FsFrozen(id, drives) => {
-                for drive in &drives {
-                    qmp_cancel_block_job(id, drive).await;
+            Self::Copied(id, frozen) => {
+                if frozen {
+                    qga_fsfreeze(id, false).await;
                 }
-                qga_fsfreeze(id, false).await;
+                end_live_copies(id).await;
                 Ok(())
             }
             Self::CtFrozen(name) => {
@@ -733,18 +767,6 @@ impl Drop for HoldGuard {
             });
         }
     }
-}
-
-async fn qmp_cancel_block_job(id: u32, drive: &str) {
-    #[cfg(unix)]
-    if let Ok(mut reader) = crate::kvm::qmp_connect_handshake(id).await {
-        use tokio::io::AsyncWriteExt;
-        let cancel = serde_json::json!({ "execute": "block-job-cancel", "arguments": { "device": drive } });
-        let _ = reader.get_mut().write_all(format!("{cancel}\n").as_bytes()).await;
-        let _ = crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await;
-    }
-    #[cfg(not(unix))]
-    let _ = (id, drive);
 }
 
 /// Shut a guest down cleanly and wait for it. A guest that does not comply is
@@ -797,6 +819,7 @@ async fn convert_disk(disk: &DiskCopy, share_lock: bool) -> Result<(), String> {
         cmd.arg("-U");
     }
     let out = cmd
+        .args(crate::speed::now().qemu_img())
         .args(["-f", disk.format, "-O", "qcow2", &disk.source])
         .arg(&disk.target)
         .kill_on_drop(true)
@@ -817,20 +840,32 @@ async fn copy_vm_disks(id: u32, mode: &str, disks: &[DiskCopy]) -> Result<(), St
     let paused_by_user = live && crate::kvm::is_vm_paused(id);
     if live && mode == "snapshot" {
         // Point-in-time copy by QEMU itself, one quiesce for all disks.
-        let drives: Vec<String> = disks.iter().map(|d| d.drive_id.clone()).collect();
-        let frozen = !paused_by_user && qga_fsfreeze(id, true).await;
-        let guard = HoldGuard(Some(GuestHold::FsFrozen(id, drives)));
-        for disk in disks {
-            qmp_run_drive_backup(id, &disk.drive_id, &disk.target)
-                .await
-                .map_err(|e| format!("Live copy of {} failed: {e}", disk.label))?;
+        #[cfg(not(unix))]
+        {
+            let _ = paused_by_user;
+            return Err("Live QMP backup requires Linux".into());
         }
-        if frozen {
-            guard.finish().await?;
-        } else {
-            guard.disarm();
+        #[cfg(unix)]
+        {
+            let failed = |e: String| format!("Live copy failed: {e}");
+            end_live_copies(id).await;
+            // An agent that answers late may still do it, so it is always asked
+            // to end it as well.
+            let frozen = !paused_by_user;
+            if frozen {
+                qga_fsfreeze(id, true).await;
+            }
+            // Whatever happens from here on, no copy goes on without this job.
+            let mut guard = HoldGuard(Some(GuestHold::Copied(id, frozen)));
+            let limit = crate::speed::now();
+            begin_live_copy(id, disks, limit).await.map_err(failed)?;
+            if frozen {
+                // The copy is of this moment, so the guest can write again.
+                guard.0 = Some(GuestHold::Copied(id, !qga_fsfreeze(id, false).await));
+            }
+            wait_for_live_copy(id, disks, limit).await.map_err(failed)?;
+            return guard.finish().await;
         }
-        return Ok(());
     }
 
     let hold = if !live || paused_by_user {
@@ -976,8 +1011,10 @@ pub async fn create_vm_backup_opts(
     copy_vm_disks(id, mode, &disks).await?;
 
     let unfinished = RemoveOnDrop::new(&archive_path);
+    let limit = crate::speed::now();
     let out = tokio::process::Command::new("tar")
-        .args([flag, "-cf"])
+        .args(limit.tar_pack(flag))
+        .arg("-cf")
         .arg(&archive_path)
         .arg("-C")
         .arg(stage.path())
@@ -997,7 +1034,7 @@ pub async fn create_vm_backup_opts(
     {
         let dir = bdir.clone();
         let name = archive_name.clone();
-        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name))
+        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name, limit))
             .await
             .map_err(|e| format!("checksum task failed: {e}"))??;
     }
@@ -1063,7 +1100,7 @@ pub async fn create_ct_backup_opts(
     let lxc_cfg = fs::read_to_string(&cfg_path).unwrap_or_default();
     let mut rootfs_path = format!("{ct_dir}/rootfs");
     let mut mem_mb = 512u64;
-    let mut swap_mb = 0u64;
+    let mut swap = String::new();
     let mut cores = 1u32;
     let mut bridge = "vmbr0".to_string();
     let mut ip4 = String::new();
@@ -1126,7 +1163,7 @@ pub async fn create_ct_backup_opts(
                     rootfs_path = v.strip_prefix("dir:").or_else(|| v.strip_prefix("loop:")).unwrap_or(v).to_string();
                 }
                 "lxc.cgroup2.memory.max" => mem_mb = v.trim_end_matches('M').parse().unwrap_or(512),
-                "lxc.cgroup2.memory.swap.max" => swap_mb = v.trim_end_matches('M').parse().unwrap_or(0),
+                "lxc.cgroup2.memory.swap.max" => swap = v.trim_end_matches('M').parse::<u64>().map(|mb| format!("swap: {mb}\n")).unwrap_or_default(),
                 "lxc.cgroup2.cpu.max" => {
                     if let Some(q) = v.split_whitespace().next().and_then(|s| s.parse::<u32>().ok()) {
                         cores = (q / 100_000).max(1);
@@ -1193,7 +1230,7 @@ pub async fn create_ct_backup_opts(
         format!("features: {}\n", feats.join(","))
     };
     let mut pct_conf = format!(
-        "arch: {arch}\ncores: {cores}\nhostname: {clean}\nmemory: {mem_mb}\nswap: {swap_mb}\nonboot: {}\nrootfs: local:ct-{clean}.raw,size={disk_gb}G\nnet0: {net0}\n{}{}{}{}{}{}",
+        "arch: {arch}\ncores: {cores}\nhostname: {clean}\nmemory: {mem_mb}\n{swap}onboot: {}\nrootfs: local:ct-{clean}.raw,size={disk_gb}G\nnet0: {net0}\n{}{}{}{}{}{}",
         if onboot { 1 } else { 0 },
         features_line,
         if unpriv { "unprivileged: 1\n" } else { "" },
@@ -1275,7 +1312,8 @@ pub async fn create_ct_backup_opts(
     if running_ct {
         tar.args(live_ct_excludes(&mp_paths));
     }
-    tar.args([flag, "-cf"]).arg(&archive_path);
+    let limit = crate::speed::now();
+    tar.args(limit.tar_pack(flag)).arg("-cf").arg(&archive_path);
     tar.arg("-C").arg(meta_stage.path()).arg("./etc/vzdump/pct.conf");
     tar.arg("-C").arg(&src_root).arg(".");
     for (mounted, member) in &volumes {
@@ -1309,7 +1347,7 @@ pub async fn create_ct_backup_opts(
     {
         let dir = bdir.clone();
         let name = archive_name.clone();
-        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name))
+        tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&dir, &name, limit))
             .await
             .map_err(|e| format!("checksum task failed: {e}"))??;
     }
@@ -1327,6 +1365,9 @@ pub struct RestoreOptions {
     pub disk_gb: Option<u64>,
     #[serde(default)]
     pub force: Option<bool>,
+    /// MB/s, 0 for that of the host.
+    #[serde(default)]
+    pub speed_limit_mbps: u64,
     /// Restore on behalf of an Administrator. Never read from a request; the
     /// caller sets it after checking the role.
     #[serde(skip)]
@@ -1360,6 +1401,15 @@ pub async fn restore_backup_opts_ext(
     name: &str,
     opts: RestoreOptions,
 ) -> Result<(String, Option<u32>), String> {
+    crate::speed::check(opts.speed_limit_mbps)?;
+    crate::speed::job(opts.speed_limit_mbps, restore_backup_limited(storage, name, opts)).await
+}
+
+async fn restore_backup_limited(
+    storage: Option<&str>,
+    name: &str,
+    opts: RestoreOptions,
+) -> Result<(String, Option<u32>), String> {
     let clean = sanitize_filename(name)?;
     crate::storage_pools::require_mounted(storage)?;
     crate::storage_pools::require_mounted(opts.target_storage.as_deref())?;
@@ -1387,11 +1437,12 @@ pub async fn restore_backup_opts_ext(
         }
         let stem_base = clean.trim_end_matches(".enc");
         let tmp_dec = PathBuf::from(format!("/var/tmp/timely-dec-{}-{}.tmp", now_secs(), std::process::id()));
-        let out = tokio::process::Command::new("openssl")
+        let out = crate::speed::now()
+            .command("openssl")
             .env("TIMELY_BAK_KEY", pass.trim())
+            .stdin(fs::File::open(&archive_path).map_err(|e| e.to_string())?)
             .args([
                 "enc", "-d", "-aes-256-cbc", "-pbkdf2",
-                "-in", &archive_path.to_string_lossy(),
                 "-out", &tmp_dec.to_string_lossy(),
                 "-pass", "env:TIMELY_BAK_KEY",
             ])
@@ -1523,7 +1574,8 @@ async fn restore_vm_archive(
     let work = WorkDir::new("timely-vmrest")?;
     let stage = work.path();
     let out = tokio::process::Command::new("tar")
-        .args([zflag, "--no-same-owner", "--no-same-permissions", "-xf"])
+        .args(crate::speed::now().tar_unpack(archive_path).unwrap_or_else(|| vec![zflag.to_string()]))
+        .args(["--no-same-owner", "--no-same-permissions", "-xf"])
         .arg(archive_path)
         .arg("-C")
         .arg(stage)
@@ -1706,13 +1758,17 @@ async fn place_restored_image(
             let _ = fs::create_dir_all(parent);
         }
         if fs::rename(image, file_target).is_err() {
-            fs::copy(image, file_target).map_err(|e| format!("copy {volume} failed: {e}"))?;
+            let (from, to, limit) = (image.to_path_buf(), file_target.to_path_buf(), crate::speed::now());
+            let copied = tokio::task::spawn_blocking(move || crate::speed::copy_file(limit, &from, &to)).await.map_err(|e| e.to_string())?;
+            copied.map_err(|e| format!("copy {volume} failed: {e}"))?;
         }
         return Ok(String::new());
     };
     provisioned.push(uri.clone());
     let conv = tokio::process::Command::new("qemu-img")
-        .args(["convert", "-f", "qcow2", "-O", "raw"])
+        .arg("convert")
+        .args(crate::speed::now().qemu_img())
+        .args(["-f", "qcow2", "-O", "raw"])
         .arg(image)
         .arg(&uri)
         .output()
@@ -1779,7 +1835,9 @@ async fn restore_raw_ct_archive(
     fs::create_dir_all("/var/lib/lxc").map_err(|e| e.to_string())?;
     let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".timely-ctrest")?;
     let out = tokio::process::Command::new("tar")
-        .args(["--numeric-owner", zflag, "-xf"])
+        .arg("--numeric-owner")
+        .args(crate::speed::now().tar_unpack(archive_path).unwrap_or_else(|| vec![zflag.to_string()]))
+        .arg("-xf")
         .arg(archive_path)
         .arg("-C")
         .arg(work.path())
@@ -1985,9 +2043,10 @@ async fn unpack_ct_archive(
 
     let out = tokio::process::Command::new("tar")
         .args(ATTRIBUTES)
+        .args(crate::speed::now().tar_unpack(archive_path).unwrap_or_default())
         .args([
             "--numeric-owner",
-            "-xpaf",
+            "-xpf",
             &archive_path.to_string_lossy(),
             "-C",
             &target_extract_dir.to_string_lossy(),
@@ -2599,6 +2658,10 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push_str("lxc.start.auto = 1\n");
     }
     if unprivileged {
+        // As a new one gets it.
+        if Path::new("/usr/share/lxc/config/userns.conf").exists() {
+            cfg.push_str("lxc.include = /usr/share/lxc/config/userns.conf\n");
+        }
         cfg.push_str("lxc.idmap = u 0 100000 65536\nlxc.idmap = g 0 100000 65536\n");
     }
     if protection {
@@ -2833,6 +2896,7 @@ fn save_schedules(list: &[BackupSchedule]) -> Result<(), String> {
 }
 
 pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
+    crate::speed::check(req.speed_limit_mbps.unwrap_or(0))?;
     let _lock = crate::state::lock();
     let mut list = list_schedules();
     let id = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -2873,6 +2937,7 @@ pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
             Some("suspend") => "suspend".into(),
             _ => "snapshot".into(),
         },
+        speed_limit_mbps: req.speed_limit_mbps.unwrap_or(0),
         start_time: req.start_time.unwrap_or_default().trim().chars().take(5).collect(),
         enabled: req.enabled.unwrap_or(true),
         last_run: 0,
@@ -3199,7 +3264,7 @@ pub async fn run_schedule_now(id: u64) -> Result<String, String> {
         .ok_or_else(|| format!("Schedule #{id} not found"))?;
     let rcfg = get_remote_backup_config();
     let attempt_at = now_secs();
-    let outcome = execute_schedule(&sched, &rcfg).await;
+    let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg)).await;
     record_schedule_outcome(id, attempt_at, &outcome);
     if outcome.errors.is_empty() {
         Ok(outcome.summary(id))
@@ -3238,7 +3303,7 @@ pub async fn run_due_schedules() {
         if !schedule_should_run(now, &sched) {
             continue;
         }
-        let outcome = execute_schedule(&sched, &rcfg).await;
+        let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg)).await;
         if !outcome.errors.is_empty() {
             eprintln!(
                 "Scheduled backup job #{} failed: {}",
@@ -3263,7 +3328,23 @@ pub async fn restore_proxmox_vma(
     ensure_dirs()?;
     let work_dir = WorkDir::new("timely-vma")?;
     let work = work_dir.path().to_path_buf();
-    let vma_file = if filename.ends_with(".zst") {
+    let limit = crate::speed::now();
+    let vma_file = if limit.0 > 0 && [".zst", ".gz", ".lzo"].iter().any(|e| filename.ends_with(e)) {
+        let p = work.join("image.vma");
+        let bin = if filename.ends_with(".zst") { "zstd" } else if filename.ends_with(".gz") { "gzip" } else { "lzop" };
+        let out = limit
+            .command(bin)
+            .arg("-d")
+            .stdin(fs::File::open(archive_path).map_err(|e| e.to_string())?)
+            .stdout(fs::File::create(&p).map_err(|e| e.to_string())?)
+            .output()
+            .await
+            .map_err(|e| format!("{bin} decompress failed: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        p
+    } else if filename.ends_with(".zst") {
         let p = work.join("image.vma");
         let out = tokio::process::Command::new("zstd")
             .args(["-d", "-f", "-o", &p.to_string_lossy(), &archive_path.to_string_lossy()])
@@ -3293,7 +3374,8 @@ pub async fn restore_proxmox_vma(
         archive_path.to_path_buf()
     };
 
-    let (qemu_conf, disks) = extract_vma_disks(&vma_file, &work)?;
+    let into = work.clone();
+    let (qemu_conf, disks) = tokio::task::spawn_blocking(move || extract_vma_disks_at(&vma_file, &into, limit)).await.map_err(|e| e.to_string())??;
     let primary_bytes = disks.first().map(|(_, sz)| *sz).unwrap_or(1024 * 1024 * 1024);
     let wanted = target_id.filter(|id| *id >= 100 && crate::kvm::vm_id_taken(*id).is_none());
     let new = crate::new_guest::claim_vm(wanted)?;
@@ -3313,7 +3395,9 @@ pub async fn restore_proxmox_vma(
             let _ = fs::create_dir_all(parent);
         }
         let conv = tokio::process::Command::new("qemu-img")
-            .args(["convert", "-f", "raw", "-O", "qcow2", &raw_path.to_string_lossy(), &dst_qcow2.to_string_lossy()])
+            .arg("convert")
+            .args(limit.qemu_img())
+            .args(["-f", "raw", "-O", "qcow2", &raw_path.to_string_lossy(), &dst_qcow2.to_string_lossy()])
             .output()
             .await
             .map_err(|e| format!("qemu-img convert failed: {e}"))?;
@@ -3332,6 +3416,10 @@ pub async fn restore_proxmox_vma(
 }
 
 pub fn extract_vma_disks(vma_path: &Path, out_dir: &Path) -> Result<(String, Vec<(PathBuf, u64)>), String> {
+    extract_vma_disks_at(vma_path, out_dir, Limit(0))
+}
+
+fn extract_vma_disks_at(vma_path: &Path, out_dir: &Path, limit: Limit) -> Result<(String, Vec<(PathBuf, u64)>), String> {
     use std::collections::BTreeMap;
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = fs::File::open(vma_path).map_err(|e| format!("open vma failed: {e}"))?;
@@ -3403,6 +3491,7 @@ pub fn extract_vma_disks(vma_path: &Path, out_dir: &Path) -> Result<(String, Vec
 
     let mut ext_hdr = [0u8; 512];
     let mut blk = [0u8; 4096];
+    let mut pace = limit.pace();
     while f.read_exact(&mut ext_hdr).is_ok() {
         if &ext_hdr[0..4] != b"VMAE" {
             break;
@@ -3419,6 +3508,7 @@ pub fn extract_vma_disks(vma_path: &Path, out_dir: &Path) -> Result<(String, Vec
             }
             for bit in 0..16u64 {
                 if (mask & (1 << bit)) != 0 {
+                    pace.did(blk.len());
                     if blocks_read >= block_count {
                         break;
                     }
@@ -3656,7 +3746,9 @@ async fn decrypts_to(storage: Option<&str>, enc: &str, plain: &str) -> Result<()
     let dir = backups_dir_for(storage);
     let out = tokio::process::Command::new("bash")
         .env("TIMELY_BAK_KEY", get_remote_backup_config().encryption_key.trim())
-        .args(["-c", "set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -in \"$1\" -pass env:TIMELY_BAK_KEY | cmp -s - \"$2\"", "cmp"])
+        .arg("-c")
+        .arg(format!("set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -in \"$1\" -pass env:TIMELY_BAK_KEY | {}cmp -s - \"$2\"", crate::speed::now().pipe()))
+        .arg("cmp")
         .args([dir.join(enc), dir.join(plain)])
         .status()
         .await
@@ -3678,11 +3770,13 @@ pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<Stri
     }
     let enc_name = format!("{clean}.enc");
     let dst = dir.join(&enc_name);
-    let out = tokio::process::Command::new("openssl")
+    let limit = crate::speed::now();
+    let out = limit
+        .command("openssl")
         .env("TIMELY_BAK_KEY", cfg.encryption_key.trim())
+        .stdin(fs::File::open(&src).map_err(|e| e.to_string())?)
         .args([
             "enc", "-aes-256-cbc", "-pbkdf2", "-salt",
-            "-in", &src.to_string_lossy(),
             "-out", &dst.to_string_lossy(),
             "-pass", "env:TIMELY_BAK_KEY",
         ])
@@ -3694,7 +3788,8 @@ pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<Stri
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     crate::pools::copy_backup_owner(&dir, &clean, &enc_name)?;
-    write_checksum_sidecar_in_dir(&dir, &enc_name)?;
+    let (own_dir, own_name) = (dir.clone(), enc_name.clone());
+    tokio::task::spawn_blocking(move || write_checksum_sidecar_in_dir(&own_dir, &own_name, limit)).await.map_err(|e| e.to_string())??;
     Ok(enc_name)
 }
 
@@ -3708,16 +3803,24 @@ pub async fn sync_backup_to_remote(storage: Option<&str>, name: &str) -> Result<
     if cfg.bucket_or_path.trim().starts_with('-') || cfg.endpoint.trim().starts_with('-') {
         return Err("Remote backup bucket/path/endpoint cannot start with '-'".into());
     }
+    let limit = crate::speed::now();
     match cfg.kind.as_str() {
         "s3" => {
-            let mut cmd = tokio::process::Command::new("aws");
+            let mut cmd = limit.command("aws");
             cmd.env("AWS_ACCESS_KEY_ID", &cfg.access_key)
                 .env("AWS_SECRET_ACCESS_KEY", &cfg.secret_key);
             if !cfg.endpoint.trim().is_empty() {
                 cmd.args(["--endpoint-url", cfg.endpoint.trim()]);
             }
             let dest = format!("s3://{}/{clean}", cfg.bucket_or_path.trim().trim_matches('/'));
-            let out = cmd.args(["s3", "cp", &src.to_string_lossy(), &dest]).output().await.map_err(|e| format!("aws cli failed: {e}"))?;
+            // It has no limit of its own on the command line, but reads a pipe.
+            let size = fs::metadata(&src).map_err(|e| e.to_string())?.len();
+            if limit.0 > 0 {
+                cmd.args(["s3", "cp", "-", &dest, "--expected-size", &size.to_string()]).stdin(fs::File::open(&src).map_err(|e| e.to_string())?);
+            } else {
+                cmd.args(["s3", "cp", &src.to_string_lossy(), &dest]);
+            }
+            let out = cmd.output().await.map_err(|e| format!("aws cli failed: {e}"))?;
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
@@ -3727,6 +3830,7 @@ pub async fn sync_backup_to_remote(storage: Option<&str>, name: &str) -> Result<
             let dest = cfg.bucket_or_path.trim();
             let out = tokio::process::Command::new("rclone")
                 .args(["copy", &src.to_string_lossy(), dest])
+                .args((limit.0 > 0).then(|| format!("--bwlimit={}k", limit.0 / 1024)))
                 .output()
                 .await
                 .map_err(|e| format!("rclone failed: {e}"))?;
@@ -3738,7 +3842,9 @@ pub async fn sync_backup_to_remote(storage: Option<&str>, name: &str) -> Result<
         "ssh" => {
             let dest = format!("{}/{clean}", cfg.bucket_or_path.trim().trim_end_matches('/'));
             let out = tokio::process::Command::new("scp")
-                .args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", &src.to_string_lossy(), &dest])
+                .args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"])
+                .args(limit.scp())
+                .args([&src.to_string_lossy() as &str, &dest])
                 .output()
                 .await
                 .map_err(|e| format!("scp failed: {e}"))?;
@@ -3759,7 +3865,8 @@ pub async fn sync_backup_to_remote(storage: Option<&str>, name: &str) -> Result<
             if !cfg.secret_key.trim().is_empty() {
                 cmd.env("PBS_PASSWORD", cfg.secret_key.trim());
             }
-            let out = cmd.args(["backup", &spec]).output().await.map_err(|e| {
+            let rate = (limit.0 > 0).then(|| format!("{}KiB", limit.0 / 1024));
+            let out = cmd.args(["backup", &spec]).args(rate.iter().flat_map(|r| ["--rate", r])).output().await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     "proxmox-backup-client not installed on host".to_string()
                 } else {
@@ -4255,6 +4362,20 @@ mod tests {
     }
 
     #[test]
+    fn a_limited_copy_does_not_wait_for_empty_parts() {
+        let data = [(100, 50), (1000, 1000)];
+        // To the data and through a part of it.
+        assert_eq!(stretched(10, 0, &data), 110);
+        assert_eq!(stretched(10, 120, &data), 10);
+        // The rest of one part, the gap, and some of the next.
+        assert_eq!(stretched(40, 130, &data), 1020 - 130);
+        assert_eq!(stretched(50, 100, &data), 50);
+        // Behind the last one there is nothing to wait for.
+        assert!(stretched(10, 2000, &data) >= 10_000);
+        assert_eq!(stretched(10, 5, &[]), 10);
+    }
+
+    #[test]
     fn parses_vzdump_lxc_name_and_pct_conf() {
         assert_eq!(
             derive_vzdump_ct_name("vzdump-lxc-Hermes-Agent-2026_12_13-20_25_03.tar.zst"),
@@ -4528,7 +4649,7 @@ mod tests {
         fs::remove_file(&payload).unwrap();
 
         // Legacy archive without sidecar: baseline is established.
-        let rep = verify_backup_in_dir(&dir, name).unwrap();
+        let rep = verify_backup_in_dir(&dir, name, Limit(0)).unwrap();
         assert!(rep.ok, "{}", rep.error);
         assert!(rep.baseline_created);
         assert_eq!(rep.sha256.len(), 64);
@@ -4542,7 +4663,7 @@ mod tests {
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xff;
         fs::write(dir.join(name), bytes).unwrap();
-        let rep2 = verify_backup_in_dir(&dir, name).unwrap();
+        let rep2 = verify_backup_in_dir(&dir, name, Limit(0)).unwrap();
         assert!(!rep2.ok);
         assert!(rep2.error.contains("checksum mismatch"), "{}", rep2.error);
         let listed2 = list_backups_in_dir(&dir).unwrap();

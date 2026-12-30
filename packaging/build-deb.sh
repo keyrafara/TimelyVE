@@ -54,6 +54,14 @@ timelyve (${VERSION}) trixie; urgency=medium
     name@realm, and groups fetched from the server count for them. OpenID Connect
     works with a CA of your own, ldap:// is encrypted, and a server that does not
     answer no longer keeps a login waiting.
+  * Speed limits for backups, restores, replication and moving guests: one for the
+    host under Datacenter > Options, and one for each job. There is none by default.
+  * A backup or move of a large virtual disk is no longer given up after ten minutes
+    while it still makes progress, all disks of a running VM are copied as of the
+    same moment, and its file systems are only frozen for that moment.
+  * A running VM moves between nodes with different versions of QEMU, if its machine
+    type is known on both. If not, the message says which one is.
+  * A container that is restored keeps having no limit for swap, if it had none.
   * For other programs: ports to guests of a private network, a ticket that
     opens a console once, and another password or SSH keys for a container.
 
