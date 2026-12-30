@@ -4348,6 +4348,15 @@ mod tests {
     }
 
     #[test]
+    fn a_container_without_a_network_stays_so() {
+        let with = build_lxc_config_from_pct("web", "hostname: web\nnet0: name=eth0,bridge=vmbr0,hwaddr=52:54:00:00:00:01,type=veth\n");
+        assert!(with.contains("lxc.net.0.link") && !with.contains(NO_NETWORK));
+        let none = build_lxc_config_from_pct("web", &format!("hostname: web\n{NO_NETWORK}\n"));
+        let net: Vec<&str> = none.lines().filter(|l| l.starts_with("lxc.net.")).collect();
+        assert_eq!((net, none.contains(NO_NETWORK)), (vec!["lxc.net.0.type = empty"], true));
+    }
+
+    #[test]
     fn parses_container_volumes_of_a_pct_conf() {
         let conf = "rootfs: local:ct-a.raw,size=8G\nmp1: local:b.raw,mp=/data/sub/,size=1.5T\nmp0: local:a.raw,mp=/data,size=512M\n\
                     mp2: x,mp=/../etc,size=1G\nmp3: x,mp=/a b,size=1G\nmp4: x,mp=/data,size=1G\nmpx: x,mp=/z\n";
