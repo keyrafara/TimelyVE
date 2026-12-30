@@ -1717,8 +1717,8 @@ fn shadow_with_password(shadow: &str, hash: &str, today: u64) -> Option<String> 
     found.then(|| format!("{}\n", lines.join("\n")))
 }
 
-/// Set the password of root in the files of a new container. No program of the
-/// template runs for that.
+/// Set the password of root in the files of a container. No program of it runs
+/// for that.
 fn set_new_password(rootfs: &Path, password: &str) -> bool {
     use std::io::Write;
     use std::process::Stdio;
@@ -1731,6 +1731,85 @@ fn set_new_password(rootfs: &Path, password: &str) -> bool {
     let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
     let Some(disk) = Inside::open(rootfs).filter(|_| out.status.success() && hash.starts_with("$6$")) else { return false };
     disk.read("etc/shadow").and_then(|s| shadow_with_password(&s, &hash, days)).is_some_and(|s| disk.write("etc/shadow", &s, None, None))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CtLoginRequest {
+    /// The new password of root. Left out, it stays.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// All SSH keys of root, in place of those there are. Left out, they stay.
+    #[serde(default)]
+    pub ssh_keys: Option<Vec<String>>,
+}
+
+impl CtLoginRequest {
+    fn check(&self) -> Result<(), String> {
+        if self.password.is_none() && self.ssh_keys.is_none() {
+            return Err("Give a password, SSH keys, or both".into());
+        }
+        if self.password.as_deref().is_some_and(|p| p.is_empty() || p.len() > 512 || p.chars().any(char::is_control)) {
+            return Err("The password has 1 to 512 characters, on one line".into());
+        }
+        let keys = self.ssh_keys.as_deref().unwrap_or(&[]);
+        if keys.len() > 100 || keys.iter().any(|k| k.len() > 16_384 || k.chars().any(char::is_control) || k.split_whitespace().count() < 2) {
+            return Err("An SSH key is one line, such as 'ssh-ed25519 AAAA... name', and there are at most 100".into());
+        }
+        Ok(())
+    }
+}
+
+/// Another password or other SSH keys for root of a container, running or not.
+pub fn set_ct_login(name: &str, req: &CtLoginRequest) -> Result<(), String> {
+    req.check()?;
+    let clean = sanitize_tag(name)?;
+    let cfg = fs::read_to_string(format!("/var/lib/lxc/{clean}/config")).map_err(|_| format!("There is no container '{clean}'"))?;
+    if is_ct_running_live(&clean) {
+        let root = running_ct_root(&clean).ok_or_else(|| format!("The disk of '{clean}' cannot be reached now. Try again in a moment"))?;
+        return set_login_at(&root, req);
+    }
+    let path = cfg.lines().find_map(|l| l.trim().strip_prefix("lxc.rootfs.path")?.trim_start().strip_prefix('=').map(str::trim)).unwrap_or("");
+    let path = path.strip_prefix("dir:").or_else(|| path.strip_prefix("loop:")).unwrap_or(path);
+    let path = if path.is_empty() { format!("/var/lib/lxc/{clean}/rootfs") } else { path.to_string() };
+    if !path.ends_with(".raw") {
+        return set_login_at(Path::new(&path), req);
+    }
+    wait_loop_detached(&path);
+    if find_loop_for_file(&path).is_some() {
+        return Err(format!("The disk of '{clean}' is in use. Try again in a moment"));
+    }
+    let _ = Command::new("modprobe").arg("loop").status();
+    let mounted = crate::workdir::MountedVolume::mount(&path, "", "loop")?;
+    set_login_at(mounted.base(), req)
+}
+
+/// Where a running container has its disk: what its first process sees. That
+/// must be another place than the disk of this host.
+fn running_ct_root(clean: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let out = Command::new("lxc-info").args(["-n", clean, "-pH"]).output().ok()?;
+    let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    let mounts = |pid: &str| fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
+    let root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
+    let place = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    (mounts(&pid.to_string())? != mounts("self")? && place(&root)? != place(Path::new("/"))?).then_some(root)
+}
+
+fn set_login_at(root: &Path, req: &CtLoginRequest) -> Result<(), String> {
+    let disk = Inside::open(root).ok_or("The disk of the container cannot be read")?;
+    if let Some(keys) = &req.ssh_keys {
+        // Root of an unprivileged container has another number here.
+        let owner = disk.owner("root").ok_or("The container has no /root")?;
+        let text: String = keys.iter().map(|k| format!("{}\n", k.trim())).collect();
+        let written = disk.make_dirs("root/.ssh", Some(0o700)) && disk.give_dir("root/.ssh", owner) && disk.write("root/.ssh/authorized_keys", &text, Some(0o600), Some(owner));
+        if !written {
+            return Err("The SSH keys could not be written to /root/.ssh of the container".into());
+        }
+    }
+    match &req.password {
+        Some(password) if !set_new_password(root, password) => Err("The password of root could not be set in the container".into()),
+        _ => Ok(()),
+    }
 }
 
 pub fn shift_dir_uids(root: &Path, offset: u32) {
@@ -5009,6 +5088,28 @@ mod tests {
         assert_eq!(with_own_profile(chosen, true).unwrap(), "lxc.apparmor.profile = unconfined\nlxc.apparmor.allow_nesting = 1\n");
         let done = with_own_profile(both, true).unwrap();
         assert_eq!(with_own_profile(&done, true), None);
+    }
+
+    #[test]
+    fn root_gets_another_password_and_other_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("timely-login-{}", crate::auth::random_hex(4)));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::create_dir_all(root.join("root")).unwrap();
+        fs::write(root.join("etc/shadow"), "root:*:20000:0:99999:7:::\n").unwrap();
+        let req = |json: &str| serde_json::from_str::<CtLoginRequest>(json).unwrap();
+        set_login_at(&root, &req(r#"{"password":"abc def"}"#)).unwrap();
+        assert!(fs::read_to_string(root.join("etc/shadow")).unwrap().starts_with("root:$6$") && !root.join("root/.ssh").exists());
+        let keys = root.join("root/.ssh/authorized_keys");
+        set_login_at(&root, &req(r#"{"ssh_keys":["ssh-ed25519 AAAA a"," ssh-rsa BBBB "]}"#)).unwrap();
+        assert_eq!(fs::read_to_string(&keys).unwrap(), "ssh-ed25519 AAAA a\nssh-rsa BBBB\n");
+        assert_eq!(fs::metadata(&keys).unwrap().permissions().mode() & 0o777, 0o600);
+        set_login_at(&root, &req(r#"{"ssh_keys":[]}"#)).unwrap();
+        assert_eq!(fs::read_to_string(&keys).unwrap(), "");
+        for bad in ["{}", r#"{"password":""}"#, r#"{"password":"a\nroot:x"}"#, r#"{"ssh_keys":["x"]}"#, r#"{"ssh_keys":["ssh-rsa A\nssh-rsa B"]}"#] {
+            assert!(req(bad).check().is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

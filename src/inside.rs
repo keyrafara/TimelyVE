@@ -86,6 +86,16 @@ impl Inside {
         true
     }
 
+    /// The user who owns a file or directory.
+    pub fn owner(&self, path: &str) -> Option<u32> {
+        self.open_at(path, libc::O_PATH, 0)?.metadata().ok().map(|m| m.uid())
+    }
+
+    /// Give a directory to a user and the group of the same number.
+    pub fn give_dir(&self, path: &str, id: u32) -> bool {
+        self.dir(path).is_some_and(|d| unsafe { libc::fchown(d.as_raw_fd(), id, id) } == 0)
+    }
+
     /// Names in a directory.
     pub fn list(&self, path: &str) -> Vec<String> {
         let Some(dir) = self.dir(path) else { return Vec::new() };

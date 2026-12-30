@@ -4063,9 +4063,12 @@ pub fn render_cloudinit_user_data(ci: &CloudInitConfig) -> String {
     let user = if clean_user.is_empty() { "ubuntu" } else { clean_user.as_str() };
     let mut out = String::from("#cloud-config\nmanage_etc_hosts: true\nssh_pwauth: true\n");
     out.push_str(&format!("users:\n  - name: {user}\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n"));
-    if !ci.ssh_key.trim().is_empty() {
-        let key_json = serde_json::to_string(ci.ssh_key.trim()).unwrap_or_else(|_| "\"\"".into());
-        out.push_str(&format!("    ssh_authorized_keys:\n      - {key_json}\n"));
+    let keys: Vec<&str> = ci.ssh_key.lines().map(str::trim).filter(|k| !k.is_empty()).collect();
+    if !keys.is_empty() {
+        out.push_str("    ssh_authorized_keys:\n");
+        for key in keys {
+            out.push_str(&format!("      - {}\n", serde_json::json!(key)));
+        }
     }
     if !ci.password.is_empty() {
         let safe_pw = ci.password.replace(['\n', '\r'], "");

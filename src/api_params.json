@@ -245,6 +245,7 @@
   ],
   "GET /shell/ws": [
     {"name":"target","in":"query","type":"string"},
+    {"name":"ticket","in":"query","type":"string"},
     {"name":"cols","in":"query","type":"integer"},
     {"name":"rows","in":"query","type":"integer"}
   ],
@@ -289,7 +290,8 @@
   ],
   "GET /vms/{id}/vnc": [
     {"name":"id","in":"path","type":"integer","required":true},
-    {"name":"node","in":"query","type":"string"}
+    {"name":"node","in":"query","type":"string"},
+    {"name":"ticket","in":"query","type":"string"}
   ],
   "POST /access/roles": [
     {"name":"name","in":"body","type":"string","required":true},
@@ -489,6 +491,14 @@
     {"name":"target_storage","in":"body","type":"string"},
     {"name":"bridge","in":"body","type":"string"},
     {"name":"pool","in":"body","type":"string"}
+  ],
+  "POST /containers/{name}/console-ticket": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "POST /containers/{name}/login": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"password","in":"body","type":"string","text":"The new password of root. Left out, it stays."},
+    {"name":"ssh_keys","in":"body","type":"list of string","text":"All SSH keys of root, in place of those there are. Left out, they stay."}
   ],
   "POST /containers/{name}/migrate": [
     {"name":"name","in":"path","type":"string","required":true},
@@ -1004,6 +1014,9 @@
     {"name":"cicustom","in":"body","type":"string"},
     {"name":"ciupgrade","in":"body","type":"boolean"},
     {"name":"remove_password","in":"body","type":"boolean"}
+  ],
+  "POST /vms/{id}/console-ticket": [
+    {"name":"id","in":"path","type":"integer","required":true}
   ],
   "POST /vms/{id}/disks": [
     {"name":"id","in":"path","type":"integer","required":true},
