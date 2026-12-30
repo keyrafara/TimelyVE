@@ -1,25 +1,32 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230f";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230f";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230f";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261230f";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230f";
-import { renderVmView } from "./ui/views_vm.js?v=20261230f";
-import { renderCtView } from "./ui/views_ct.js?v=20261230f";
-import { renderStorageView } from "./ui/views_storage.js?v=20261230f";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230f";
-import { bindWizards } from "./ui/wizards.js?v=20261230f";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230f";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230f";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230f";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230f";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20261230f";
-import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261230f";
-import { initComponents } from "./ui/components.js?v=20261230f";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230g";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230g";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230g";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261230g";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230g";
+import { renderVmView } from "./ui/views_vm.js?v=20261230g";
+import { renderCtView } from "./ui/views_ct.js?v=20261230g";
+import { renderStorageView } from "./ui/views_storage.js?v=20261230g";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230g";
+import { bindWizards } from "./ui/wizards.js?v=20261230g";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230g";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230g";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230g";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230g";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20261230g";
+import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20261230g";
+import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261230g";
+import { initComponents } from "./ui/components.js?v=20261230g";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
 setConsoleRenderMain(renderMain);
 window.uiConfirmId = uiConfirmId;
+
+async function loadRoles() {
+  const r = await api("/access/roles");
+  state.roles = r.data || [];
+  state.rolePrivileges = r.privileges || [];
+}
 
 async function refreshAll(silent = false) {
   if (silent && state.refreshing) return;
@@ -180,6 +187,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/sriov").then((r) => { state.sriov = r.data || { sriov: [], mdev: [] }; }).catch(loadFailed));
     }
     if ((sc === "vm" || sc === "ct" || sc === "storage") && tb === "permissions") {
+      lazy.push(loadRoles().catch(loadFailed));
       lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
       lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(loadFailed));
       lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(loadFailed));
@@ -230,7 +238,7 @@ async function refreshAll(silent = false) {
     }
     if (sc === "datacenter" && tb === "permissions") {
       lazy.push(api("/users").then((r) => { state.users = r.data || []; }).catch(loadFailed));
-      lazy.push(api("/access/roles").then((r) => { state.roles = r.data || []; }).catch(loadFailed));
+      lazy.push(loadRoles().catch(loadFailed));
       lazy.push(api("/groups").then((r) => { state.groups = r.data || []; }).catch(loadFailed));
       lazy.push(api("/tokens").then((r) => { state.tokens = r.data || []; }).catch(loadFailed));
       lazy.push(api("/realms").then((r) => { state.realms = r.data || []; }).catch(loadFailed));
@@ -261,6 +269,7 @@ async function refreshAll(silent = false) {
     if (sc === "datacenter" && tb === "cpumodels") lazy.push(api("/cluster/cpu-models").then((r) => { state.cpuModels = r.data || []; }).catch(loadFailed));
     if (sc === "datacenter" && tb === "metrics") lazy.push(api("/metrics/config").then((r) => { state.metricConfig = r.data || null; }).catch(loadFailed));
     if (sc === "localnet") {
+      lazy.push(loadRoles().catch(loadFailed));
       lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
       lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(loadFailed));
       lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
@@ -1805,6 +1814,7 @@ function bindEvents() {
       await refreshAll(); return;
     }
     if (await handleNasClick(e)) return;
+    if (await handleAccessClick(e, evCtx)) return;
     if (await handleDcClick(e, evCtx)) return;
     if (await handleNodeClick(e, evCtx)) return;
     if (await handleGuestClick(e, evCtx)) return;
@@ -1868,6 +1878,7 @@ function bindEvents() {
     // Never as a page load: that would put the fields, passwords too, in the address.
     if (e.target?.getAttribute?.("method") !== "dialog") e.preventDefault();
     if (formId.startsWith("nas-") && await handleNasSubmit(formId, e.target)) return;
+    if (await handleAccessSubmit(e, formId, evCtx)) return;
     const inQuickModal = Boolean(e.target?.closest?.("#quick-form-modal"));
     if (formId === "row-edit-form") {
       e.preventDefault();

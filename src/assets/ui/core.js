@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261230f";
-import { showLanguage } from "./i18n.js?v=20261230f";
+import { showToast } from "./components.js?v=20261230g";
+import { showLanguage } from "./i18n.js?v=20261230g";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -161,6 +161,7 @@ export const state = {
   ctResizing: false,
   dcOptions: null,
   roles: [],
+  rolePrivileges: [],
   sdnSubTab: "zones",
   cephSubTab: "status",
   pbsSnapshots: null,
@@ -902,13 +903,23 @@ export function renderFwRuleRows(rules, emptyMsg) {
   }).join("");
 }
 
+const ROLES = ["Administrator", "PVEAdmin", "PVEVMUser", "PVEAuditor"];
+
+/** Options for a role: `first` begins the list. */
+export function roleOptions(chosen = "", first = "Administrator") {
+  const names = (state.roles || []).length ? state.roles.map((r) => r.name) : [...ROLES];
+  if (chosen && !names.includes(chosen)) names.push(chosen);
+  names.sort((a, b) => (b === first) - (a === first));
+  return names.map((n) => `<option value="${esc(n)}" ${n === (chosen || first) ? "selected" : ""}>${esc(n)}</option>`).join("");
+}
+
 export function renderObjectAclSection(path, title) {
   const pathAcls = (state.acls || []).filter((a) => a.path === path);
   return `<section class="panel"><div class="panel-head"><h2>${esc(title)} (<code>${esc(path)}</code>)</h2></div>
     <form id="acl-form" class="field-row" style="margin-bottom:12px;align-items:end;">
       <input type="hidden" name="path" value="${esc(path)}" />
       <div class="field-group" style="margin:0;"><label for="obj-acl-user">User or @Group</label><input id="obj-acl-user" name="user" required placeholder="ops or @devops" /></div>
-      <div class="field-group" style="margin:0;"><label for="obj-acl-role">Role</label><select id="obj-acl-role" name="role"><option value="PVEVMUser">PVEVMUser</option><option value="PVEAdmin">PVEAdmin</option><option value="PVEAuditor">PVEAuditor</option><option value="Administrator">Administrator</option></select></div>
+      <div class="field-group" style="margin:0;"><label for="obj-acl-role">Role</label><select id="obj-acl-role" name="role">${roleOptions("", "PVEVMUser")}</select></div>
       <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="propagate" value="1" checked /> Propagate</label>
       <button type="submit" class="btn-primary">Add Permission</button>
     </form>

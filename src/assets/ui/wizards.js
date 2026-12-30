@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261230f";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261230f";
+import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20261230g";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20261230g";
 
 // Default guest bridge: vmbr1 (isolated guest network) when present,
 // otherwise the first bridge (vmbr0 on a plain install).
@@ -529,19 +529,13 @@ export function bindWizards(ctx) {
         os_type: String(fd.get("os_type") || "linux"),
         secure_boot: fd.get("secure_boot") === "1",
         tags,
+        pool: isPeer ? null : rpoolId || null,
       };
       const job = await runCreateJob({ isPeer, targetNode, path: "/vms", payload, ui });
       const newId = job.result_id ?? job.data?.id;
       if (newId && startAfter) {
         await startAndWaitRunning({ isPeer, targetNode, startPath: `/vms/${newId}/start`, statusPath: `/vms/${newId}/status`, ui });
       } else ui.set("created");
-      if (rpoolId && newId && !isPeer) {
-        const rp = state.rpools.find((p) => p.id === rpoolId);
-        if (rp) {
-          const nextVms = Array.from(new Set([...(rp.vms || []), newId]));
-          await api("/resource-pools", "POST", { id: rp.id, comment: rp.comment || "", vms: nextVms, cts: rp.cts || [] }).catch(() => {});
-        }
-      }
       $("#vm-modal").close();
       e.target.reset();
       state.scopeType = isPeer ? "peervm" : "vm";
@@ -615,18 +609,12 @@ export function bindWizards(ctx) {
         startup_order: Number(fd.get("startup_order") || 0),
         ssh_key: String(fd.get("ssh_key") || "").trim() || null,
         tags,
+        pool: isPeer ? null : rpoolId || null,
       };
       await runCreateJob({ isPeer, targetNode, path: "/containers", payload, ui });
       if (startAfter) {
         await startAndWaitRunning({ isPeer, targetNode, startPath: `/containers/${encodeURIComponent(name)}/start`, statusPath: `/containers/${encodeURIComponent(name)}/status`, ui });
       } else ui.set("created");
-      if (rpoolId && !isPeer) {
-        const rp = state.rpools.find((p) => p.id === rpoolId);
-        if (rp) {
-          const nextCts = Array.from(new Set([...(rp.cts || []), name]));
-          await api("/resource-pools", "POST", { id: rp.id, comment: rp.comment || "", vms: rp.vms || [], cts: nextCts }).catch(() => {});
-        }
-      }
       $("#ct-modal").close();
       e.target.reset();
       state.scopeType = isPeer ? "peerct" : "ct";

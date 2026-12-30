@@ -1,6 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261230f";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230f";
-import { renderApiDoc } from "./api_doc.js?v=20261230f";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230g";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230g";
+import { renderPools, renderRoles } from "./access.js?v=20261230g";
+import { renderApiDoc } from "./api_doc.js?v=20261230g";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -522,9 +523,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <button type="button" class="sub-tab ${psub === "pools" ? "active" : ""}" data-perm-sub="pools">Pools (${state.rpools.length})</button>
           <button type="button" class="sub-tab ${psub === "audit" ? "active" : ""}" data-perm-sub="audit">2FA &amp; Audit</button>
         </div>
-        ${psub === "roles" ? `<section class="panel"><div class="panel-head"><h2>RBAC Roles &amp; Privileges (Proxmox VE Compatible)</h2></div>
-          <div class="table-wrap"><table><thead><tr><th>Role</th><th>Privileges</th><th>Description</th></tr></thead>
-          <tbody>${(state.roles || []).map((rl) => `<tr><td><strong>${esc(rl.name)}</strong></td><td><code>${esc((rl.privileges || []).join(", "))}</code></td><td>${esc(rl.description || "-")}</td></tr>`).join("") || `<tr><td colspan="3">Loading roles...</td></tr>`}</tbody></table></div></section>` : ""}
+        ${psub === "roles" ? renderRoles() : ""}
         ${psub === "tfa" ? `<section class="panel"><div class="panel-head"><h2>Two-Factor Authentication (TOTP / Authenticator App)</h2></div>
           ${state.lastTotpSecret ? `<div class="notice" style="margin-bottom:10px;">Save 2FA TOTP Base32 Secret now: <code>${esc(state.lastTotpSecret)}</code><br/><span style="font-size:0.75rem;">URI: <code>otpauth://totp/TimelyVE:${encodeURIComponent(state.lastTotpUser || "user")}?secret=${encodeURIComponent(state.lastTotpSecret)}&amp;issuer=TimelyVE</code></span></div>` : ""}
           <div class="table-wrap"><table><thead><tr><th>User</th><th>Role</th><th>2FA Status</th><th>Action</th></tr></thead>
@@ -550,7 +549,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <form id="user-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Username</label><input name="username" required placeholder="ops" /></div>
             <div class="field-group" style="margin:0;"><label>Password</label><input name="password" type="password" required minlength="8" /></div>
-            <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="Administrator">Administrator</option><option value="PVEAdmin" selected>PVEAdmin</option><option value="PVEVMUser">PVEVMUser (Guest Operator)</option><option value="PVEAuditor">PVEAuditor (Read-Only)</option></select></div>
+            <div class="field-group" style="margin:0;"><label>Role</label><select name="role">${roleOptions("", "PVEAdmin")}</select></div>
             <div class="field-group" style="margin:0;"><label>2FA TOTP</label><select name="enable_totp"><option value="0" selected>Disabled</option><option value="1">Enable TOTP</option></select></div>
             <button type="submit" class="btn-primary">Add User</button>
           </form>
@@ -563,14 +562,16 @@ export function renderDatacenterView(t, host, toolbar) {
           <form id="token-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>User</label><select name="user"><option value="root">root</option>${state.users.filter((u) => u.username !== "root").map((u) => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join("")}</select></div>
             <div class="field-group" style="margin:0;"><label>Token ID</label><input name="token_name" required placeholder="terraform" /></div>
-            <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="Administrator">Administrator</option><option value="PVEAdmin" selected>PVEAdmin</option><option value="PVEVMUser">PVEVMUser</option><option value="PVEAuditor">PVEAuditor</option></select></div>
+            <div class="field-group" style="margin:0;"><label>Role</label><select name="role">${roleOptions("", "PVEAdmin")}</select></div>
             <div class="field-group" style="margin:0;"><label>Expire Date (opt.)</label><input name="expire_date" type="date" /></div>
             <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="CI/CD or Terraform" /></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="privsep" value="1" checked /> PrivSep</label>
+            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="own_permissions" value="1" /> Only its own permissions</label>
             <button type="submit" class="btn-primary">Create API Token</button>
           </form>
+          <p class="helper-text">A token with only its own permissions can do nothing until it gets some under Permissions / ACLs, there by its full name such as <code>root!terraform</code>. It never can do more than its user.</p>
           <div class="table-wrap"><table><thead><tr><th>Token ID</th><th>Role</th><th>PrivSep</th><th>Expires</th><th>Comment</th><th>Created</th><th>Action</th></tr></thead>
-          <tbody>${state.tokens.map((tk) => `<tr><td><code>${esc(tk.id)}</code></td><td>${esc(tk.role)}</td><td>${tk.privsep !== false ? "Yes" : "Inherit"}</td><td>${tk.expires_at ? formatDateTime(tk.expires_at) : "Never"}</td><td>${esc(tk.comment || "-")}</td><td>${formatDateTime(tk.created_at)}</td><td><div class="action-row"><button type="button" class="btn-danger btn-xs" data-token-del="${esc(tk.id)}">Revoke</button></div></td></tr>`).join("") || `<tr><td colspan="7">No API tokens created.</td></tr>`}</tbody></table></div>
+          <tbody>${state.tokens.map((tk) => `<tr><td><code>${esc(tk.id)}</code></td><td>${esc(tk.role)}</td><td>${tk.own_permissions ? "Own permissions" : tk.privsep !== false ? "Yes" : "Inherit"}</td><td>${tk.expires_at ? formatDateTime(tk.expires_at) : "Never"}</td><td>${esc(tk.comment || "-")}</td><td>${formatDateTime(tk.created_at)}</td><td><div class="action-row"><button type="button" class="btn-danger btn-xs" data-token-del="${esc(tk.id)}">Revoke</button></div></td></tr>`).join("") || `<tr><td colspan="7">No API tokens created.</td></tr>`}</tbody></table></div>
         </section>` : ""}
         ${psub === "realms" ? `<section class="panel">
           <div class="panel-head"><h2>External Authentication Realms (LDAP / Active Directory / OIDC)</h2></div>
@@ -592,26 +593,15 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="panel-head"><h2>Object-Level ACLs (Path Permissions)</h2></div>
           <form id="acl-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Object Path</label><input name="path" required placeholder="/vms/100" /></div>
-            <div class="field-group" style="margin:0;"><label>User or @Group</label><input name="user" required placeholder="ops or @devops" /></div>
-            <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="PVEVMUser">PVEVMUser</option><option value="PVEAdmin">PVEAdmin</option><option value="PVEAuditor">PVEAuditor</option><option value="Administrator">Administrator</option></select></div>
+            <div class="field-group" style="margin:0;"><label>User or @Group</label><input name="user" required placeholder="ops, @devops or root!terraform" /></div>
+            <div class="field-group" style="margin:0;"><label>Role</label><select name="role">${roleOptions("", "PVEVMUser")}</select></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="propagate" value="1" checked /> Propagate</label>
             <button type="submit" class="btn-primary">Add ACL</button>
           </form>
           <div class="table-wrap"><table><thead><tr><th>Path</th><th>User</th><th>Role</th><th>Propagate</th><th>Action</th></tr></thead>
           <tbody>${state.acls.map((a) => `<tr><td><code>${esc(a.path)}</code></td><td><strong>${esc(a.user)}</strong></td><td><code>${esc(a.role)}</code></td><td>${a.propagate !== false ? "Yes" : "No"}</td><td><button type="button" class="btn-danger btn-xs" data-acl-del="${a.id}">Remove</button></td></tr>`).join("") || `<tr><td colspan="5">No object-level ACLs configured (global user roles apply).</td></tr>`}</tbody></table></div>
         </section>` : ""}
-        ${psub === "pools" ? `<section class="panel">
-          <div class="panel-head"><h2>Resource Pools (Visible in Pool View)</h2></div>
-          <form id="rpool-form" class="field-row" style="margin-bottom:12px;align-items:end;">
-            <div class="field-group" style="margin:0;"><label>Pool Name</label><input name="id" required placeholder="Production" /></div>
-            <div class="field-group" style="margin:0;"><label>VM IDs (comma)</label><input name="vms" placeholder="100,101" /></div>
-            <div class="field-group" style="margin:0;"><label>CT Names (comma)</label><input name="cts" placeholder="Hermes-Agent" /></div>
-            <div class="field-group" style="margin:0;"><label>Comment</label><input name="comment" placeholder="Prod workloads" /></div>
-            <button type="submit" class="btn-primary">Save Pool</button>
-          </form>
-          <div class="table-wrap"><table><thead><tr><th>Pool</th><th>VMs</th><th>CTs</th><th>Comment</th><th>Action</th></tr></thead>
-          <tbody>${state.rpools.map((rp) => `<tr><td><strong>${esc(rp.id)}</strong></td><td><code>${esc((rp.vms || []).join(",") || "-")}</code></td><td><code>${esc((rp.cts || []).join(",") || "-")}</code></td><td>${esc(rp.comment || "-")}</td><td><button type="button" class="btn-danger btn-xs" data-rpool-del="${esc(rp.id)}">Remove</button></td></tr>`).join("") || `<tr><td colspan="5">No resource pools defined.</td></tr>`}</tbody></table></div>
-        </section>` : ""}
+        ${psub === "pools" ? renderPools() : ""}
         ${psub === "audit" ? `<section class="panel">
           <div class="panel-head"><h2>Global 2FA Policy &amp; Security Audit Trail</h2></div>
           <form id="sec-policy-form" class="field-row" style="margin-bottom:12px;align-items:center;">

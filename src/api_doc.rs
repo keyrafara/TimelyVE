@@ -315,6 +315,21 @@ mod tests {
     }
 
     #[test]
+    fn the_list_is_there_in_indonesian() {
+        let words = include_str!("assets/ui/i18n.js");
+        // The same word in both languages, or names only.
+        let same = ["Administrator", "PVEAdmin", "Host"];
+        let known = |text: &str| text.is_empty() || same.contains(&text) || text.contains(" on /") && !text.contains([',', ';']) || words.contains(&format!("\n  {}: \"", json!(text)));
+        let list = document();
+        let texts = list.as_array().unwrap().iter().flat_map(|r| {
+            let own = r["params"].as_array().unwrap().iter().map(|p| &p["text"]);
+            [&r["group"], &r["needs"], &r["text"]].into_iter().chain(own).filter_map(Value::as_str).collect::<Vec<_>>()
+        });
+        let missing: std::collections::BTreeSet<_> = texts.filter(|t| !known(t)).collect();
+        assert!(missing.is_empty(), "add to WORDS in src/assets/ui/i18n.js: {missing:#?}");
+    }
+
+    #[test]
     fn parameters_are_those_of_the_code() {
         let sources = sources();
         let mut wanted = BTreeMap::new();

@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230f";
-import { renderContextNav } from "./tree.js?v=20261230f";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230g";
+import { renderContextNav } from "./tree.js?v=20261230g";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -162,7 +162,7 @@ export async function handleDcClick(e, ctx) {
       const u = state.users.find((x) => x.username === uname) || { username: uname, role: "Administrator", enabled: true, comment: "" };
       if ($("#uem-title")) $("#uem-title").textContent = `Edit User: ${uname}`;
       if ($("#uem-user")) $("#uem-user").value = uname;
-      if ($("#uem-role")) { $("#uem-role").value = u.role || "PVEAdmin"; $("#uem-role").disabled = uname === "root"; }
+      if ($("#uem-role")) { $("#uem-role").innerHTML = roleOptions(u.role || "PVEAdmin"); $("#uem-role").disabled = uname === "root"; }
       if ($("#uem-pass")) $("#uem-pass").value = "";
       if ($("#uem-comment")) { $("#uem-comment").value = u.comment || ""; $("#uem-comment").disabled = uname === "root"; }
       if ($("#uem-enabled")) { $("#uem-enabled").checked = u.enabled !== false; $("#uem-enabled").disabled = uname === "root"; }
@@ -544,7 +544,7 @@ export async function handleDcClick(e, ctx) {
       return true;
     }
     const rpoolDel = e.target.closest("[data-rpool-del]");
-    if (rpoolDel) {
+    if (rpoolDel && (await uiConfirm("Remove Pool", `Remove the resource pool '${rpoolDel.dataset.rpoolDel}'? Its guests stay, the permissions on it are removed.`))) {
       try { await api(`/resource-pools/${encodeURIComponent(rpoolDel.dataset.rpoolDel)}`, "DELETE"); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
       return true;
@@ -764,17 +764,6 @@ export async function handleDcSubmit(e, formId, ctx) {
           rules,
         });
         e.target.reset(); flash("Security group saved."); await refreshAll();
-      } catch (err) { state.error = err.message; renderMain(); }
-      return true;
-    }
-    if (formId === "rpool-form") {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const vms = String(fd.get("vms") || "").split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n > 0);
-      const cts = String(fd.get("cts") || "").split(",").map((s) => s.trim()).filter(Boolean);
-      try {
-        await api("/resource-pools", "POST", { id: String(fd.get("id")), comment: String(fd.get("comment") || ""), vms, cts });
-        e.target.reset(); flash("Resource pool saved."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
@@ -1185,6 +1174,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           expires_at,
           comment,
           privsep: fd.get("privsep") === "1",
+          own_permissions: fd.has("own_permissions"),
         });
         state.lastCreatedToken = res.data?.token_header || "";
         e.target.reset(); flash("API token created."); await refreshAll();

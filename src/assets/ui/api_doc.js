@@ -1,5 +1,5 @@
 // Datacenter → API: every route with what it needs and takes.
-import { $, api, esc, state } from "./core.js?v=20261230f";
+import { $, api, esc, state } from "./core.js?v=20261230g";
 
 const open = new Set();
 let words = "";
@@ -20,7 +20,7 @@ function details(r) {
   const rows = r.params.map((p) => `<tr><td><code>${esc(p.name)}</code></td><td>${esc(p.in)}</td><td>${esc(p.type)}</td><td>${p.required ? "Yes" : "No"}</td><td>${esc(p.text || "-")}</td></tr>`).join("");
   return `<div class="api-details">
     <p class="helper-text"><span>Needs</span>: <span>${esc(r.needs)}</span></p>
-    ${rows ? `<div class="table-wrap"><table data-say><thead><tr><th>Parameter</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="helper-text">No parameters.</p>`}
+    ${rows ? `<div class="table-wrap"><table data-say><thead><tr><th>Parameter</th><th>Where</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="helper-text">No parameters.</p>`}
     <pre>${esc(example(r))}</pre>
   </div>`;
 }
