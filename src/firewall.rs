@@ -825,6 +825,27 @@ fn guest_service_rules(bridges: &[String]) -> String {
     format!("    iifname {{ {names} }} udp dport {{ 53, 67 }} accept\n    iifname {{ {names} }} tcp dport 53 accept\n")
 }
 
+/// Lets nft read the rules without using them. What it refuses is not saved.
+fn check_nft_rules(rules: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("nft")
+        .args(["-c", "-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("nft failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // When nft stops early, its own message says why.
+        let _ = stdin.write_all(rules.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| format!("nft failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("The firewall rules were not changed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
 pub fn apply_nftables() -> Result<(), String> {
     // Without the rules of a damaged file the host would be open. What is in
     // force stays.
@@ -840,13 +861,14 @@ pub fn apply_nftables() -> Result<(), String> {
     let nft_text = render_nftables_ruleset_v3(&rules, &aliases, &groups, &ipsets, &opts, &gopts);
     let nft_file = "/etc/timely/firewall.nft";
     let _ = fs::create_dir_all("/etc/timely");
-    crate::state::save_text(nft_file, &nft_text).map_err(|e| e.to_string())?;
     // Not left to nft: it would hold the lock of nftables while the bridge module
     // waits for the lock of the interfaces. If somebody removes an interface at
     // that moment, both wait forever, and the host has no network.
     if !Path::new("/sys/module/nf_conntrack_bridge").exists() || !Path::new("/sys/module/nft_meta_bridge").exists() {
         let _ = std::process::Command::new("modprobe").args(["-a", "-q", "bridge", "nf_conntrack_bridge", "nft_meta_bridge"]).status();
     }
+    check_nft_rules(&nft_text)?;
+    crate::state::save_text(nft_file, &nft_text).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("nft")
         .args(["-f", nft_file])
         .output()

@@ -128,6 +128,19 @@ fn load_tls_acceptor(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, Str
     Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
+/// Where a plain HTTP request is sent to: the same host and page, over HTTPS.
+fn https_location(host: &str, uri: &str) -> Option<String> {
+    let host_ok = !host.is_empty()
+        && host.len() <= 255
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
+    if !host_ok {
+        return None;
+    }
+    // Without the slash, the rest could change the host in front of it.
+    let page: String = if uri.starts_with('/') { uri.chars().filter(|c| !c.is_ascii_control()).collect() } else { "/".into() };
+    Some(format!("https://{host}{page}"))
+}
+
 async fn handle_stream<S>(mut client: S, target: &str, peer_addr: SocketAddr, is_tls: bool, redirect_https: bool)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -156,12 +169,10 @@ where
             .find_map(|l| {
                 let (k, v) = l.split_once(':')?;
                 k.trim().eq_ignore_ascii_case("host").then(|| v.trim())
-            })
-            .filter(|h| !h.is_empty() && !h.chars().any(|c| c.is_ascii_control() || c.is_whitespace()));
-        if let Some(h) = host {
-            let clean_uri: String = uri.chars().filter(|c| !c.is_ascii_control()).collect();
+            });
+        if let Some(location) = host.and_then(|h| https_location(h, uri)) {
             let resp = format!(
-                "HTTP/1.1 301 Moved Permanently\r\nLocation: https://{h}{clean_uri}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             let _ = client.write_all(resp.as_bytes()).await;
             let _ = client.shutdown().await;
@@ -412,6 +423,17 @@ mod tests {
     use std::time::Duration;
 
     const WS: &[u8] = b"GET /api/v1/shell/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\r\n";
+
+    #[test]
+    fn the_way_to_https_stays_on_the_same_host() {
+        assert_eq!(https_location("panel.example:8006", "/a?b=c").unwrap(), "https://panel.example:8006/a?b=c");
+        assert_eq!(https_location("[fd00::1]:8006", "/").unwrap(), "https://[fd00::1]:8006/");
+        assert_eq!(https_location("panel.example", "@other.example/").unwrap(), "https://panel.example/");
+        assert_eq!(https_location("panel.example", "http://other.example/").unwrap(), "https://panel.example/");
+        for bad in ["", "a b", "a/b", "a@b", "a?b", "a#b", "a\\b", "a%2fb", "a\"b"] {
+            assert_eq!(https_location(bad, "/"), None, "{bad}");
+        }
+    }
 
     fn forwarded(raw: &[u8]) -> String {
         let end = head_end(raw).unwrap();

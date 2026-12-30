@@ -26,7 +26,7 @@ use tokio::net::TcpStream;
 use timely_core::auth::{
     add_acl, add_webauthn_cred, can_access_object, can_audit_host, matching_user_acls, session_acl_principal, constant_time_eq, create_token, create_user,
     delete_acl, delete_group, delete_resource_pool, delete_token, delete_user,
-    delete_webauthn_cred, extract_cookie_token, get_security_policy, get_webauthn_cred,
+    delete_webauthn_cred, extract_cookie_token, get_security_policy, get_webauthn_cred, host_without_port,
     has_privilege, list_acls, list_audit_log, list_groups, list_resource_pools, list_roles,
     list_tokens, list_users, list_webauthn_creds, record_audit, save_security_policy,
     sync_realm, tfa_factors_for, update_user, update_webauthn_sign_count, upsert_group,
@@ -1301,6 +1301,11 @@ async fn api_health() -> impl IntoResponse {
     }))
 }
 
+/// The address the panel was asked under. Passkeys are made for it and checked with it.
+fn webauthn_host(headers: &HeaderMap) -> String {
+    host_without_port(headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost"))
+}
+
 fn is_https_request(headers: &HeaderMap) -> bool {
     headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|s| s.eq_ignore_ascii_case("https")).unwrap_or(false)
         || headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.starts_with("https://")).unwrap_or(false)
@@ -1374,8 +1379,7 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
                     .await;
                 let webauthn_ch = if has_webauthn {
                     let creds = list_webauthn_creds(Some(&req.username));
-                    let host_hdr = in_headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-                    let rp_id = host_hdr.split(':').next().unwrap_or("localhost");
+                    let rp_id = webauthn_host(&in_headers);
                     let challenge = state.auth.create_webauthn_challenge(&req.username).await;
                     let allow: Vec<_> = creds.iter().map(|c| json!({ "type": "public-key", "id": c.id })).collect();
                     Some(json!({ "challenge": challenge, "rpId": rp_id, "allowCredentials": allow, "timeout": 60000 }))
@@ -1460,8 +1464,7 @@ async fn api_delete_webauthn(
 
 async fn api_webauthn_reg_start(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-    let rp_id = host_hdr.split(':').next().unwrap_or("localhost");
+    let rp_id = webauthn_host(&headers);
     let challenge = state.auth.create_webauthn_challenge(&info.username).await;
     let uid_b64 = base64url_nopad_str(info.username.as_bytes());
     Json(json!({
@@ -1511,7 +1514,7 @@ async fn api_webauthn_reg_finish(
     if !state.auth.consume_webauthn_challenge(&req.challenge, Some(&info.username)).await {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid or expired WebAuthn challenge" }))).into_response();
     }
-    match verify_webauthn_registration(&req.challenge, &req.client_data_json, &req.attestation_object) {
+    match verify_webauthn_registration(&req.challenge, &req.client_data_json, &req.attestation_object, &webauthn_host(&headers)) {
         Ok((id, x, y, sign_count)) => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let label = req.label.unwrap_or_else(|| "Security Key".into()).trim().chars().take(48).collect::<String>();
@@ -1556,8 +1559,7 @@ async fn api_tfa_webauthn_start(
     if creds.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "No security keys registered for this user" }))).into_response();
     }
-    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-    let rp_id = host_hdr.split(':').next().unwrap_or("localhost");
+    let rp_id = webauthn_host(&headers);
     let challenge = state.auth.create_webauthn_challenge(&pending.username).await;
     let allow: Vec<_> = creds.iter().map(|c| json!({ "type": "public-key", "id": c.id })).collect();
     Json(json!({ "data": { "challenge": challenge, "rpId": rp_id, "allowCredentials": allow, "timeout": 60000 } })).into_response()
@@ -1628,7 +1630,7 @@ async fn api_tfa_finish(
                 match state.auth.consume_webauthn_challenge_user(ch).await {
                     Some(exp_user) if exp_user == pending.username => match get_webauthn_cred(id) {
                         Some(cred) if cred.username == pending.username => {
-                            match verify_webauthn_assertion(&cred, ch, cdj, ad, sig) {
+                            match verify_webauthn_assertion(&cred, ch, cdj, ad, sig, &webauthn_host(&in_headers)) {
                                 Ok(new_cnt) => {
                                     let _ = update_webauthn_sign_count(&cred.id, new_cnt);
                                     Ok(())
@@ -4834,11 +4836,18 @@ async fn api_list_isos(State(state): State<AppState>, headers: HeaderMap, Query(
 
 async fn api_download_iso(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Json(req): Json<DownloadIsoRequest>) -> impl IntoResponse {
     if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
-    let fname = req.filename.clone();
-    let tid = state.tasks.start("iso-download", &fname).await;
-    match download_iso_in(q.storage.as_deref(), req).await {
-        Ok(name) => { state.tasks.finish(&tid, true, format!("Downloaded {name}")).await; (StatusCode::CREATED, Json(json!({ "ok": true, "filename": name }))).into_response() }
-        Err(e) => { state.tasks.finish(&tid, false, e.clone()).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
+    // Started here, where it is known who asked for it.
+    let tid = state.tasks.start("iso-download", &req.filename).await;
+    // Goes on when the browser is closed: the request would take its end along.
+    let job = tokio::spawn(async move {
+        let res = download_iso_in(q.storage.as_deref(), req).await;
+        let said = res.as_ref().map_or_else(|e| e.clone(), |name| format!("Downloaded {name}"));
+        state.tasks.finish(&tid, res.is_ok(), said).await;
+        res
+    });
+    match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(name) => (StatusCode::CREATED, Json(json!({ "ok": true, "filename": name }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
 

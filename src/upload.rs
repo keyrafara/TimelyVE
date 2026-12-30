@@ -34,7 +34,21 @@ impl std::fmt::Display for UploadError {
 
 /// Removes the partial file unless the upload completed, also when the
 /// request is dropped halfway.
-struct PartialFile(PathBuf);
+pub(crate) struct PartialFile(PathBuf);
+
+impl PartialFile {
+    /// A new name in the directory for partial files below `dir`.
+    pub(crate) fn new_in(dir: &Path) -> std::io::Result<Self> {
+        let partial_dir = dir.join(PARTIAL_DIR);
+        fs::create_dir_all(&partial_dir)?;
+        remove_stale_partials(&partial_dir);
+        Ok(Self(partial_dir.join(crate::auth::random_hex(12))))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for PartialFile {
     fn drop(&mut self) {
@@ -84,10 +98,7 @@ where
     if dest.symlink_metadata().is_ok() {
         return Err(UploadError::Exists(name.into()));
     }
-    let partial_dir = dir.join(PARTIAL_DIR);
-    fs::create_dir_all(&partial_dir).map_err(io)?;
-    remove_stale_partials(&partial_dir);
-    let partial = PartialFile(partial_dir.join(crate::auth::random_hex(12)));
+    let partial = PartialFile::new_in(dir).map_err(io)?;
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

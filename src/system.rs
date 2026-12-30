@@ -644,12 +644,7 @@ pub async fn dispatch_notification_filtered(
         let mail_path = format!("/run/timely/notify-{}-{stamp}.eml", std::process::id());
         let netrc_path = format!("/run/timely/notify-{}-{stamp}.netrc", std::process::id());
         let eml = format!("From: {safe_from}\r\nTo: {safe_to}\r\nSubject: {safe_subject}\r\n\r\n{rendered_body}\r\n");
-        let _ = fs::write(&mail_path, eml);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&mail_path, fs::Permissions::from_mode(0o600));
-        }
+        let mut written = crate::auth::write_secret_new_file(&mail_path, eml.as_bytes());
         let mut cmd = tokio::process::Command::new("curl");
         cmd.args([
             "-sf",
@@ -669,16 +664,20 @@ pub async fn dispatch_notification_filtered(
         }
         let has_auth = !cfg.smtp_user.trim().is_empty();
         if has_auth {
-            let line = format!("machine {} login {} password {}\n", cfg.smtp_host.trim(), cfg.smtp_user.trim(), cfg.smtp_pass);
-            let _ = fs::write(&netrc_path, line);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&netrc_path, fs::Permissions::from_mode(0o600));
-            }
+            // One line, or a line break in a value would start an entry of its own.
+            let line = format!(
+                "machine {} login {} password {}\n",
+                sanitize_hdr(cfg.smtp_host.trim()),
+                sanitize_hdr(cfg.smtp_user.trim()),
+                sanitize_hdr(&cfg.smtp_pass)
+            );
+            written = written.and_then(|_| crate::auth::write_secret_new_file(&netrc_path, line.as_bytes()));
             cmd.args(["--netrc-file", &netrc_path]);
         }
-        let out = cmd.output().await;
+        let out = match written {
+            Ok(()) => cmd.output().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
         let _ = fs::remove_file(&mail_path);
         if has_auth {
             let _ = fs::remove_file(&netrc_path);

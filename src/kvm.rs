@@ -3893,14 +3893,16 @@ pub fn rollback_snapshot(id: u32, name: &str) -> Result<(), String> {
 
 pub fn delete_snapshot(id: u32, name: &str) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
-    let mut meta = load_snaps_meta(id);
-    meta.retain(|s| s.tag != clean);
-    crate::state::save_json_or_log(snaps_meta_path(id), &meta);
     let cfg_opt = get_vm_config(id).ok();
     let handled_primary_blk = cfg_opt.as_ref().is_some_and(|c| !c.volume_uri.is_empty());
     if handled_primary_blk {
         if let Some(ref cfg) = cfg_opt {
-            crate::storage_pools::block_volume_snapshot(&cfg.volume_uri, &clean, "delete")?;
+            if let Err(e) = crate::storage_pools::block_volume_snapshot(&cfg.volume_uri, &clean, "delete") {
+                // Removed by hand on the storage: the list has to forget it too.
+                if !crate::storage_pools::snapshot_is_gone(&e) {
+                    return Err(e);
+                }
+            }
         }
     } else {
         let disk = cfg_opt
@@ -3934,6 +3936,11 @@ pub fn delete_snapshot(id: u32, name: &str) -> Result<(), String> {
     if efi.exists() {
         let _ = Command::new("qemu-img").args(["snapshot", "-d", &clean, &efi.to_string_lossy()]).output();
     }
+    // Last: a snapshot that could not be deleted stays in the list.
+    let _lock = crate::state::lock();
+    let mut meta = load_snaps_meta(id);
+    meta.retain(|s| s.tag != clean);
+    crate::state::save_json_or_log(snaps_meta_path(id), &meta);
     Ok(())
 }
 
