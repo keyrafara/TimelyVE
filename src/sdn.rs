@@ -74,6 +74,9 @@ pub struct ReplicationJob {
     pub last_run: u64,
     #[serde(default)]
     pub last_status: String,
+    /// The node with the original. All nodes have this list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -770,6 +773,7 @@ pub fn add_replication_job(req: AddReplicationRequest) -> Result<ReplicationJob,
         enabled: true,
         last_run: 0,
         last_status: "pending".into(),
+        node: crate::cluster::local_node_name(),
     };
     list.push(job.clone());
     save_replication_jobs(&list)?;
@@ -783,83 +787,111 @@ pub fn delete_replication_job(id: u64) -> Result<(), String> {
     save_replication_jobs(&list)
 }
 
+/// Snapshots of a dataset, oldest first. `None` when the dataset is not there.
+async fn snapshots(host: Option<&str>, dataset: &str) -> Result<Option<Vec<String>>, String> {
+    let list = format!("zfs list -H -t snapshot -d 1 -o name -s creation '{dataset}' 2>/dev/null || {{ zfs list -H '{dataset}' >/dev/null 2>&1 || echo -; }}");
+    let out = match host {
+        Some(host) => crate::cluster::ssh_quiet(host, &list).await?,
+        None => {
+            let out = tokio::process::Command::new("sh").args(["-c", &list]).output().await.map_err(|e| e.to_string())?;
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
+    let names = out.lines().filter_map(|l| l.split_once('@')).map(|(_, name)| name.trim().to_string()).collect();
+    Ok(if out == "-" { None } else { Some(names) })
+}
+
+/// The newest snapshot of replications that both sides have.
+fn common_snapshot<'a>(here: &'a [String], there: &[String]) -> Option<&'a String> {
+    here.iter().rev().find(|s| s.starts_with("timely-rep-") && there.contains(s))
+}
+
+/// Those of this job, and those from before 1.5.0, which had no number.
+fn is_of_job(snapshot: &str, id: u64, only_job: bool) -> bool {
+    match snapshot.strip_prefix("timely-rep-") {
+        Some(rest) => rest.split_once('-').map_or(only_job, |(number, _)| number == id.to_string()),
+        None => false,
+    }
+}
+
+async fn replicate(job: &ReplicationJob, now: u64, only_job: bool) -> Result<(), String> {
+    let Some(here) = snapshots(None, &job.dataset).await? else { return Err(format!("there is no dataset {} on this node", job.dataset)) };
+    let there = snapshots(Some(&job.target_host), &job.target_dataset).await?;
+    let base = there.as_ref().and_then(|t| common_snapshot(&here, t));
+    if there.is_some() && base.is_none() {
+        return Err(format!("{} on {} is not a copy of it, or has no snapshot in common. Remove it there to begin again", job.target_dataset, job.target_host));
+    }
+    let new = format!("timely-rep-{}-{now}", job.id);
+    let run = |script: String| async move {
+        let out = tokio::process::Command::new("bash").args(["-o", "pipefail", "-c", &script]).output().await.map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    };
+    run(format!("zfs snapshot '{}@{new}'", job.dataset)).await?;
+    let from = base.map(|b| format!("-i '@{b}' ")).unwrap_or_default();
+    let sent = run(format!(
+        "zfs send {from}'{}@{new}' | ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -- '{}' zfs recv -F '{}'",
+        job.dataset, job.target_host, job.target_dataset
+    ))
+    .await;
+    if sent.is_err() {
+        let _ = run(format!("zfs destroy '{}@{new}'", job.dataset)).await;
+        return sent;
+    }
+    // Only the last one is needed on both sides for the next time.
+    for old in here.iter().filter(|s| is_of_job(s, job.id, only_job)) {
+        let _ = run(format!("zfs destroy '{}@{old}'", job.dataset)).await;
+    }
+    for old in there.unwrap_or_default().iter().filter(|s| is_of_job(s, job.id, only_job)) {
+        let _ = crate::cluster::ssh_quiet(&job.target_host, &format!("zfs destroy '{}@{old}'", job.target_dataset)).await;
+    }
+    Ok(())
+}
+
 pub async fn run_due_replications() {
-    let mut list = list_replication_jobs();
-    let now = now_secs();
-    let mut changed = false;
-    for job in &mut list {
-        if !job.enabled || now.saturating_sub(job.last_run) < job.interval_mins.saturating_mul(60) {
+    let list = list_replication_jobs();
+    let me = crate::cluster::local_node_name();
+    for job in list.iter().filter(|j| j.enabled) {
+        let now = now_secs();
+        if now.saturating_sub(job.last_run) < job.interval_mins.saturating_mul(60) {
             continue;
         }
-        let snap = format!("{}@timely-rep-{now}", job.dataset);
-        let prev_snaps: Vec<String> = Command::new("zfs")
-            .args(["list", "-H", "-t", "snapshot", "-o", "name", "-s", "creation", &job.dataset])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|n| n.contains("@timely-rep-"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let snap_ok = tokio::process::Command::new("zfs")
-            .args(["snapshot", &snap])
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if snap_ok {
-            let send_cmd = if let Some(prev) = prev_snaps.last() {
-                format!(
-                    "zfs send -i '{}' '{}' | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -- '{}' zfs recv -F '{}'",
-                    prev, snap, job.target_host, job.target_dataset
-                )
-            } else {
-                format!(
-                    "zfs send '{}' | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -- '{}' zfs recv -F '{}'",
-                    snap, job.target_host, job.target_dataset
-                )
-            };
-            let ok = tokio::process::Command::new("sh")
-                .args(["-c", &send_cmd])
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                for old in prev_snaps {
-                    let _ = tokio::process::Command::new("zfs").args(["destroy", &old]).status().await;
-                }
-            } else {
-                // Clean up unsent snapshot on failure so incremental replication does not wedge
-                let _ = tokio::process::Command::new("zfs").args(["destroy", &snap]).status().await;
-            }
-            job.last_status = if ok { "ok".into() } else { "error".into() };
-        } else {
-            job.last_status = "zfs-not-available".into();
+        // A job from before 1.5.0 does not say on which node it is.
+        let mine = if job.node.is_empty() { matches!(snapshots(None, &job.dataset).await, Ok(Some(_))) } else { job.node == me };
+        if !mine {
+            continue;
         }
-        job.last_run = now;
-        changed = true;
-    }
-    if changed {
+        let only_job = list.iter().filter(|j| j.dataset == job.dataset).count() == 1;
+        let done = replicate(job, now, only_job).await;
+        if let Err(e) = &done {
+            eprintln!("Replication of {} to {}: {e}", job.dataset, job.target_host);
+        }
         // Sending takes long; jobs may have been added or removed since.
         let _lock = crate::state::lock();
         let mut now_listed = list_replication_jobs();
-        for job in &mut now_listed {
-            if let Some(done) = list.iter().find(|j| j.id == job.id) {
-                job.last_run = done.last_run;
-                job.last_status = done.last_status.clone();
-            }
+        if let Some(listed) = now_listed.iter_mut().find(|j| j.id == job.id) {
+            listed.last_run = now;
+            listed.node = me.clone();
+            listed.last_status = done.map_or_else(|e| format!("error: {}", e.chars().take(300).collect::<String>()), |()| "ok".into());
         }
-        let _ = save_replication_jobs(&now_listed);
+        if let Err(e) = save_replication_jobs(&now_listed) {
+            eprintln!("{e}");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replication_goes_on_from_what_both_have() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let here = list(&["daily", "timely-rep-100", "timely-rep-1-200", "timely-rep-2-300"]);
+        assert_eq!(super::common_snapshot(&here, &list(&["timely-rep-1-200", "timely-rep-100"])).unwrap(), "timely-rep-1-200");
+        assert_eq!(super::common_snapshot(&here, &list(&["daily"])), None);
+        assert!(super::is_of_job("timely-rep-1-200", 1, false) && !super::is_of_job("timely-rep-1-200", 2, true) && !super::is_of_job("timely-rep-12-3", 1, true));
+        // Without a number it can belong to any job of this dataset.
+        assert!(super::is_of_job("timely-rep-100", 1, true) && !super::is_of_job("timely-rep-100", 1, false) && !super::is_of_job("daily", 1, true));
+    }
+
     #[test]
     fn every_network_has_a_dhcp_server_of_its_own() {
         let net = |name: &str, cidr: &str| {
