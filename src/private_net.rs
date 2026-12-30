@@ -356,6 +356,56 @@ pub fn ensure_for(guest: &GuestRef) -> Result<(), String> {
     Ok(())
 }
 
+/// The address of the host in the private network with this bridge.
+pub fn gateway_of(bridge: &str) -> Option<String> {
+    let net = networks().into_iter().find(|v| is_name(bridge) && v.name == bridge)?;
+    net.cidr.split('/').next().map(String::from)
+}
+
+/// The resolvers that a guest behind this gateway can ask, of those it should
+/// have: public ones, one of its own, or the gateway. That is also the only one
+/// when there is no other.
+pub fn reachable(gateway: &str, wanted: &str) -> String {
+    let closed: Vec<(u32, u32)> = CLOSED.split(", ").filter(|net| !net.starts_with("127.")).filter_map(range).collect();
+    let there = |ip: &&str| {
+        let Ok(addr) = ip.parse::<Ipv4Addr>().map(u32::from) else { return false };
+        *ip == gateway || !closed.iter().any(|(from, to)| (*from..=*to).contains(&addr))
+    };
+    let good: Vec<&str> = resolvers_in(wanted).filter(there).collect();
+    if good.is_empty() { gateway.to_string() } else { good.join(", ") }
+}
+
+fn resolvers_in(list: &str) -> impl Iterator<Item = &str> {
+    list.split(|c: char| c == ',' || c.is_whitespace()).filter(|ip| !ip.is_empty())
+}
+
+/// In a resolv.conf that was written for a private network.
+pub const RESOLV_MARK: &str = "# For the private network of TimelyVE";
+
+/// The resolvers for a container before it starts, and whether resolv.conf gets
+/// them too. `set` are those in its settings, `fixed` says that it has an address
+/// of its own and does not ask for one, and `now` is its resolv.conf.
+pub fn resolvers_inside(gateway: Option<&str>, set: Option<&str>, fixed: bool, now: &str) -> (Option<String>, bool) {
+    if let Some(set) = set {
+        return (Some(gateway.map_or_else(|| set.to_string(), |g| reachable(g, set))), true);
+    }
+    let listed = now.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).map(str::trim);
+    // A resolver inside the container gets its own from the network settings.
+    let (inside, others): (Vec<&str>, Vec<&str>) = listed.partition(|ip| ip.starts_with("127.") || *ip == "::1");
+    let others = others.join(", ");
+    let Some(gateway) = gateway else {
+        // It has moved to another network.
+        return if now.lines().any(|l| l.trim() == RESOLV_MARK) { (Some(crate::network::host_dns_servers_csv()), true) } else { (None, false) };
+    };
+    let good = reachable(gateway, &others);
+    let other = good != others;
+    match (fixed, others.is_empty()) {
+        (true, _) => (Some(good), other && inside.is_empty()),
+        (false, false) if other => (Some(good), true),
+        _ => (None, false),
+    }
+}
+
 /// Called every few seconds: somebody may have emptied nftables, and the host
 /// may be in another network now.
 pub fn keep() {
@@ -463,6 +513,33 @@ mod tests {
         assert_eq!(choose(&[SdnVnet { name: "lab".into(), cidr: "10.201.0.1/21".into(), ..Default::default() }], &[], |_| false).unwrap(), 8);
         assert!(gateway(NETS).is_private() && format!("{PREFIX}{NETS}").len() <= 15);
         assert_eq!(subnet("10.201.3.1/24").as_deref(), Some("10.201.3.0/24"));
+    }
+
+    #[test]
+    fn a_guest_asks_only_resolvers_it_can_reach() {
+        let gw = "10.201.3.1";
+        for (wanted, got) in [("", gw), ("192.168.1.1", gw), ("192.168.1.1, 1.1.1.1", "1.1.1.1"), ("9.9.9.9 10.201.3.1", "9.9.9.9, 10.201.3.1"), ("10.201.4.1", gw), ("fd00::1", gw), ("100.64.0.9,127.0.0.1", "127.0.0.1")] {
+            assert_eq!(reachable(gw, wanted), got, "{wanted}");
+        }
+        let private = |set, fixed, now: &str| resolvers_inside(Some(gw), set, fixed, now);
+        let is = |ip: &str, file| (Some(ip.to_string()), file);
+        // With an address of its own nobody else tells it.
+        assert_eq!(private(None, true, ""), is(gw, true));
+        assert_eq!(private(None, true, "search lan\nnameserver 192.168.1.1\n"), is(gw, true));
+        assert_eq!(private(None, true, "nameserver 1.1.1.1\n"), is("1.1.1.1", false));
+        assert_eq!(private(None, true, "nameserver 127.0.0.53\n"), is(gw, false));
+        // DHCP does, unless a file that came with the disk says something else.
+        assert_eq!(private(None, false, ""), (None, false));
+        assert_eq!(private(None, false, "nameserver 10.201.3.1\n"), (None, false));
+        assert_eq!(private(None, false, "nameserver 192.168.1.1\n"), is(gw, true));
+        assert_eq!(private(Some("192.168.1.1, 8.8.8.8"), false, ""), is("8.8.8.8", true));
+        // On all other networks it stays as it is.
+        for now in ["", "nameserver 192.168.1.1\n", "nameserver 10.201.3.1\n"] {
+            assert_eq!(resolvers_inside(None, None, true, now), (None, false));
+            assert_eq!(resolvers_inside(None, Some("192.168.1.1"), true, now), is("192.168.1.1", true));
+        }
+        let moved = resolvers_inside(None, None, true, &format!("{RESOLV_MARK}\nnameserver 10.201.3.1\n"));
+        assert!(moved.1 && !moved.0.unwrap().contains("10.201.3.1"));
     }
 
     #[test]
