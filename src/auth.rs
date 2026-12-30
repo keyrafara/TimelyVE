@@ -131,7 +131,7 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResourcePool {
     pub id: String,
     #[serde(default)]
@@ -140,14 +140,27 @@ pub struct ResourcePool {
     pub vms: Vec<u32>,
     #[serde(default)]
     pub cts: Vec<String>,
+    /// Storages that a permission on the pool gives as well: for disks and
+    /// backups of its guests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub storage: Vec<String>,
+    /// Bridges its guests may be connected to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
+    /// Tells this pool from an earlier one of the same name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mark: String,
 }
 
-#[derive(Debug, Deserialize)]
+/// What is left out stays as it is.
+#[derive(Debug, Default, Deserialize)]
 pub struct UpsertResourcePoolRequest {
     pub id: String,
     pub comment: Option<String>,
     pub vms: Option<Vec<u32>>,
     pub cts: Option<Vec<String>>,
+    pub storage: Option<Vec<String>>,
+    pub networks: Option<Vec<String>>,
 }
 
 pub fn list_resource_pools() -> Vec<ResourcePool> {
@@ -161,28 +174,57 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
     let _lock = crate::state::lock();
     let id = sanitize_tag(&req.id)?;
     let mut list = list_resource_pools();
+    let idx = list.iter().position(|p| p.id == id).unwrap_or(list.len());
+    let old = list.get(idx).cloned().unwrap_or_else(|| ResourcePool { id, mark: random_hex(8), ..Default::default() });
+    // Only what is new is checked, so a pool can still be edited when a storage
+    // of it is gone.
+    for storage in req.storage.iter().flatten().filter(|s| !old.storage.contains(s)) {
+        crate::known::storage(storage)?;
+    }
+    for bridge in req.networks.iter().flatten().filter(|n| !old.networks.contains(n)) {
+        crate::known::bridge(bridge)?;
+    }
     let entry = ResourcePool {
-        id: id.clone(),
-        comment: req.comment.unwrap_or_default(),
-        vms: req.vms.unwrap_or_default(),
-        cts: req.cts.unwrap_or_default(),
+        comment: req.comment.unwrap_or(old.comment),
+        vms: req.vms.unwrap_or(old.vms),
+        cts: req.cts.unwrap_or(old.cts),
+        storage: req.storage.unwrap_or(old.storage),
+        networks: req.networks.unwrap_or(old.networks),
+        id: old.id,
+        mark: old.mark,
     };
-    if let Some(ex) = list.iter_mut().find(|p| p.id == id) {
-        *ex = entry;
+    if idx < list.len() {
+        list[idx] = entry;
     } else {
         list.push(entry);
     }
-    let _ = fs::create_dir_all("/etc/timely");
-    crate::state::save_json(RPOOLS_FILE, &list)?;
+    save_resource_pools(&list)?;
     Ok(list)
+}
+
+fn save_resource_pools(list: &[ResourcePool]) -> Result<(), String> {
+    let _ = fs::create_dir_all("/etc/timely");
+    crate::state::save_json(RPOOLS_FILE, &list.to_vec())
+}
+
+/// Change pools as they are now, without a request in between.
+pub(crate) fn change_resource_pools<T>(change: impl FnOnce(&mut Vec<ResourcePool>) -> Result<T, String>) -> Result<T, String> {
+    let _lock = crate::state::lock();
+    let mut list = list_resource_pools();
+    let done = change(&mut list)?;
+    save_resource_pools(&list)?;
+    Ok(done)
 }
 
 pub fn delete_resource_pool(id: &str) -> Result<Vec<ResourcePool>, String> {
     let _lock = crate::state::lock();
     let mut list = list_resource_pools();
     list.retain(|p| p.id != id);
-    let _ = fs::create_dir_all("/etc/timely");
-    crate::state::save_json(RPOOLS_FILE, &list)?;
+    save_resource_pools(&list)?;
+    // They would be for the next pool of this name.
+    let path = format!("/pool/{id}");
+    drop_acls(|a| a.path == path || a.path.starts_with(&format!("{path}/")))?;
+    crate::backup::forget_pool(id)?;
     Ok(list)
 }
 
@@ -2385,7 +2427,7 @@ mod tests {
         assert!(verify_secret_or_hash("my-secret-token", &tok_h));
         assert!(!verify_secret_or_hash("wrong", &tok_h));
 
-        let pools = vec![ResourcePool { id: "prod".into(), comment: String::new(), vms: vec![100], cts: vec!["web".into()] }];
+        let pools = vec![ResourcePool { id: "prod".into(), comment: String::new(), vms: vec![100], cts: vec!["web".into()], ..Default::default() }];
         let pool_acl = AclEntry { id: 2, path: "/pool/prod".into(), user: "u".into(), role: "PVEVMUser".into(), propagate: true };
         assert!(acl_matches_object_or_pool(&pool_acl, "/vms/100", &pools));
         assert!(acl_matches_object_or_pool(&pool_acl, "/cts/web", &pools));

@@ -169,6 +169,7 @@ pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
                     || name.ends_with(".sha256")
                     || name.ends_with(".verify.json")
                     || name.ends_with(SCHEDULE_MARK)
+                    || name.ends_with(crate::pools::OWNER_MARK)
                 {
                     continue;
                 }
@@ -1000,6 +1001,7 @@ pub async fn create_vm_backup_opts(
             .await
             .map_err(|e| format!("checksum task failed: {e}"))??;
     }
+    crate::pools::note_backup_owner(&bdir, &archive_name, &crate::forget::GuestRef::Vm(id))?;
     Ok(archive_name)
 }
 
@@ -1217,6 +1219,9 @@ pub async fn create_ct_backup_opts(
             pct_conf.push_str(&format!("{}: {s}\n", cols[0]));
         }
     }
+    if crate::lxc::read_ct_net_mode(&clean) == "none" {
+        pct_conf.push_str(&format!("{NO_NETWORK}\n"));
+    }
     for (i, (mp_src, mp_rel)) in raw_mps.iter().enumerate() {
         let mgb = fs::metadata(mp_src)
             .map(|m| m.len().div_ceil(1024 * 1024 * 1024).max(1))
@@ -1308,6 +1313,7 @@ pub async fn create_ct_backup_opts(
             .await
             .map_err(|e| format!("checksum task failed: {e}"))??;
     }
+    crate::pools::note_backup_owner(&bdir, &archive_name, &crate::forget::GuestRef::Ct(clean, None))?;
     Ok(archive_name)
 }
 
@@ -1325,6 +1331,12 @@ pub struct RestoreOptions {
     /// caller sets it after checking the role.
     #[serde(skip)]
     pub trusted: bool,
+    /// The resource pool for a new guest.
+    #[serde(default)]
+    pub pool: Option<String>,
+    /// Made from `pool` by the caller.
+    #[serde(skip)]
+    pub place: crate::pools::Place,
 }
 
 pub async fn restore_backup(name: &str) -> Result<String, String> {
@@ -1541,12 +1553,18 @@ async fn restore_vm_archive(
     }
     // Held until the VM is complete.
     let (_new, _lock);
+    let guest = crate::forget::GuestRef::Vm(new_id);
+    let mut joined = None;
+    let mut before = None;
     if !vm_config_path(new_id).exists() && !opts.force.unwrap_or(false) {
         _new = crate::new_guest::claim_vm(Some(new_id)).map_err(|e| format!("{e} (or enable force overwrite)"))?;
+        joined = Some(opts.place.join(guest)?);
     } else if !opts.force.unwrap_or(false) {
         return Err(format!("Guest ID {new_id} is already used by VM {new_id} (or enable force overwrite)"));
     } else {
-        _lock = crate::busy::begin(&crate::forget::GuestRef::Vm(new_id), "a restore")?;
+        opts.place.may_replace(&guest)?;
+        _lock = crate::busy::begin(&guest, "a restore")?;
+        before = read_vm_config(&vm_config_path(new_id));
         // Before the disks are replaced: the new settings could not be saved.
         let path = vm_config_path(new_id);
         if crate::state::check_json::<crate::kvm::VmConfig>(&path).is_err() {
@@ -1564,14 +1582,19 @@ async fn restore_vm_archive(
     }
     if let Some(br) = opts.bridge.as_deref().and_then(|b| crate::kvm::sanitize_tag(b).ok()) {
         crate::known::bridge(&br)?;
+        if opts.place.is_limited() {
+            crate::kvm::connect_to(&mut cfg, &br)?;
+        }
         cfg.bridge = br;
     }
-    if let Some(st) = opts.target_storage.as_deref().and_then(|s| crate::kvm::sanitize_tag(s).ok()) {
+    opts.place.check_restored_vm(&mut cfg, before.as_ref())?;
+    let target_storage = opts.place.storage_for_copy(opts.target_storage.as_deref(), std::slice::from_ref(&cfg.storage))?;
+    if let Some(st) = target_storage.as_deref().and_then(|s| crate::kvm::sanitize_tag(s).ok()) {
         cfg.storage = st;
     }
     crate::storage_pools::require_mounted(Some(&cfg.storage))?;
     cfg.id = new_id;
-    cfg.vnc_port = 5900 + ((new_id % 900) as u16);
+    cfg.vnc_port = before.as_ref().map_or_else(|| crate::kvm::allocate_vnc_port(new_id), |b| b.vnc_port);
     if new_id != orig_id {
         crate::kvm::own_addresses(&mut cfg, crate::kvm::guest_id_in_use(orig_id).is_some());
     }
@@ -1595,6 +1618,9 @@ async fn restore_vm_archive(
         let _ = fs::copy(&src_efi_raw, crate::kvm::vm_efivars_legacy_path(new_id));
     }
     crate::state::save_secret_json(vm_config_path(new_id), &cfg)?;
+    if let Some(joined) = joined {
+        joined.keep();
+    }
     if let Some(ci) = cfg.cloudinit.clone().filter(|_| new_id != orig_id) {
         let _ = crate::kvm::generate_cloudinit_iso(new_id, ci);
     }
@@ -1738,11 +1764,16 @@ async fn restore_raw_ct_archive(
     if crate::lxc::is_ct_running_live(&name) {
         return Err(format!("Stop running container '{name}' before restoring over it"));
     }
-    let _lock = crate::busy::begin(&crate::forget::GuestRef::Ct(name.clone(), None), "a restore")?;
+    let guest = crate::forget::GuestRef::Ct(name.clone(), None);
+    let _lock = crate::busy::begin(&guest, "a restore")?;
     let exists = target.symlink_metadata().is_ok();
+    if exists {
+        opts.place.may_replace(&guest)?;
+    }
     if exists && !opts.force.unwrap_or(false) {
         return Err(format!("Container '{name}' already exists (enable force overwrite or destroy it first)"));
     }
+    let joined = if exists { None } else { Some(opts.place.join(guest)?) };
     // Unpack next to the target, so a broken archive leaves the old one alone.
     fs::create_dir_all("/var/lib/lxc").map_err(|e| e.to_string())?;
     let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".timely-ctrest")?;
@@ -1768,6 +1799,9 @@ async fn restore_raw_ct_archive(
         }
         return Err(format!("restore '{name}' failed: {e}"));
     }
+    if let Some(joined) = joined {
+        joined.keep();
+    }
     // Archives of this old format hold the directory of the container as it was.
     let limited = fs::read_to_string(target.join("config")).is_ok_and(|c| c.lines().any(|l| l.trim().starts_with("lxc.rootfs.path") && l.trim().ends_with(".raw")));
     let note = if limited { "" } else { ". Its files are in a directory without a size limit. Resize its disk to give it one" };
@@ -1777,13 +1811,13 @@ async fn restore_raw_ct_archive(
 async fn restore_backup_from_path(
     archive_path_ref: &Path,
     logical_name: &str,
-    opts: RestoreOptions,
+    mut opts: RestoreOptions,
 ) -> Result<(String, Option<u32>), String> {
     let archive_path = archive_path_ref.to_path_buf();
     let clean = logical_name.to_string();
 
     if clean.ends_with(".vma") || clean.ends_with(".vma.zst") || clean.ends_with(".vma.gz") || clean.ends_with(".vma.lzo") {
-        let (msg, vmid) = restore_proxmox_vma(&archive_path, &clean, opts.target_id).await?;
+        let (msg, vmid) = restore_proxmox_vma(&archive_path, &clean, opts.target_id, &opts.place).await?;
         // Apply post-restore overrides if requested
         if let Ok(mut cfg) = get_vm_config(vmid) {
             if let Some(n) = opts.target_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1824,6 +1858,16 @@ async fn restore_backup_from_path(
     if let Some(br) = opts.bridge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         crate::known::bridge(br)?;
     }
+    opts.target_storage = opts.place.storage(opts.target_storage.as_deref())?;
+    if opts.place.is_limited() {
+        let conf = peek_pct.as_deref().ok_or("Permission denied: only an Administrator or PVEAdmin can restore a backup without the settings of its container")?;
+        let mut lines: Vec<String> = build_lxc_config_from_pct(&ct_name, conf).lines().map(String::from).collect();
+        if let Some(bridge) = opts.bridge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            crate::lxc::connect_to(&mut lines, bridge);
+        }
+        let before = fs::read_to_string(ct_dir.join("config")).unwrap_or_default();
+        opts.place.check_restored_ct(&lines.join("\n"), &before)?;
+    }
     let archived_id = peek_pct.as_deref().and_then(ct_id_in);
     let original = derive_vzdump_ct_name(&clean);
     let guest = crate::forget::GuestRef::Ct(ct_name.clone(), None);
@@ -1831,6 +1875,7 @@ async fn restore_backup_from_path(
         if !opts.force.unwrap_or(false) {
             return Err(format!("Container '{ct_name}' already exists; enable force overwrite, destroy it first or specify a new Target Name"));
         }
+        opts.place.may_replace(&guest)?;
         let _lock = crate::busy::begin(&guest, "a restore")?;
         if crate::lxc::is_ct_running_live(&ct_name) {
             return Err(format!("Stop running container '{ct_name}' before restoring over it"));
@@ -1846,12 +1891,14 @@ async fn restore_backup_from_path(
     let renamed = ct_name != original;
     let wanted = opts.target_id.or(archived_id.filter(|id| !renamed && crate::kvm::vm_id_taken(*id).is_none()));
     let new = crate::new_guest::claim_ct(&ct_name, wanted)?;
+    let joined = opts.place.join(guest.clone())?;
     let identity = CtIdentity {
         id: new.id,
         renew: renamed || archived_id.is_some_and(|a| a != new.id),
         original_exists: renamed && Path::new("/var/lib/lxc").join(&original).exists(),
     };
     let (msg, id) = unpack_ct_archive(&archive_path, &clean, &ct_name, peek_pct, identity, opts).await?;
+    joined.keep();
     Ok((format!("{msg}{}", crate::new_guest::take_notes(&guest)), id))
 }
 
@@ -2093,7 +2140,11 @@ async fn unpack_ct_archive(
             .filter(|l| !l.trim().starts_with("lxc.net.0.link"))
             .map(String::from)
             .collect();
-        lines.push(format!("lxc.net.0.link = {br}"));
+        if opts.place.is_limited() {
+            crate::lxc::connect_to(&mut lines, &br);
+        } else {
+            lines.push(format!("lxc.net.0.link = {br}"));
+        }
         cfg = format!("{}\n", lines.join("\n"));
     }
     crate::state::save_text(ct_dir.join("config"), &cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
@@ -2292,6 +2343,9 @@ pub fn derive_vzdump_ct_name(filename: &str) -> String {
     }
     crate::kvm::sanitize_tag(s).unwrap_or_else(|_| "ct-restored".into())
 }
+
+/// In the settings of a backup: the container has no interface.
+const NO_NETWORK: &str = "# timely-net-mode: none";
 
 pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
     let mut hostname = ct_name.to_string();
@@ -2546,6 +2600,11 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push_str(&l);
         cfg.push('\n');
     }
+    if pct_conf.lines().any(|l| l.trim() == NO_NETWORK) {
+        let mut lines: Vec<&str> = cfg.lines().filter(|l| !l.starts_with("lxc.net.")).collect();
+        lines.extend([NO_NETWORK, "lxc.net.0.type = empty"]);
+        cfg = format!("{}\n", lines.join("\n"));
+    }
     crate::lxc::with_own_profile(&cfg, crate::lxc::has_lxc_apparmor_profile()).unwrap_or(cfg)
 }
 
@@ -2554,7 +2613,7 @@ pub fn delete_backup_in_dir(dir: &Path, name: &str) -> Result<(), String> {
     if dir.join(format!("{clean}.protected")).exists() {
         return Err(format!("Backup '{clean}' is protected: unlock it before deleting"));
     }
-    for suffix in [".notes", ".sha256", ".verify.json", ".protected", SCHEDULE_MARK] {
+    for suffix in [".notes", ".sha256", ".verify.json", ".protected", SCHEDULE_MARK, crate::pools::OWNER_MARK] {
         let _ = fs::remove_file(dir.join(format!("{clean}{suffix}")));
     }
     fs::remove_file(dir.join(clean)).map_err(|e| e.to_string())
@@ -2804,6 +2863,15 @@ pub fn delete_schedule(id: u64) -> Result<(), String> {
 }
 
 /// Remove the schedules that back up only this guest.
+/// Its schedules would be for the next pool of this name.
+pub fn forget_pool(id: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
+    let mut list = list_schedules();
+    let before = list.len();
+    list.retain(|s| s.selection_mode != "pool" || s.pool.as_deref() != Some(id));
+    if list.len() == before { Ok(()) } else { save_schedules(&list) }
+}
+
 pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
     let _lock = crate::state::lock();
     use crate::forget::GuestRef;
@@ -3155,7 +3223,11 @@ pub async fn restore_proxmox_vma(
     archive_path: &Path,
     filename: &str,
     target_id: Option<u32>,
+    place: &crate::pools::Place,
 ) -> Result<(String, u32), String> {
+    if place.is_limited() {
+        return Err("Permission denied: only an Administrator or PVEAdmin can restore a backup of another system".into());
+    }
     ensure_dirs()?;
     let work_dir = WorkDir::new("timely-vma")?;
     let work = work_dir.path().to_path_buf();
@@ -3194,6 +3266,7 @@ pub async fn restore_proxmox_vma(
     let wanted = target_id.filter(|id| *id >= 100 && crate::kvm::vm_id_taken(*id).is_none());
     let new = crate::new_guest::claim_vm(wanted)?;
     let vmid = new.id;
+    let joined = place.join(crate::forget::GuestRef::Vm(vmid))?;
     let mut cfg = parse_vma_qemu_conf(vmid, filename, &qemu_conf, primary_bytes);
     crate::kvm::normalize_config_strings(&mut cfg);
 
@@ -3221,6 +3294,7 @@ pub async fn restore_proxmox_vma(
     }
     drop(work_dir);
     crate::state::save_secret_json(vm_config_path(vmid), &cfg)?;
+    joined.keep();
     Ok((format!("Restored Proxmox VMA VM {vmid} ('{}', {} disk(s)) from {filename}", cfg.name, disks.len()), vmid))
 }
 
