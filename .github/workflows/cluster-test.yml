@@ -12,6 +12,7 @@ on:
     paths:
       - packaging/test-cluster.sh
       - packaging/test-cluster.py
+      - packaging/test-realms.py
       - .github/workflows/cluster-test.yml
 
 permissions:
@@ -41,3 +42,30 @@ jobs:
       - name: What the machines wrote
         if: failure()
         run: tail -n 60 build/test-cluster/serial*.log || true
+
+  realms:
+    name: LDAP and OpenID Connect
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the package
+        run: |
+          cargo build --release --locked
+          bash packaging/build-deb.sh build
+      - name: Install the panel and the servers on this runner
+        run: |
+          sudo apt-get -qq update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ./build/*.deb slapd ldap-utils > install.log 2>&1 || { tail -20 install.log; exit 1; }
+          sudo systemctl stop slapd
+          sudo aa-complain slapd || sudo aa-disable slapd || true
+          printf 'user=root\npass=rootpw12345\n' | sudo tee /etc/timely/admin.conf > /dev/null
+          sudo systemctl restart timely-daemon timely-proxy
+          docker create --name dex ghcr.io/dexidp/dex:v2.41.1
+          docker cp dex:/usr/local/bin/dex dex
+          sleep 5
+      - name: Try it
+        run: sudo python3 packaging/test-realms.py "$PWD/dex" rootpw12345

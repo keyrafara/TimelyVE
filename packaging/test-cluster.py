@@ -169,6 +169,9 @@ for n in NODES: login(n)
 token = does("a cluster on n1", 1, "POST", "/cluster/create", {"cluster_name": "lab", "endpoint": "https://192.168.77.11:8006"})["join_token"]
 for n in (2, 3): does(f"n{n} joins", n, "POST", "/cluster/join", {"name": "n1", "endpoint": "https://192.168.77.11:8006", "token": token})
 until(60, "all hear each other", lambda: all(len(heard(n)) == 3 and all(s["silent_for"] < 15 for s in heard(n).values()) for n in NODES))
+def storage(n): does("", n, "POST", "/storage/pools", {"id": "shared", "kind": "nfs", "target": "192.168.77.10:/srv/shared", "content": "images,rootdir"})
+in_parallel(storage)
+until(60, "all have the common storage", lambda: all("nfs" in on(n, "mount", check=False) for n in NODES))
 sync()
 does("", 2, "POST", "/access/roles", {"name": "ops", "privileges": ["VM.Audit", "VM.PowerMgmt"]})
 does("", 3, "POST", "/users", {"username": "ann", "password": "password-1", "role": "PVEAuditor"})
@@ -182,9 +185,6 @@ def common(n):
     pool = does("", n, "GET", "/resource-pools/shop", token=shop)
     return "ops" in str(does("", n, "GET", "/access/roles")) and "ann" in str(does("", n, "GET", "/users")) and pool["limits"]["memory_mb"] == 1024 and net in str(does("", n, "GET", "/resource-pools/shop/networks", token=shop))
 until(90, "a role, a user, a pool, its token and its network, made on different nodes, are on all of them", lambda: all(common(n) for n in NODES))
-def storage(n): does("", n, "POST", "/storage/pools", {"id": "shared", "kind": "nfs", "target": "192.168.77.10:/srv/shared", "content": "images,rootdir"})
-in_parallel(storage)
-until(60, "all have the common storage", lambda: all("nfs" in on(n, "mount", check=False) for n in NODES))
 
 # --- guests that move ---------------------------------------------------------------
 

@@ -70,18 +70,19 @@ for one resource pool only (`test-pool.py`).
 `packaging/test-release.sh` runs on your computer as well, best with KVM.
 
 **Test a cluster** (`test-cluster.sh`, `test-cluster.py`) has three hosts and a
-fourth machine with their storage. It runs when it changes itself, and by hand.
+fourth machine with their storage, and signs in with a real LDAP server and a real
+OpenID Connect server (`test-realms.py`). It runs when it changes itself, and by hand.
 
 ## Never tested
 
 Nobody has tried these for real, or not since they were written. Say so when you
 change them, and take a result as news:
 
-- clusters, moving guests between hosts, and high availability with real hosts
+- clusters and high availability on real hardware; in virtual machines they are tried
 - RBD and iSCSI storage, ZFS, LVM-thin and RAID on real disks, a network storage
   that disappears
 - an update while virtual machines run, and passing real devices to them
-- certificates from the real Let's Encrypt, and sign-in with LDAP or OIDC
+- certificates from the real Let's Encrypt, and sign-in with Active Directory
 - shares opened from Windows, macOS and phones
 - the ISO on real hardware, and with Secure Boot
 - mail to real servers

@@ -50,6 +50,10 @@ timelyve (${VERSION}) trixie; urgency=medium
   * Moving a guest to another node checks for its networks and storages there,
     takes public ports of private networks along, and survives a power failure on
     either side. Container names are unique in a cluster.
+  * People who sign in with LDAP or OpenID Connect can get permissions, as
+    name@realm, and groups fetched from the server count for them. OpenID Connect
+    works with a CA of your own, ldap:// is encrypted, and a server that does not
+    answer no longer keeps a login waiting.
   * For other programs: ports to guests of a private network, a ticket that
     opens a console once, and another password or SSH keys for a container.
 
