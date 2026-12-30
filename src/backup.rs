@@ -4079,15 +4079,42 @@ pub async fn extract_backup_file(storage: Option<&str>, name: &str, inner_path: 
         return Err(format!("Backup '{clean}' not found"));
     }
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
-    let out = tokio::process::Command::new("tar")
-        .args([zflag, "-xOf", &path.to_string_lossy(), "--", inner])
-        .output()
-        .await
+    read_from_archive(&path, zflag, inner, MAX_EXTRACT_BYTES).await
+}
+
+/// The file goes through memory on its way to the browser.
+const MAX_EXTRACT_BYTES: u64 = 64 * 1024 * 1024;
+
+async fn read_from_archive(archive: &Path, zflag: &str, inner: &str, max: u64) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let mut child = tokio::process::Command::new("tar")
+        .args([zflag, "-xOf", &archive.to_string_lossy(), "--", inner])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|e| format!("tar extract failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    let stdout = child.stdout.take().ok_or("tar extract failed")?;
+    let mut stderr = child.stderr.take().ok_or("tar extract failed")?;
+    // Read alongside: tar would wait forever with a full pipe.
+    let said = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        let _ = (&mut stderr).take(16 * 1024).read_to_end(&mut kept).await;
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        String::from_utf8_lossy(&kept).trim().to_string()
+    });
+    let mut content = Vec::new();
+    stdout.take(max + 1).read_to_end(&mut content).await.map_err(|e| format!("tar extract failed: {e}"))?;
+    if content.len() as u64 > max {
+        let _ = child.kill().await;
+        return Err(format!("'{inner}' is larger than {} MiB. Restore the whole backup to get it", max / (1024 * 1024)));
     }
-    Ok(out.stdout)
+    let status = child.wait().await.map_err(|e| format!("tar extract failed: {e}"))?;
+    if !status.success() {
+        return Err(said.await.unwrap_or_default());
+    }
+    Ok(content)
 }
 
 #[cfg(test)]
@@ -4105,6 +4132,22 @@ mod tests {
         let res = shutdown_guest_for_backup(id, std::time::Duration::from_secs(4)).await;
         assert!(res.err().unwrap().contains("did not shut down"));
         assert_eq!(crate::kvm::read_running_pid(id), pid);
+    }
+
+    #[tokio::test]
+    async fn a_file_from_a_backup_has_a_size_limit() {
+        let dir = std::env::temp_dir().join(format!("timely-extract-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("exact"), vec![b'x'; 1000]).unwrap();
+        fs::write(dir.join("large"), vec![b'x'; 300_000]).unwrap();
+        let archive = dir.join("a.tar.gz");
+        let made = std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&dir).args(["exact", "large"]).status();
+        assert!(made.unwrap().success());
+        assert_eq!(read_from_archive(&archive, "-z", "exact", 1000).await.unwrap().len(), 1000);
+        assert!(read_from_archive(&archive, "-z", "exact", 999).await.unwrap_err().contains("larger"));
+        assert!(read_from_archive(&archive, "-z", "large", 1000).await.unwrap_err().contains("larger"));
+        assert!(!read_from_archive(&archive, "-z", "missing", 1000).await.unwrap_err().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

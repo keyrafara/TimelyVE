@@ -675,15 +675,16 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
         "ldap" | "ad" | "oidc" => req.kind.trim().to_string(),
         _ => return Err("Realm type must be ldap, ad, or oidc".into()),
     };
-    let endpoint = req.endpoint.trim().to_string();
-    if endpoint.is_empty() || endpoint.contains('\n') {
-        return Err("Endpoint / Issuer URL is required".into());
-    }
+    let endpoint = crate::auth::validate_realm_endpoint(&kind, &req.endpoint)?;
     let mut list = list_realms();
     if list.iter().any(|r| r.name == name) {
         return Err(format!("Realm '{name}' already exists"));
     }
     let ca_cert_path = crate::auth::validate_ca_cert_path(req.ca_cert_path.as_deref().unwrap_or(""))?;
+    let tls_verify = req.tls_verify.unwrap_or(!ca_cert_path.is_empty());
+    if kind == "oidc" && tls_verify && !endpoint.starts_with("https://") {
+        return Err("The OIDC issuer must use https:// because this realm checks certificates".into());
+    }
     let item = AuthRealm {
         name,
         kind,
@@ -691,7 +692,7 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
         base_dn_or_client: req.base_dn_or_client.trim().to_string(),
         client_secret: req.client_secret.unwrap_or_default().trim().to_string(),
         default_role: req.default_role.unwrap_or_else(|| "PVEAuditor".into()),
-        tls_verify: req.tls_verify.unwrap_or(!ca_cert_path.is_empty()),
+        tls_verify,
         ca_cert_path,
     };
     list.push(item.clone());

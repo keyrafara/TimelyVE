@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::kvm::sanitize_tag;
@@ -488,8 +489,32 @@ pub fn scan_and_import_raid() -> Result<String, String> {
     })
 }
 
+/// The level as the tool of the engine calls it. What it does not know is
+/// refused: another level than the chosen one can cost all data later.
+fn raid_level(engine: &str, level: &str) -> Result<&'static str, String> {
+    Ok(match (engine, level) {
+        ("mdadm", "raid0") => "0",
+        ("mdadm", "raid1") => "1",
+        ("mdadm", "raid5") => "5",
+        ("mdadm", "raid6") => "6",
+        ("mdadm", "raid10") => "10",
+        ("mdadm", _) => return Err("mdadm level must be raid0, raid1, raid5, raid6, or raid10".into()),
+        ("btrfs", "raid0") => "raid0",
+        ("btrfs", "raid1") => "raid1",
+        ("btrfs", "raid10") => "raid10",
+        ("btrfs", _) => return Err("Btrfs level must be raid0, raid1, or raid10".into()),
+        // The panel offers both names for the same thing.
+        ("zfs", "mirror" | "raid1") => "mirror",
+        ("zfs", "raidz" | "raid5") => "raidz",
+        ("zfs", "raidz2" | "raid6") => "raidz2",
+        ("zfs", _) => return Err("ZFS level must be mirror, raidz, or raidz2".into()),
+        _ => return Err("RAID engine must be mdadm, btrfs, or zfs".into()),
+    })
+}
+
 pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
     let name = sanitize_tag(&req.name)?;
+    let level = raid_level(req.engine.trim(), req.level.trim())?;
     if req.devices.len() < 2 {
         return Err("Select at least 2 disks to create a RAID array".into());
     }
@@ -500,20 +525,12 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
 
     match req.engine.trim() {
         "mdadm" => {
-            let level_num = match req.level.trim() {
-                "raid0" => "0",
-                "raid1" => "1",
-                "raid5" => "5",
-                "raid6" => "6",
-                "raid10" => "10",
-                _ => return Err("mdadm level must be raid0, raid1, raid5, raid6, or raid10".into()),
-            };
             let md_dev = format!("/dev/md/{name}");
             let mut args = vec![
                 "--create".to_string(),
                 md_dev.clone(),
                 "--run".to_string(),
-                format!("--level={level_num}"),
+                format!("--level={level}"),
                 format!("--raid-devices={}", devs.len()),
             ];
             args.extend(devs);
@@ -525,21 +542,17 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
             persist_mdadm_conf();
-            Ok(format!("Created mdadm {level_num} array {md_dev}"))
+            Ok(format!("Created mdadm {level} array {md_dev}"))
         }
         "btrfs" => {
-            let profile = match req.level.trim() {
-                "raid0" | "raid1" | "raid10" => req.level.trim(),
-                _ => "raid1",
-            };
             let mut args = vec![
                 "-f".to_string(),
                 "-L".to_string(),
                 name.clone(),
                 "-d".to_string(),
-                profile.to_string(),
+                level.to_string(),
                 "-m".to_string(),
-                profile.to_string(),
+                level.to_string(),
             ];
             args.extend(devs);
             let out = Command::new("mkfs.btrfs")
@@ -549,14 +562,10 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            Ok(format!("Created Btrfs {profile} volume '{name}'"))
+            Ok(format!("Created Btrfs {level} volume '{name}'"))
         }
         "zfs" => {
-            let vdev = match req.level.trim() {
-                "mirror" | "raidz" | "raidz2" => req.level.trim(),
-                _ => "mirror",
-            };
-            let mut args = vec!["create".to_string(), "-f".to_string(), name.clone(), vdev.to_string()];
+            let mut args = vec!["create".to_string(), "-f".to_string(), name.clone(), level.to_string()];
             args.extend(devs);
             let out = Command::new("zpool")
                 .args(&args)
@@ -565,7 +574,7 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
-            Ok(format!("Created ZFS {vdev} pool '{name}'"))
+            Ok(format!("Created ZFS {level} pool '{name}'"))
         }
         _ => Err("RAID engine must be mdadm, btrfs, or zfs".into()),
     }
@@ -613,6 +622,24 @@ pub(crate) fn ensure_disk_safe_to_wipe(device: &str) -> Result<String, String> {
     ensure_device_safe_to_wipe(device, false)
 }
 
+/// What the kernel has built on a disk or on one of its partitions, e.g. LVM,
+/// an encrypted volume or a RAID. `name` is the one in /sys/block.
+fn holders_of(sys_block: &Path, name: &str) -> Vec<String> {
+    let names = |dir: PathBuf| -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let disk = sys_block.join(name);
+    let mut out = names(disk.join("holders"));
+    for part in names(disk.clone()).iter().filter(|p| p.starts_with(name)) {
+        out.extend(names(disk.join(part).join("holders")));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn ensure_device_safe_to_wipe(device: &str, allow_raid: bool) -> Result<String, String> {
     let dev = validate_dev_path(device)?;
     if dev.starts_with("/dev/loop") {
@@ -626,6 +653,13 @@ fn ensure_device_safe_to_wipe(device: &str, allow_raid: bool) -> Result<String, 
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     is_lsblk_output_safe_for(&String::from_utf8_lossy(&out.stdout), allow_raid)?;
+    // The path may be a link, e.g. /dev/md/name or /dev/disk/by-id/...
+    let real = fs::canonicalize(&dev).unwrap_or_else(|_| PathBuf::from(&dev));
+    let sys_name = real.to_string_lossy().trim_start_matches("/dev/").replace('/', "!");
+    let holders = holders_of(Path::new("/sys/block"), &sys_name);
+    if !holders.is_empty() {
+        return Err(format!("Refusing: {dev} is in use by {}", holders.join(", ")));
+    }
     let base = dev.trim_start_matches("/dev/");
     let is_dev_or_part = |cand: &str, root: &str| -> bool {
         cand == root
@@ -726,6 +760,35 @@ mod tests {
         assert!(validate_dev_path("/dev/sdb1").is_ok());
         assert!(validate_dev_path("/etc/passwd").is_err());
         assert!(validate_dev_path("/dev/sda;rm -rf /").is_err());
+    }
+
+    #[test]
+    fn a_disk_with_something_built_on_it_is_in_use() {
+        let sys = std::env::temp_dir().join(format!("timely-holders-{}", crate::auth::random_hex(6)));
+        for dir in ["sda/holders", "sda/sda1/holders", "sda/sda2/holders/dm-0", "sdb/holders/md0", "sdc/holders", "sdc/queue", "md0/holders"] {
+            fs::create_dir_all(sys.join(dir)).unwrap();
+        }
+        assert_eq!(holders_of(&sys, "sda"), vec!["dm-0"]);
+        assert_eq!(holders_of(&sys, "sdb"), vec!["md0"]);
+        assert!(holders_of(&sys, "sdc").is_empty());
+        // The RAID itself can be formatted as long as nothing is on it.
+        assert!(holders_of(&sys, "md0").is_empty());
+        assert!(holders_of(&sys, "gone").is_empty());
+        let _ = fs::remove_dir_all(&sys);
+    }
+
+    #[test]
+    fn an_unknown_raid_level_is_refused_and_not_replaced() {
+        assert_eq!(raid_level("mdadm", "raid5").unwrap(), "5");
+        assert_eq!(raid_level("btrfs", "raid10").unwrap(), "raid10");
+        assert_eq!(raid_level("zfs", "raidz2").unwrap(), "raidz2");
+        // As the form names them: "RAID 5 / RAIDZ".
+        assert_eq!(raid_level("zfs", "raid1").unwrap(), "mirror");
+        assert_eq!(raid_level("zfs", "raid5").unwrap(), "raidz");
+        assert_eq!(raid_level("zfs", "raid6").unwrap(), "raidz2");
+        for (engine, level) in [("mdadm", "mirror"), ("btrfs", "raid5"), ("btrfs", ""), ("zfs", "raid0"), ("zfs", "raid10"), ("zfs", "raidz9"), ("lvm", "raid1")] {
+            assert!(raid_level(engine, level).is_err(), "{engine} {level}");
+        }
     }
 
     #[test]

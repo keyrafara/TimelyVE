@@ -801,6 +801,23 @@ pub struct LvmThinView {
     pub data_pct: String,
 }
 
+/// `None` puts the disks together without redundancy. Never for a level that is
+/// not known: whoever asked for it expects redundancy.
+fn zfs_vdev(raid_level: &str) -> Result<Option<&str>, String> {
+    match raid_level {
+        "" | "single" | "stripe" => Ok(None),
+        "mirror" | "raidz" | "raidz2" | "raidz3" => Ok(Some(raid_level)),
+        _ => Err("ZFS level must be single, stripe, mirror, raidz, raidz2, or raidz3".into()),
+    }
+}
+
+/// Whether a failed delete says that the snapshot is not there any more.
+pub fn snapshot_is_gone(error: &str) -> bool {
+    ["could not find any snapshots", "failed to remove snapshot: (2)", "Failed to find logical volume"]
+        .iter()
+        .any(|m| error.contains(m))
+}
+
 pub fn create_zfs_pool_opts(
     name: &str,
     raid_level: &str,
@@ -810,6 +827,7 @@ pub fn create_zfs_pool_opts(
     checksum: Option<&str>,
 ) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
+    let vdev = zfs_vdev(raid_level)?;
     if devices.is_empty() {
         return Err("Select at least one block device".into());
     }
@@ -833,10 +851,7 @@ pub fn create_zfs_pool_opts(
         format!("checksum={csum}"),
         clean.clone(),
     ];
-    match raid_level {
-        "mirror" | "raidz" | "raidz2" | "raidz3" => args.push(raid_level.to_string()),
-        _ => {}
-    }
+    args.extend(vdev.map(str::to_string));
     for d in devices {
         args.push(crate::raid::ensure_disk_safe_to_wipe(d)?);
     }
@@ -1187,6 +1202,22 @@ pub fn block_volume_snapshot(volume_uri: &str, snap: &str, action: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_zfs_level_does_not_become_a_pool_without_redundancy() {
+        assert_eq!(zfs_vdev("single"), Ok(None));
+        assert_eq!(zfs_vdev("raidz3"), Ok(Some("raidz3")));
+        for bad in ["raid1", "Mirror", "raidz4"] {
+            assert!(zfs_vdev(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_missing_snapshot_is_told_from_a_failed_delete() {
+        assert!(snapshot_is_gone("could not find any snapshots to destroy; check snapshot names."));
+        assert!(!snapshot_is_gone("cannot destroy 'tank/vm@a': snapshot has dependent clones"));
+        assert!(!snapshot_is_gone("cannot open 'tank/vm': dataset does not exist"));
+    }
 
     #[test]
     fn a_dead_storage_holds_nobody_up() {

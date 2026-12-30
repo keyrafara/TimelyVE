@@ -192,7 +192,8 @@ fn escape_ldap_dn_value(s: &str) -> String {
     out
 }
 
-fn write_secret_new_file(path: &str, content: &[u8]) -> Result<(), String> {
+/// Readable by root only from its first moment on. Refuses a file that exists.
+pub(crate) fn write_secret_new_file(path: &str, content: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -337,6 +338,22 @@ fn apply_ldap_tls_env(cmd: &mut std::process::Command, realm: &crate::enterprise
     }
 }
 
+/// The address of a sign-in realm. It becomes an argument of `ldapwhoami`,
+/// `ldapsearch` or `curl`, so it has to be an address and nothing else.
+pub fn validate_realm_endpoint(kind: &str, raw: &str) -> Result<String, String> {
+    let ep = raw.trim();
+    let schemes: [&str; 2] = match kind {
+        "ldap" | "ad" => ["ldaps://", "ldap://"],
+        "oidc" => ["https://", "http://"],
+        _ => return Err("Realm type must be ldap, ad, or oidc".into()),
+    };
+    let host = schemes.iter().find_map(|s| ep.strip_prefix(s));
+    if host.is_none_or(str::is_empty) || ep.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("The address of this realm must start with {} or {}", schemes[0], schemes[1]));
+    }
+    Ok(ep.to_string())
+}
+
 pub fn verify_external_realm(username: &str, password: &str, realm_filter: Option<&str>) -> Option<(String, String)> {
     if password.is_empty() || password.contains('\0') {
         return None;
@@ -352,6 +369,10 @@ pub fn verify_external_realm(username: &str, password: &str, realm_filter: Optio
             }
         }
         if realm.kind == "ldap" || realm.kind == "ad" {
+            let Ok(endpoint) = validate_realm_endpoint(&realm.kind, &realm.endpoint) else {
+                eprintln!("realm {}: its address is not valid, it was skipped", realm.name);
+                continue;
+            };
             let bind_dn = if realm.kind == "ad" {
                 format!("{clean_user}@{}", realm.base_dn_or_client)
             } else {
@@ -365,7 +386,7 @@ pub fn verify_external_realm(username: &str, password: &str, realm_filter: Optio
             let mut lcmd = std::process::Command::new("ldapwhoami");
             apply_ldap_tls_env(&mut lcmd, &realm);
             let out = lcmd
-                .args(["-x", "-H", &realm.endpoint, "-D", &bind_dn, "-y", &pw_path])
+                .args(["-x", "-H", &endpoint, "-D", &bind_dn, "-y", &pw_path])
                 .output();
             let _ = fs::remove_file(&pw_path);
             if let Ok(out) = out {
@@ -467,19 +488,14 @@ pub fn sync_realm(
     if realm.kind != "ldap" && realm.kind != "ad" {
         return Err("Only ldap and ad realms support user sync".into());
     }
-    let ep = realm.endpoint.trim();
-    if !(ep.starts_with("ldap://") || ep.starts_with("ldaps://"))
-        || ep.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err("Realm endpoint must be a valid ldap:// or ldaps:// URL".into());
-    }
+    let endpoint = validate_realm_endpoint(&realm.kind, &realm.endpoint)?;
     let base_dn = realm.base_dn_or_client.trim();
     if base_dn.is_empty() || base_dn.starts_with('-') || base_dn.contains('\0') || base_dn.contains('\n') {
         return Err("Invalid LDAP base DN".into());
     }
     let mut cmd = std::process::Command::new("ldapsearch");
     apply_ldap_tls_env(&mut cmd, &realm);
-    cmd.args(["-LLL", "-x", "-H", ep, "-b", base_dn]);
+    cmd.args(["-LLL", "-x", "-H", &endpoint, "-b", base_dn]);
     let mut pw_path: Option<String> = None;
     if let Some(bdn) = bind_dn.map(str::trim).filter(|s| !s.is_empty()) {
         if bdn.starts_with('-') || bdn.contains('\0') || bdn.contains('\n') {
@@ -1069,6 +1085,72 @@ fn valid_oidc_http_url(u: &str) -> bool {
     true
 }
 
+/// With certificate checks on, everything has to go over HTTPS.
+fn valid_oidc_url_for(u: &str, tls_verify: bool) -> bool {
+    valid_oidc_http_url(u) && (!tls_verify || u.starts_with("https://"))
+}
+
+fn oidc_endpoint<'a>(doc: &'a serde_json::Value, name: &str, realm: &crate::enterprise::AuthRealm) -> Result<&'a str, String> {
+    doc.get(name)
+        .and_then(|v| v.as_str())
+        .filter(|u| valid_oidc_url_for(u, realm.tls_verify))
+        .ok_or_else(|| format!("Missing or invalid {name}"))
+}
+
+/// What the sign-in server says about itself. Redirects are not followed, here
+/// and in the later steps: they could lead away from the server of the realm.
+async fn oidc_discovery(realm: &crate::enterprise::AuthRealm) -> Result<serde_json::Value, String> {
+    let issuer = validate_realm_endpoint("oidc", &realm.endpoint)?;
+    let url = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
+    if !valid_oidc_http_url(&url) {
+        return Err("Invalid OIDC issuer URL".into());
+    }
+    if !valid_oidc_url_for(&url, realm.tls_verify) {
+        return Err("The OIDC issuer must use https:// because this realm checks certificates".into());
+    }
+    let out = tokio::process::Command::new("curl")
+        .args(["-sf", "--proto", "=http,https", "--max-time", "5", "--", &url])
+        .output()
+        .await
+        .map_err(|e| format!("OIDC discovery failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Cannot fetch OIDC discovery at {url}"));
+    }
+    serde_json::from_slice(&out.stdout)
+        .map_err(|_| format!("No OIDC discovery at {url} (redirects are not followed)"))
+}
+
+/// The id_token has to be from the server of the realm, for this panel, for
+/// this sign-in, and still valid. It comes straight from the token endpoint.
+fn check_id_token(token: &str, issuer: &str, client_id: &str, nonce: &str, now: u64) -> Result<(), String> {
+    let payload = token.split('.').nth(1).ok_or("Malformed OIDC id_token")?;
+    let raw = base64url_decode(payload).map_err(|_| "Malformed OIDC id_token")?;
+    let claims: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| "Malformed OIDC id_token")?;
+    let text = |name: &str| claims.get(name).and_then(|v| v.as_str()).unwrap_or("");
+    if nonce.is_empty() || !constant_time_eq(text("nonce"), nonce) {
+        return Err("OIDC id_token nonce mismatch".into());
+    }
+    let issuer = issuer.trim().trim_end_matches('/');
+    if issuer.is_empty() || !text("iss").trim_end_matches('/').eq_ignore_ascii_case(issuer) {
+        return Err("OIDC id_token issuer mismatch".into());
+    }
+    let client_id = client_id.trim();
+    let for_us = match claims.get("aud") {
+        Some(serde_json::Value::String(a)) => a == client_id,
+        Some(serde_json::Value::Array(list)) => list.iter().any(|a| a.as_str() == Some(client_id)),
+        _ => false,
+    };
+    if client_id.is_empty() || !for_us {
+        return Err("OIDC id_token audience mismatch".into());
+    }
+    // A minute for clocks that differ. Some servers send a fraction.
+    let exp = claims.get("exp").and_then(|v| v.as_f64()).ok_or("OIDC id_token without an end time")?;
+    if now as f64 > exp + 60.0 {
+        return Err("OIDC id_token expired".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct OidcPending {
     realm: String,
@@ -1353,24 +1435,8 @@ impl AuthStore {
             .into_iter()
             .find(|r| r.name == realm_name && r.kind == "oidc")
             .ok_or_else(|| format!("OIDC realm '{realm_name}' not found"))?;
-        let disc_url = format!("{}/.well-known/openid-configuration", realm.endpoint.trim_end_matches('/'));
-        if !valid_oidc_http_url(&disc_url) {
-            return Err("Invalid OIDC issuer URL".into());
-        }
-        let out = tokio::process::Command::new("curl")
-            .args(["-sfL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "5", "--", &disc_url])
-            .output()
-            .await
-            .map_err(|e| format!("OIDC discovery failed: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("Cannot fetch OIDC discovery at {disc_url}"));
-        }
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "Invalid OIDC discovery JSON".to_string())?;
-        let auth_ep = doc
-            .get("authorization_endpoint")
-            .and_then(|v| v.as_str())
-            .filter(|u| valid_oidc_http_url(u))
-            .ok_or("Missing or invalid authorization_endpoint")?;
+        let doc = oidc_discovery(&realm).await?;
+        let auth_ep = oidc_endpoint(&doc, "authorization_endpoint", &realm)?;
         let verifier = random_hex(32);
         let challenge = base64url_nopad(&sha256(verifier.as_bytes()));
         let nonce = random_hex(16);
@@ -1394,18 +1460,9 @@ impl AuthStore {
             .into_iter()
             .find(|r| r.name == realm_name && r.kind == "oidc")
             .ok_or("OIDC realm missing")?;
-        let disc_url = format!("{}/.well-known/openid-configuration", realm.endpoint.trim_end_matches('/'));
-        if !valid_oidc_http_url(&disc_url) {
-            return Err("Invalid OIDC issuer URL".into());
-        }
-        let disc_out = tokio::process::Command::new("curl")
-            .args(["-sfL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "5", "--", &disc_url])
-            .output()
-            .await
-            .map_err(|e| format!("OIDC discovery failed: {e}"))?;
-        let doc: serde_json::Value = serde_json::from_slice(&disc_out.stdout).map_err(|_| "Invalid OIDC discovery".to_string())?;
-        let token_ep = doc.get("token_endpoint").and_then(|v| v.as_str()).filter(|u| valid_oidc_http_url(u)).ok_or("Missing or invalid token_endpoint")?;
-        let userinfo_ep = doc.get("userinfo_endpoint").and_then(|v| v.as_str()).filter(|u| valid_oidc_http_url(u)).ok_or("Missing or invalid userinfo_endpoint")?;
+        let doc = oidc_discovery(&realm).await?;
+        let token_ep = oidc_endpoint(&doc, "token_endpoint", &realm)?;
+        let userinfo_ep = oidc_endpoint(&doc, "userinfo_endpoint", &realm)?;
         let mut form = format!(
             "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
             url_encode(code),
@@ -1417,7 +1474,7 @@ impl AuthStore {
             form.push_str(&format!("&client_secret={}", url_encode(&realm.client_secret)));
         }
         let mut tok_child = tokio::process::Command::new("curl")
-            .args(["-sfL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "8", "-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "--data-binary", "@-", "--", token_ep])
+            .args(["-sf", "--proto", "=http,https", "--max-time", "8", "-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "--data-binary", "@-", "--", token_ep])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1428,25 +1485,13 @@ impl AuthStore {
         }
         let tok_out = tok_child.wait_with_output().await.map_err(|e| format!("OIDC token exchange failed: {e}"))?;
         let tok_json: serde_json::Value = serde_json::from_slice(&tok_out.stdout).map_err(|_| "Invalid OIDC token response".to_string())?;
-        if !pending.nonce.is_empty() {
-            if let Some(id_tok) = tok_json.get("id_token").and_then(|v| v.as_str()) {
-                if let Some(payload_b64) = id_tok.split('.').nth(1) {
-                    if let Ok(bytes) = base64url_decode(payload_b64) {
-                        if let Ok(claims) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                            let claim_nonce = claims.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
-                            if !constant_time_eq(claim_nonce, &pending.nonce) {
-                                return Err("OIDC id_token nonce mismatch".into());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let id_token = tok_json.get("id_token").and_then(|v| v.as_str()).ok_or("The OIDC server sent no id_token")?;
+        check_id_token(id_token, &realm.endpoint, &realm.base_dn_or_client, &pending.nonce, unix_now())?;
         let access = tok_json.get("access_token").and_then(|v| v.as_str()).ok_or("Missing access_token")?;
         let hdr = crate::cluster::curl_cfg_header("Authorization", &format!("Bearer {access}"))
             .ok_or_else(|| "Invalid OIDC access token header".to_string())?;
         let mut ui_child = tokio::process::Command::new("curl")
-            .args(["-sfL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "5", "-K", "-", "--", userinfo_ep])
+            .args(["-sf", "--proto", "=http,https", "--max-time", "5", "-K", "-", "--", userinfo_ep])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2700,7 +2745,8 @@ uid: root\n";
         cose.extend_from_slice(y);
 
         // authData = rpIdHash(32) || flags(0x41=UP+AT) || signCount(4) || aaguid(16) || credIdLen(2) || credId || cose
-        let mut auth_data = vec![0u8; 32];
+        let rp_hash = ring::digest::digest(&ring::digest::SHA256, b"timelyve");
+        let mut auth_data = rp_hash.as_ref().to_vec();
         auth_data.push(0x41);
         auth_data.extend_from_slice(&1u32.to_be_bytes());
         auth_data.extend_from_slice(&[0u8; 16]);
@@ -2722,8 +2768,9 @@ uid: root\n";
 
         let ch = base64url_nopad(b"unit-test-challenge-32bytes-0001");
         let reg_cd = format!(r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"https://timelyve:8006"}}"#);
-        let parsed = verify_webauthn_registration(&ch, &base64url_nopad(reg_cd.as_bytes()), &base64url_nopad(&att))
-            .expect("valid registration");
+        let register = |host: &str| verify_webauthn_registration(&ch, &base64url_nopad(reg_cd.as_bytes()), &base64url_nopad(&att), host);
+        assert!(register("other.example:8006").is_err());
+        let parsed = register("timelyve:8006").expect("valid registration");
         assert_eq!(parsed.0, base64url_nopad(cred_id));
         assert_eq!(parsed.1, x);
         assert_eq!(parsed.2, y);
@@ -2738,7 +2785,7 @@ uid: root\n";
             created_at: 0,
         };
         let get_cd = format!(r#"{{"type":"webauthn.get","challenge":"{ch}","origin":"https://timelyve:8006"}}"#);
-        let mut get_ad = vec![0u8; 32];
+        let mut get_ad = rp_hash.as_ref().to_vec();
         get_ad.push(0x01); // UP
         get_ad.extend_from_slice(&2u32.to_be_bytes());
         let cd_hash = ring::digest::digest(&ring::digest::SHA256, get_cd.as_bytes());
@@ -2752,9 +2799,21 @@ uid: root\n";
             &base64url_nopad(get_cd.as_bytes()),
             &base64url_nopad(&get_ad),
             &base64url_nopad(sig.as_ref()),
+            "TimelyVE:8006",
         )
         .expect("valid assertion");
         assert_eq!(new_cnt, 2);
+
+        // Another address, with the same valid signature.
+        assert!(verify_webauthn_assertion(
+            &cred,
+            &ch,
+            &base64url_nopad(get_cd.as_bytes()),
+            &base64url_nopad(&get_ad),
+            &base64url_nopad(sig.as_ref()),
+            "other.example:8006",
+        )
+        .is_err());
 
         // Wrong challenge rejected
         assert!(verify_webauthn_assertion(
@@ -2763,8 +2822,84 @@ uid: root\n";
             &base64url_nopad(get_cd.as_bytes()),
             &base64url_nopad(&get_ad),
             &base64url_nopad(sig.as_ref()),
+            "timelyve:8006",
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_passkey_counts_only_for_the_address_of_the_panel() {
+        let hash = |h: &str| ring::digest::digest(&ring::digest::SHA256, h.as_bytes()).as_ref().to_vec();
+        let check = |origin: &str, rp: &str, host: &str| check_webauthn_host(&serde_json::json!({ "origin": origin }), &hash(rp), host).is_ok();
+        assert!(check("https://panel.example:8006", "panel.example", "panel.example:8006"));
+        // Behind a proxy on port 443 the header has no port.
+        assert!(check("https://panel.example", "panel.example", "Panel.Example"));
+        assert!(check("http://localhost:8006", "localhost", "localhost:8006"));
+        assert!(!check("http://panel.example:8006", "panel.example", "panel.example:8006"));
+        assert!(!check("https://panel.example.evil.test", "panel.example", "panel.example"));
+        assert!(!check("https://panel.example", "evil.test", "panel.example"));
+        assert!(!check("https://panel.example@evil.test", "panel.example", "panel.example"));
+        assert!(!check("", "panel.example", "panel.example"));
+        assert!(!check("https://", "", ""));
+        assert_eq!(host_without_port("[fd00::1]:8006"), "fd00::1");
+    }
+
+    #[test]
+    fn realm_addresses_fit_their_kind() {
+        assert_eq!(validate_realm_endpoint("ldap", " ldaps://dc.example.com:636 ").unwrap(), "ldaps://dc.example.com:636");
+        assert!(validate_realm_endpoint("ad", "ldap://10.0.0.5").is_ok());
+        assert!(validate_realm_endpoint("oidc", "https://idp.example.com/realms/a").is_ok());
+        for (kind, bad) in [
+            ("ldap", "-dldap://x"),
+            ("ldap", "dc.example.com"),
+            ("ldap", "https://dc.example.com"),
+            ("ldap", "ldap://"),
+            ("ad", "ldap://a -y /etc/shadow"),
+            ("oidc", "ldap://idp.example.com"),
+            ("oidc", "file:///etc/passwd"),
+            ("oidc", "https://idp.example.com\nx"),
+            ("oidc", ""),
+            ("pam", "ldap://x"),
+        ] {
+            assert!(validate_realm_endpoint(kind, bad).is_err(), "{kind} {bad}");
+        }
+    }
+
+    #[test]
+    fn an_id_token_has_to_be_for_this_panel_and_this_sign_in() {
+        let token = |claims: serde_json::Value| format!("e30.{}.sig", base64url_nopad(claims.to_string().as_bytes()));
+        let good = serde_json::json!({ "iss": "https://idp.example.com/", "aud": "panel", "nonce": "n1", "exp": 2000 });
+        let check = |t: &str, now: u64| check_id_token(t, "https://idp.example.com", "panel", "n1", now);
+        assert_eq!(check(&token(good.clone()), 1000), Ok(()));
+        assert_eq!(check(&token(good.clone()), 2059), Ok(()));
+        assert!(check(&token(good.clone()), 2061).is_err());
+        let with = |name: &str, value: serde_json::Value| {
+            let mut c = good.clone();
+            c[name] = value;
+            token(c)
+        };
+        assert!(check(&with("aud", serde_json::json!(["other", "panel"])), 1000).is_ok());
+        assert!(check(&with("exp", serde_json::json!(2000.5)), 1000).is_ok());
+        for (name, value) in [
+            ("iss", serde_json::json!("https://other.example.com")),
+            ("iss", serde_json::json!(null)),
+            ("aud", serde_json::json!("other")),
+            ("aud", serde_json::json!([])),
+            ("nonce", serde_json::json!("n2")),
+            ("exp", serde_json::json!(null)),
+        ] {
+            assert!(check(&with(name, value.clone()), 1000).is_err(), "{name} {value}");
+        }
+        for bad in ["", "a", "a.%.b", "a.e30.b"] {
+            assert!(check(bad, 1000).is_err(), "{bad}");
+        }
+        // Nothing to compare with is not a match.
+        assert!(check_id_token(&with("nonce", serde_json::json!("")), "https://idp.example.com", "panel", "", 1000).is_err());
+        assert!(check_id_token(&with("aud", serde_json::json!("")), "https://idp.example.com", "", "n1", 1000).is_err());
+
+        assert!(valid_oidc_url_for("http://idp.example.com/token", false));
+        assert!(!valid_oidc_url_for("http://idp.example.com/token", true));
+        assert!(valid_oidc_url_for("https://idp.example.com/token", true));
     }
 }
 
@@ -2870,11 +3005,44 @@ fn cbor_map_int<'a>(entries: &'a [(CborVal, CborVal)], target: i64) -> Option<&'
     })
 }
 
+/// The host of a `Host` header or an origin, without its port.
+pub fn host_without_port(authority: &str) -> String {
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.trim().to_ascii_lowercase()
+}
+
+/// A passkey answers for the address in the browser. `host` is the one the
+/// panel was asked under, and also what it offered as `rpId`.
+fn check_webauthn_host(client_data: &serde_json::Value, auth_data: &[u8], host: &str) -> Result<(), String> {
+    let origin = client_data.get("origin").and_then(|v| v.as_str()).unwrap_or("");
+    let (secure, authority) = match (origin.strip_prefix("https://"), origin.strip_prefix("http://")) {
+        (Some(a), _) => (true, a),
+        (None, Some(a)) => (false, a),
+        _ => return Err("Invalid WebAuthn origin".into()),
+    };
+    let origin_host = host_without_port(authority);
+    let host = host_without_port(host);
+    // Browsers allow passkeys without HTTPS on the computer itself only.
+    let local = host == "localhost" || host.ends_with(".localhost");
+    if host.is_empty() || origin_host != host || !(secure || local) {
+        return Err("The security key answered for another address than the one of this panel".into());
+    }
+    let expected = ring::digest::digest(&ring::digest::SHA256, host.as_bytes());
+    if auth_data.get(..32) != Some(expected.as_ref()) {
+        return Err("The security key belongs to another address than the one of this panel".into());
+    }
+    Ok(())
+}
+
 /// Returns `(credential_id_b64u, x_32bytes, y_32bytes, sign_count)`.
 pub fn verify_webauthn_registration(
     expected_challenge: &str,
     client_data_b64u: &str,
     attestation_b64u: &str,
+    host: &str,
 ) -> Result<(String, Vec<u8>, Vec<u8>, u32), String> {
     let cd_bytes = base64url_decode(client_data_b64u).map_err(|_| "Invalid clientDataJSON base64url")?;
     let cd: serde_json::Value = serde_json::from_slice(&cd_bytes).map_err(|_| "Invalid clientDataJSON")?;
@@ -2898,6 +3066,7 @@ pub fn verify_webauthn_registration(
     if auth_data.len() < 55 || (auth_data[32] & 0x40) == 0 {
         return Err("Missing attested credential data (AT flag)".into());
     }
+    check_webauthn_host(&cd, auth_data, host)?;
     let sign_count = u32::from_be_bytes(auth_data[33..37].try_into().map_err(|_| "authData")?);
     let cid_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
     let cid_end = 55 + cid_len;
@@ -2925,6 +3094,7 @@ pub fn verify_webauthn_assertion(
     client_data_b64u: &str,
     auth_data_b64u: &str,
     sig_b64u: &str,
+    host: &str,
 ) -> Result<u32, String> {
     let cd_bytes = base64url_decode(client_data_b64u).map_err(|_| "Invalid clientDataJSON base64url")?;
     let cd: serde_json::Value = serde_json::from_slice(&cd_bytes).map_err(|_| "Invalid clientDataJSON")?;
@@ -2939,6 +3109,7 @@ pub fn verify_webauthn_assertion(
     if auth_data.len() < 37 || (auth_data[32] & 0x01) == 0 {
         return Err("User presence flag missing in authenticatorData".into());
     }
+    check_webauthn_host(&cd, &auth_data, host)?;
     let new_count = u32::from_be_bytes(auth_data[33..37].try_into().map_err(|_| "authData")?);
     if cred.sign_count > 0 && new_count > 0 && new_count <= cred.sign_count {
         return Err("Security key sign count did not advance (possible cloned key)".into());

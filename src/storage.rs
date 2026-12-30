@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::process::Command;
 
@@ -131,27 +132,32 @@ pub fn validate_external_http_url(url: &str) -> Result<(), String> {
     if authority.is_empty() || authority.contains('@') {
         return Err("Invalid URL authority".into());
     }
-    let host_raw = if let Some(inner) = authority.strip_prefix('[') {
-        inner.split(']').next().unwrap_or("")
+    let own_v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_link_local() || ip.octets()[0] == 0;
+    let (host, own) = if let Some(rest) = authority.strip_prefix('[') {
+        let host = rest.split(']').next().unwrap_or("");
+        let ip: Ipv6Addr = host.parse().map_err(|_| "Invalid URL authority".to_string())?;
+        let link_local = ip.segments()[0] & 0xffc0 == 0xfe80;
+        (host.to_string(), ip.is_loopback() || ip.is_unspecified() || link_local || ip.to_ipv4().is_some_and(own_v4))
     } else {
-        authority.split(':').next().unwrap_or("")
+        let host = authority.split(':').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+        // curl also decodes %xx and turns some other characters into digits.
+        if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+            return Err("Invalid URL authority".into());
+        }
+        // A last part like this makes the whole name an address for curl, which
+        // also takes 2130706433, 0x7f000001, 0177.0.0.1 and 127.1.
+        let last = host.rsplit('.').next().unwrap_or("");
+        let number = last.bytes().all(|b| b.is_ascii_digit())
+            || last.strip_prefix("0x").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+        let own = if number {
+            own_v4(host.parse::<Ipv4Addr>().map_err(|_| format!("'{host}' is not a valid address: write it like 192.168.1.10"))?)
+        } else {
+            host == "localhost" || host.ends_with(".localhost")
+        };
+        (host, own)
     };
-    let host = host_raw.to_ascii_lowercase();
-    let blocked = host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.starts_with("127.")
-        || host == "0.0.0.0"
-        || host.starts_with("0.")
-        || host.starts_with("169.254.")
-        || host == "::1"
-        || host == "::"
-        || host.starts_with("fe80:")
-        || host.starts_with("::ffff:127.")
-        || host.starts_with("::ffff:169.254.")
-        || host.starts_with("::ffff:0.");
-    if blocked {
-        return Err(format!("Refusing download from loopback or link-local host '{host_raw}'"));
+    if own {
+        return Err(format!("Refusing download from loopback or link-local host '{host}'"));
     }
     Ok(())
 }
@@ -163,17 +169,19 @@ pub async fn download_iso_in(storage: Option<&str>, req: DownloadIsoRequest) -> 
     validate_external_http_url(&req.url)?;
     let filename = new_iso_filename(&req.filename)?;
     let target = dir.join(&filename);
+    let exists = || format!("'{filename}' already exists; delete it first or use another name");
     if target.exists() {
-        return Err(format!("'{filename}' already exists; delete it first or use another name"));
+        return Err(exists());
     }
-
+    // Gets its name when it is complete, so that no VM starts from half an ISO.
+    let partial = crate::upload::PartialFile::new_in(&dir).map_err(|e| e.to_string())?;
     let out = tokio::process::Command::new("curl")
         .args([
             "-fsSL",
             "--proto", "=http,https",
             "--proto-redir", "=http,https",
             "--max-redirs", "5",
-            "-o", &target.to_string_lossy(),
+            "-o", &partial.path().to_string_lossy(),
             "--",
             &req.url,
         ])
@@ -182,13 +190,13 @@ pub async fn download_iso_in(storage: Option<&str>, req: DownloadIsoRequest) -> 
         .map_err(|e| format!("curl failed: {e}"))?;
 
     if !out.status.success() {
-        let _ = fs::remove_file(&target);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    if let Err(e) = require_iso_content(&target) {
-        let _ = fs::remove_file(&target);
-        return Err(e);
+    require_iso_content(partial.path())?;
+    if target.exists() {
+        return Err(exists());
     }
+    fs::rename(partial.path(), &target).map_err(|e| e.to_string())?;
     Ok(filename)
 }
 
@@ -451,5 +459,14 @@ mod tests {
         assert!(validate_external_http_url("http://[::1]:8006/").is_err());
         assert!(validate_external_http_url("http://localhost/").is_err());
         assert!(validate_external_http_url("file:///etc/passwd").is_err());
+        for ok in ["http://[fd00::5]/a.iso", "https://3.example.com/a.iso", "https://0x.example.com:8443/a.iso", "http://8.8.8.8/a.iso", "https://my_nas.lan/a.iso"] {
+            assert!(validate_external_http_url(ok).is_ok(), "{ok}");
+        }
+        for host in [
+            "2130706433", "0x7f000001", "0X7F.1", "0177.0.0.1", "127.1", "0", "127.0.0.01", "127.0.0.1.", "localhost.", "a.LOCALHOST",
+            "%31%32%37.0.0.1", "\u{ff11}27.0.0.1", "[::ffff:7f00:1]", "[::ffff:169.254.169.254]", "[::]", "[fe80::1]", "[febf::1]", "[::1", "[]", "192.168.1", "",
+        ] {
+            assert!(validate_external_http_url(&format!("http://{host}/a.iso")).is_err(), "{host}");
+        }
     }
 }
