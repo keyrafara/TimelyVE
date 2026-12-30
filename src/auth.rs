@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
-use crate::access::{cap_role, normalize_role};
+use crate::access::{normalize_role, token_session};
 pub use crate::access::{
     can_access_object, can_audit_host, has_privilege, list_roles, matching_user_acls, may_change_guest, session_acl_principal, RoleSpec, SessionInfo,
     GUEST_CHANGES,
@@ -715,13 +715,16 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
     let raw_user = req.user.trim();
     let user = if let Some(grp) = raw_user.strip_prefix('@') {
         format!("@{}", sanitize_tag(grp)?)
+    } else if raw_user.contains('!') {
+        let token = load_tokens().into_iter().find(|t| t.id == raw_user).ok_or_else(|| format!("API token {raw_user} not found"))?;
+        if !token.own_permissions {
+            return Err(format!("API token {raw_user} has the permissions of its user. Create one with permissions of its own"));
+        }
+        token.id
     } else {
         sanitize_tag(raw_user)?
     };
-    let role = match req.role.trim() {
-        "Administrator" | "PVEAdmin" | "PVEVMUser" | "PVEAuditor" => req.role.trim().to_string(),
-        _ => return Err("Role must be Administrator, PVEAdmin, PVEVMUser, or PVEAuditor".into()),
-    };
+    let role = normalize_role(&req.role)?;
     let mut list = list_acls();
     let id = list.iter().map(|a| a.id).max().unwrap_or(0) + 1;
     let propagate = req.propagate.unwrap_or(true);
@@ -791,6 +794,9 @@ struct ApiTokenRecord {
     pub comment: String,
     #[serde(default = "default_true")]
     pub privsep: bool,
+    /// Not those of its user, but those with its ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_permissions: bool,
     /// Of a token that was for the website of Timely Cloud, up to 1.4.0.
     #[serde(default, skip_serializing)]
     cloud: Option<serde::de::IgnoredAny>,
@@ -806,6 +812,7 @@ pub struct ApiTokenView {
     pub expires_at: Option<u64>,
     pub comment: String,
     pub privsep: bool,
+    pub own_permissions: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -825,6 +832,8 @@ pub struct CreateTokenRequest {
     pub comment: Option<String>,
     #[serde(default)]
     pub privsep: Option<bool>,
+    #[serde(default)]
+    pub own_permissions: bool,
 }
 
 pub fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), String> {
@@ -1461,8 +1470,8 @@ impl AuthStore {
             role,
             expires_at: device.expires_at,
             external: device.external,
-            token_id: None,
             realm: device.realm,
+            ..Default::default()
         })
     }
 
@@ -1494,15 +1503,8 @@ impl AuthStore {
                             continue;
                         }
                     }
-                    let role = if t.privsep { cap_role(&user_role, &t.role) } else { user_role };
-                    return Some(SessionInfo {
-                        username: t.user,
-                        role,
-                        expires_at: t.expires_at.unwrap_or(0),
-                        external: false,
-                        token_id: Some(t.id),
-                        realm: String::new(),
-                    });
+                    let user = SessionInfo { username: t.user, role: user_role, ..Default::default() };
+                    return Some(token_session(user, &t.id, &t.role, t.privsep, t.own_permissions, t.expires_at.unwrap_or(0)));
                 }
             }
         }
@@ -1829,12 +1831,7 @@ pub fn delete_user(username: &str) -> Result<(), String> {
     // First what belongs to the user: if this fails, the user is still
     // there and removing can be repeated.
     drop_user_keys(username)?;
-    let mut acls = list_acls();
-    let before = acls.len();
-    acls.retain(|a| a.user != username);
-    if acls.len() != before {
-        save_acls(&acls)?;
-    }
+    drop_acls(|a| a.user == username)?;
     let mut groups = list_groups();
     if groups.iter().any(|g| g.members.iter().any(|m| m == username)) {
         groups.iter_mut().for_each(|g| g.members.retain(|m| m != username));
@@ -1849,6 +1846,7 @@ pub fn delete_user(username: &str) -> Result<(), String> {
 /// again for the next user with that name.
 fn drop_user_keys(username: &str) -> Result<(), String> {
     let _lock = crate::state::lock();
+    drop_acls(|a| a.user.split_once('!').is_some_and(|(user, _)| user == username))?;
     let mut tokens = load_tokens();
     let before = tokens.len();
     tokens.retain(|t| t.user != username);
@@ -1864,6 +1862,14 @@ fn drop_user_keys(username: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn drop_acls(which: impl Fn(&AclEntry) -> bool) -> Result<(), String> {
+    let _lock = crate::state::lock();
+    let mut acls = list_acls();
+    let before = acls.len();
+    acls.retain(|a| !which(a));
+    if acls.len() == before { Ok(()) } else { save_acls(&acls) }
+}
+
 fn save_acls(list: &[AclEntry]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_json(ACL_FILE, &list.to_vec())
@@ -1877,12 +1883,7 @@ fn save_groups(list: &[UserGroup]) -> Result<(), String> {
 /// Remove the permissions on a guest and its place in resource pools.
 pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
     let _lock = crate::state::lock();
-    let mut acls = list_acls();
-    let before = acls.len();
-    acls.retain(|a| !guest.owns_path(&a.path));
-    if acls.len() != before {
-        save_acls(&acls)?;
-    }
+    drop_acls(|a| guest.owns_path(&a.path))?;
     let mut pools = list_resource_pools();
     let before = serde_json::to_string(&pools).unwrap_or_default();
     for pool in &mut pools {
@@ -1948,6 +1949,7 @@ pub fn list_tokens() -> Vec<ApiTokenView> {
             expires_at: t.expires_at,
             comment: t.comment,
             privsep: t.privsep,
+            own_permissions: t.own_permissions,
         })
         .collect()
 }
@@ -1962,6 +1964,7 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
     if list.iter().any(|t| t.id == id) {
         return Err(format!("API token {id} already exists"));
     }
+    drop_acls(|a| a.user == id)?;
     let secret = random_hex(24);
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1977,6 +1980,7 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
         expires_at: req.expires_at.filter(|e| *e > 0),
         comment: req.comment.unwrap_or_default().trim().to_string(),
         privsep: req.privsep.unwrap_or(true),
+        own_permissions: req.own_permissions,
         cloud: None,
     });
     save_tokens(&list)?;
@@ -1988,6 +1992,7 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
 
 pub fn delete_token(id: &str) -> Result<(), String> {
     let _lock = crate::state::lock();
+    drop_acls(|a| a.user == id)?;
     let mut list = load_tokens();
     list.retain(|t| t.id != id);
     save_tokens(&list)
@@ -2229,7 +2234,7 @@ pub fn verify_totp_or_recovery(username: &str, secret_b32: &str, code: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::{acl_matches_object_or_pool, acl_matches_path};
+    use crate::access::{acl_matches_object_or_pool, acl_matches_path, cap_role};
 
     #[test]
     fn the_audit_log_stays_small_and_shows_the_newest() {
@@ -2319,7 +2324,7 @@ mod tests {
             expires_at: 0,
             external: false,
             token_id: None,
-            realm: String::new(),
+            ..Default::default()
         };
         assert!(!auditor.can_write());
         assert!(!auditor.is_admin());
@@ -2330,7 +2335,7 @@ mod tests {
             expires_at: 0,
             external: false,
             token_id: None,
-            realm: String::new(),
+            ..Default::default()
         };
         assert!(admin.can_write());
         assert!(admin.is_admin());
@@ -2350,7 +2355,7 @@ mod tests {
             expires_at: 0,
             external: false,
             token_id: None,
-            realm: String::new(),
+            ..Default::default()
         };
         assert!(vm_user.can_write());
         assert!(!vm_user.is_pve_admin());
@@ -2368,6 +2373,7 @@ mod tests {
             external: true,
             token_id: None,
             realm: "corp".into(),
+            ..Default::default()
         };
         assert_eq!(session_acl_principal(&ext_root), "root@corp");
         assert!(!has_privilege(&ext_root, "/", "Sys.Modify"));
@@ -2399,7 +2405,7 @@ mod tests {
             expires_at: 0,
             external: false,
             token_id: Some("token-owner!ci".into()),
-            realm: String::new(),
+            ..Default::default()
         };
         assert!(!has_privilege(&privsep_tok, "/vms/100", "VM.PowerMgmt"));
         assert!(has_privilege(&privsep_tok, "/vms/100", "VM.Audit"));
@@ -2418,7 +2424,7 @@ mod tests {
         assert!(!constant_time_eq("abc123", "abc124"));
         assert!(!verify_password("", ""));
         assert!(!verify_password("!root-admin-conf!", "!root-admin-conf!"));
-        assert_eq!(list_roles().len(), 4);
+        assert_eq!(list_roles().len(), 5);
     }
 
     fn admin_session_helper() -> SessionInfo {
@@ -2428,7 +2434,7 @@ mod tests {
             expires_at: 0,
             external: false,
             token_id: None,
-            realm: String::new(),
+            ..Default::default()
         }
     }
 
