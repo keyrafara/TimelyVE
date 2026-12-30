@@ -1902,6 +1902,15 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
 
     let mut theirs: Vec<String> = vec![format!("/var/lib/timely/vms/{vmid}.json")];
     // A volume of a block storage has to exist there; all others must not.
+    if online {
+        if let Some(machine) = running_machine(vmid).await {
+            // A node with an earlier version does not know the question.
+            if let Ok(types) = ssh_quiet(&host, "timely vm machine-types").await {
+                let theirs: Vec<String> = types.split_whitespace().map(str::to_string).collect();
+                crate::kvm::machine_fits(&machine, &crate::kvm::list_qemu_machine_types(), &theirs).map_err(|e| format!("{target_node}: {e}. Nothing was moved"))?;
+            }
+        }
+    }
     theirs.extend(disk_transfers.iter().filter(|(_, dst, shared, _)| !shared && (!dst.starts_with("/dev/") || dst.starts_with("/dev/zvol/"))).map(|(_, dst, _, _)| dst.clone()));
     require_free_on_target(&host, target_node, Some(vmid), &theirs).await?;
     let bridges = crate::kvm::vm_bridges(&vm_config);
@@ -1931,6 +1940,21 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
 
 /// Why a VM did not move, and whether nothing of it is left on the other node.
 struct Stopped {
+/// The exact machine type a VM was started with.
+async fn running_machine(vmid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut reader = crate::kvm::qmp_connect_handshake(vmid).await.ok()?;
+        let kind = qmp_ask(&mut reader, serde_json::json!({ "execute": "qom-get", "arguments": { "path": "/machine", "property": "type" } })).await.ok()?;
+        kind.as_str().map(|k| k.trim_end_matches("-machine").to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = vmid;
+        None
+    }
+}
+
     why: String,
     clean: bool,
 }
@@ -2121,7 +2145,7 @@ async fn move_vm_files(
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("timely vm start-incoming {vmid} {mig_port}"),
+                &format!("timely vm start-incoming {vmid} {mig_port} {}", running_machine(vmid).await.unwrap_or_default()),
             ])
             .output()
             .await

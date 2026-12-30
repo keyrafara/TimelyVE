@@ -215,7 +215,7 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         Some("start-incoming") => {
             let id = parse_id(args.get(1))?;
             let port: u16 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(49152);
-            start_vm_with_incoming(id, Some(port))?;
+            start_vm_with_incoming(id, Some(port), args.get(3).map(String::as_str))?;
             println!("Started VM {id} incoming listener on TCP port {port}");
             Ok(())
         }
@@ -242,6 +242,10 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
             let id = parse_id(args.get(1))?;
             qmp_nbd_stop(id).await?;
             println!("Stopped NBD server on VM {id}");
+            Ok(())
+        }
+        Some("machine-types") => {
+            println!("{}", timely_core::kvm::list_qemu_machine_types().join(" "));
             Ok(())
         }
         Some("hotplug") => {

@@ -2939,10 +2939,12 @@ pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
 }
 
 pub fn start_vm(id: u32) -> Result<(), String> {
-    start_vm_with_incoming(id, None)
+    start_vm_with_incoming(id, None, None)
 }
 
-pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(), String> {
+/// `running_as` is the machine type of a VM that arrives, without which its
+/// state does not fit: "q35" is another one in every version of QEMU.
+pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: Option<&str>) -> Result<(), String> {
     ensure_dirs()?;
     if read_running_pid(id).is_some() {
         return Ok(());
@@ -2998,10 +3000,11 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         drive_opts.push_str(&format!(",throttling.iops-total={}", cfg.io_iops));
     }
 
+    let machine = running_as.map(sanitize_machine_type).filter(|m| !m.is_empty()).unwrap_or_else(|| cfg.machine.clone());
     let machine_arg = if cfg.bios == "ovmf" && cfg.secure_boot && !cfg.machine.contains("smm=") {
-        format!("{},smm=on", cfg.machine)
+        format!("{machine},smm=on")
     } else {
-        cfg.machine.clone()
+        machine
     };
     let safe_vm_name = cfg.name.replace([',', '\n', '\r'], "_");
     let mut cmd = Command::new("qemu-system-x86_64");
@@ -3020,7 +3023,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
         "-pidfile", &vm_pid_path(id).to_string_lossy(),
         "-daemonize",
     ]);
-    if machine_arg.starts_with("q35") {
+    if cfg.machine.starts_with("q35") {
         for slot in 1..=4 {
             cmd.args(["-device", &format!("pcie-root-port,id=rp{slot},chassis={slot}")]);
         }
@@ -4907,6 +4910,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_running_vm_goes_only_to_a_qemu_that_knows_its_machine() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let debian = list(&["pc", "pc-i440fx-10.0", "pc-q35-10.0", "pc-q35-8.2", "pc-q35-8.10", "q35"]);
+        let ubuntu = list(&["pc", "pc-i440fx-8.2", "pc-q35-8.2", "pc-q35-8.1", "pc-q35-noble", "q35"]);
+        assert!(machine_fits("pc-q35-8.2", &debian, &ubuntu).is_ok());
+        let why = machine_fits("pc-q35-10.0", &debian, &ubuntu).unwrap_err();
+        assert!(why.contains("pc-q35-10.0") && why.contains("to pc-q35-8.2,"), "{why}");
+        let why = machine_fits("pc-q35-noble", &ubuntu, &debian).unwrap_err();
+        assert!(why.contains("to pc-q35-8.2,"), "{why}");
+        assert!(machine_fits("pc-i440fx-10.0", &debian, &ubuntu).unwrap_err().ends_with("while it is off"));
+    }
+
+    #[test]
     fn smb_is_told_by_the_innermost_mount() {
         let mounts = "/dev/vda2 / ext4 rw 0 0\n//nas/vm /mnt/timely-storage/nas cifs rw 0 0\n/dev/vdb /mnt/timely-storage/nas/images/fast ext4 rw 0 0\n//nas/x /mnt/my\\040share cifs rw 0 0\n//nas/y /mnt/y cifs rw,nobrl,soft 0 0\n";
         assert!(is_on_smb(mounts, "/mnt/timely-storage/nas/images/vm-1.qcow2"));
@@ -5247,6 +5263,19 @@ pub fn parse_qemu_machine_help(raw: &str) -> Vec<String> {
         return vec!["q35".into(), "pc".into(), "pc-q35-9.2".into(), "pc-i440fx-9.2".into()];
     }
     out
+}
+
+/// Whether a running VM of this type can go to a QEMU that knows these, and
+/// what to do if not. `ours` are those of this host.
+pub(crate) fn machine_fits(running_as: &str, ours: &[String], theirs: &[String]) -> Result<(), String> {
+    if theirs.iter().any(|m| m == running_as) {
+        return Ok(());
+    }
+    let family = running_as.rsplit_once('-').map_or(running_as, |(family, _)| family);
+    let version = |m: &str| -> Option<Vec<u32>> { m.strip_prefix(family)?.strip_prefix('-')?.split('.').map(|n| n.parse().ok()).collect() };
+    let both = ours.iter().filter(|m| theirs.contains(m)).filter_map(|m| Some((version(m)?, m))).max();
+    let hint = both.map(|(_, m)| format!(", or set its machine type to {m}, which both know, and stop and start it first")).unwrap_or_default();
+    Err(format!("it has another version of QEMU, which does not know the machine type {running_as} this VM runs with. Move it while it is off{hint}"))
 }
 
 pub fn list_qemu_machine_types() -> Vec<String> {
