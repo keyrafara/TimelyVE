@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod backup;
+pub mod browsers;
 pub mod busy;
 pub mod cert_renewal;
 pub mod cloud;

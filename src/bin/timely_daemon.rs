@@ -26,7 +26,7 @@ use tokio::net::TcpStream;
 use timely_core::auth::{
     add_acl, add_webauthn_cred, can_access_object, can_audit_host, matching_user_acls, session_acl_principal, constant_time_eq, create_token, create_user,
     delete_acl, delete_group, delete_resource_pool, delete_token, delete_user,
-    delete_webauthn_cred, extract_cookie_token, get_security_policy, get_webauthn_cred, host_without_port,
+    delete_webauthn_cred, cookie_named, extract_cookie_token, get_security_policy, get_webauthn_cred, host_without_port,
     has_privilege, list_acls, list_audit_log, list_groups, list_resource_pools, list_roles,
     list_tokens, list_users, list_webauthn_creds, record_audit, save_security_policy,
     sync_realm, tfa_factors_for, update_user, update_webauthn_sign_count, upsert_group,
@@ -132,7 +132,7 @@ use timely_core::storage_pools::{
     UpdatePoolRequest,
 };
 use timely_core::system::{
-    add_apt_repo, add_apt_repo_preset, alert_history, alert_login_failures, apt_upgrade_status,
+    add_apt_repo, add_apt_repo_preset, alert_history, alert_login_failures, alert_new_device, apt_upgrade_status,
     configured_notification_targets, dispatch_notification_filtered, record_test_notification,
     get_apt_changelog, get_datacenter_options, get_host_system_info, get_ksm_status, get_metric_server_config,
     get_notification_config, get_tls_cert_info, list_apt_history, list_apt_repos, list_apt_updates, list_notes,
@@ -142,6 +142,7 @@ use timely_core::system::{
     update_host_dns, update_host_hosts, upgrade_apt_packages, upload_custom_tls_cert,
     DatacenterOptions, MetricServerConfig, NotificationConfig,
 };
+use timely_core::browsers::Mark;
 use timely_core::devices::{Device, Login};
 use timely_core::tasks::TaskStore;
 use timely_core::telemetry::{
@@ -1343,6 +1344,9 @@ async fn device_of(state: &AppState, headers: &HeaderMap) -> Option<Device> {
     state.auth.device(&cookie_token(headers)?).await
 }
 
+/// Tells a browser from others at its next login. It stays after a sign-out.
+const BROWSER_COOKIE: &str = "TimelyBrowser=";
+
 fn session_cookie(token: &str, keep: bool, https: bool) -> String {
     // The daemon decides when a login ends. The browser only has to have the
     // cookie for as long as it could last.
@@ -1362,10 +1366,19 @@ async fn sign_in(state: &AppState, headers: &HeaderMap, login: Login) -> HeaderM
         user_agent: headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string(),
         ..login
     };
-    let token = state.auth.sign_in(login).await;
+    let https = is_https_request(headers);
+    let mark = Mark::of(cookie_named(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()), BROWSER_COOKIE));
+    let token = state.auth.sign_in(login.clone()).await;
+    if state.auth.is_new_browser(&login, &mark) {
+        // On its own: the login does not wait for a mail server.
+        tokio::spawn(alert_new_device(login, timely_core::auth::unix_now()));
+    }
+    let known = format!("{BROWSER_COOKIE}{}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", mark.value, timely_core::browsers::KEPT, if https { "; Secure" } else { "" });
     let mut out = HeaderMap::new();
-    if let Ok(hv) = HeaderValue::from_str(&session_cookie(&token, keep, is_https_request(headers))) {
-        out.insert(header::SET_COOKIE, hv);
+    for cookie in [session_cookie(&token, keep, https), known] {
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            out.append(header::SET_COOKIE, hv);
+        }
     }
     out
 }
@@ -5521,6 +5534,7 @@ async fn api_create_user(
     Json(req): Json<CreateUserRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     match create_user(req) {
         Ok((user, totp_secret, recovery_codes)) => {
             state.tasks.record_instant("user-create", &user.username, &Ok(())).await;
@@ -5586,7 +5600,7 @@ async fn api_delete_user(
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match delete_user(&username) {
         Ok(()) => {
-            state.auth.sign_out_user(&username).await;
+            state.auth.forget_user(&username).await;
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -5639,6 +5653,7 @@ async fn api_create_token(
     Json(req): Json<CreateTokenRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     match create_token(req) {
         Ok(tok) => {
             state.tasks.record_instant("token-create", &tok.id, &Ok(())).await;
@@ -6132,12 +6147,16 @@ async fn api_download_lxc_template_url(
     Json(req): Json<DownloadIsoRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
-    let res = download_lxc_template_url_in(q.storage.as_deref(), &req.url, &req.filename).await;
-    state
-        .tasks
-        .record_instant("lxc-template-url", &req.filename, &res.as_ref().map(|_| ()).map_err(|e| e.clone()))
-        .await;
-    match res {
+    // Started here, where it is known who asked for it.
+    let tid = state.tasks.start("lxc-template-url", &req.filename).await;
+    // Goes on when the browser is closed: the request would take its end along.
+    let job = tokio::spawn(async move {
+        let res = download_lxc_template_url_in(q.storage.as_deref(), &req.url, &req.filename).await;
+        let said = res.as_ref().map_or_else(|e| e.clone(), |name| format!("Downloaded {name}"));
+        state.tasks.finish(&tid, res.is_ok(), said).await;
+        res
+    });
+    match job.await.unwrap_or_else(|e| Err(e.to_string())) {
         Ok(name) => (StatusCode::CREATED, Json(json!({ "ok": true, "name": name }))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
@@ -6195,26 +6214,25 @@ async fn api_download_lxc_template(
     if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
-    let url_opt = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let fname_opt = req.filename.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let target = if let Some(f) = fname_opt { f.to_string() } else { format!("{}/{}", req.dist, req.release) };
+    let url_opt = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let fname_opt = req.filename.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let target = if let Some(f) = &fname_opt { f.clone() } else { format!("{}/{}", req.dist, req.release) };
     let tid = state.tasks.start("lxc-template-dl", &target).await;
-    let res = if let (Some(u), Some(f)) = (url_opt, fname_opt) {
-        download_lxc_template_url_in(q.storage.as_deref(), u, f).await
-    } else {
-        download_lxc_template_in(q.storage.as_deref(), &req.dist, &req.release).await
-    };
-    match res {
-        Ok(path) => {
-            record_audit(&info.username, "lxc-template-dl", &target, true, &path);
-            state.tasks.finish(&tid, true, format!("Downloaded {path}")).await;
-            Json(json!({ "ok": true, "path": path })).into_response()
-        }
-        Err(e) => {
-            record_audit(&info.username, "lxc-template-dl", &target, false, &e);
-            state.tasks.finish(&tid, false, e.clone()).await;
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
-        }
+    // Goes on when the browser is closed, as in api_download_lxc_template_url.
+    let job = tokio::spawn(async move {
+        let res = if let (Some(u), Some(f)) = (url_opt, fname_opt) {
+            download_lxc_template_url_in(q.storage.as_deref(), &u, &f).await
+        } else {
+            download_lxc_template_in(q.storage.as_deref(), &req.dist, &req.release).await
+        };
+        record_audit(&info.username, "lxc-template-dl", &target, res.is_ok(), res.as_ref().unwrap_or_else(|e| e));
+        let said = res.as_ref().map_or_else(|e| e.clone(), |path| format!("Downloaded {path}"));
+        state.tasks.finish(&tid, res.is_ok(), said).await;
+        res
+    });
+    match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(path) => Json(json!({ "ok": true, "path": path })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -6552,7 +6570,7 @@ async fn api_delete_realm(
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match delete_realm(&name) {
         Ok(()) => {
-            state.auth.sign_out_realm(&name).await;
+            state.auth.forget_realm(&name).await;
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -7408,6 +7426,20 @@ async fn api_cluster_bulk(
     }
 }
 
+/// What another host of the cluster is asked for. It does not know when the
+/// password was entered here, so this host asks for it.
+fn wants_recent_password(method: &str, path: &str, body: Option<&serde_json::Value>) -> bool {
+    let text = |name: &str| body.and_then(|b| b.get(name)).and_then(|v| v.as_str()).unwrap_or("");
+    if path.starts_with("/api/v1/cluster/proxy") {
+        return wants_recent_password(&text("method").to_uppercase(), text("path"), body.and_then(|b| b.get("body")));
+    }
+    if method == "GET" {
+        return false;
+    }
+    let users = path.starts_with("/api/v1/users");
+    (users && !text("password").is_empty()) || (method == "POST" && (users || path.starts_with("/api/v1/tokens")))
+}
+
 async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<PeerProxyRequest>) -> impl IntoResponse {
     if let Err(e) = timely_core::cluster::validate_peer_proxy_path(&req.path) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
@@ -7422,8 +7454,7 @@ async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Js
     if !peer_proxy_path_allowed(&info, &method_upper, &req.path) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for peer proxy {}", req.path) }))).into_response();
     }
-    let password = req.body.as_ref().and_then(|b| b.get("password")).and_then(|p| p.as_str()).unwrap_or("");
-    if !is_get && req.path.starts_with("/api/v1/users") && !password.is_empty() {
+    if wants_recent_password(&method_upper, &req.path, req.body.as_ref()) {
         if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     }
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
@@ -8938,5 +8969,21 @@ mod tests {
         assert!(!can_see_task(&who("zz-test", "PVEVMUser", true), "zz-test", "vm-start", "vm-100"));
         assert!(!can_see_task(&who("@cluster", "PVEVMUser", false), "@cluster", "vm-start", "vm-100"));
         assert!(!can_see_scope(&user, "vm:100") && !can_see_scope(&user, "datacenter") && !can_see_scope(&user, "vm:"));
+    }
+
+    #[test]
+    fn another_host_is_not_asked_without_a_recent_password() {
+        let wants = |method: &str, path: &str, body: serde_json::Value| wants_recent_password(method, path, Some(&body));
+        let new = json!({ "username": "a", "password": "secret pass" });
+        assert!(wants("POST", "/api/v1/users", new.clone()));
+        assert!(wants("POST", "/api/v1/users", json!({})) && wants("POST", "/api/v1/tokens?x=1", json!({ "user": "a" })));
+        assert!(wants("PUT", "/api/v1/users/a", new.clone()));
+        assert!(!wants("PUT", "/api/v1/users/a", json!({ "comment": "x", "password": "" })));
+        assert!(!wants("GET", "/api/v1/users", json!({})) && !wants("DELETE", "/api/v1/tokens/a", json!({})));
+        assert!(!wants("POST", "/api/v1/vms/100/start", json!({})));
+        assert!(!wants_recent_password("DELETE", "/api/v1/users/a", None));
+        // From there to a third one.
+        let on = |method: &str| json!({ "node": "c", "method": method, "path": "/api/v1/users", "body": new });
+        assert!(wants("POST", "/api/v1/cluster/proxy", on("post")) && !wants("POST", "/api/v1/cluster/proxy", on("GET")));
     }
 }

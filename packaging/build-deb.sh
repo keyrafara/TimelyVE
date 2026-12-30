@@ -21,19 +21,18 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * "Keep me signed in for 7 days" at the login. Every use of the panel makes it
-    seven days again, for 90 days at most. Without it a login ends after 12
-    hours, as before.
-  * A restart of the host signs nobody out any more. After the update to this
-    version everybody signs in once.
-  * "Signed-in devices" in the menu of the user shows them and signs them out,
-    one or all. Consoles that are open there end as well.
-  * A new password signs out all other devices, and no longer the one it was
-    changed on.
-  * The terminal of the host, a new password and a new security key ask for the
-    password again when the last login is more than 12 hours ago.
-  * Menus and buttons show better what is under the pointer. The chosen entry
-    of a list was black on black there.
+  * A message when somebody signs in with a device that is new to the account,
+    over the webhook, Gotify or mail of the notifications. It says who, with
+    what, from where and when. The first login of everybody after this update
+    only notes the device. It can be switched off there.
+  * Mail notifications work with a password that has spaces, quotes or
+    backslashes, such as the app passwords of Gmail.
+  * The download of a container template goes on when the browser is closed, and
+    the template appears when it is complete.
+  * New passwords of users, of root and of shares have at least 8 characters.
+    Passwords that exist already keep working.
+  * A new user and a new API token ask for the password again when the last
+    login is more than 12 hours ago, also on another host of the cluster.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

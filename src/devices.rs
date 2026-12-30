@@ -129,6 +129,13 @@ fn names_of(user_agent: &str) -> (&'static str, &'static str) {
     (browser, system)
 }
 
+/// What people call a device, as in the panel.
+pub fn device_name(user_agent: &str) -> String {
+    let (browser, system) = names_of(user_agent);
+    let browser = if browser.is_empty() { "Unknown browser" } else { browser };
+    if system.is_empty() { browser.into() } else { format!("{browser} on {system}") }
+}
+
 pub struct Devices {
     path: PathBuf,
     /// By the hash of the token.
@@ -449,5 +456,8 @@ mod tests {
         assert_eq!(names_of("Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36"), ("Chrome", "Android"));
         assert_eq!(names_of("Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0"), ("Firefox", "Linux"));
         assert_eq!(names_of("<script>"), ("", ""));
+        assert_eq!(device_name(ua), "Chrome on Windows");
+        assert_eq!(device_name("curl/8.14.1"), "curl");
+        assert_eq!(device_name("<script>"), "Unknown browser");
     }
 }

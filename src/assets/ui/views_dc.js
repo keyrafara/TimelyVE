@@ -1,6 +1,6 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261230c";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230c";
-import { CLOUD_ROLE } from "./cloud.js?v=20261230c";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261230d";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230d";
+import { CLOUD_ROLE } from "./cloud.js?v=20261230d";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -549,7 +549,7 @@ export function renderDatacenterView(t, host, toolbar) {
           ${state.lastTotpSecret ? `<div class="pending-box" style="margin-bottom:10px;">Save 2FA TOTP Base32 Secret now (Authenticator App): <code>${esc(state.lastTotpSecret)}</code>${(state.lastRecoveryCodes || []).length ? `<br/>Single-use Recovery Codes: <code>${esc(state.lastRecoveryCodes.join("  "))}</code>` : ""}</div>` : ""}
           <form id="user-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Username</label><input name="username" required placeholder="ops" /></div>
-            <div class="field-group" style="margin:0;"><label>Password</label><input name="password" type="password" required minlength="4" /></div>
+            <div class="field-group" style="margin:0;"><label>Password</label><input name="password" type="password" required minlength="8" /></div>
             <div class="field-group" style="margin:0;"><label>Role</label><select name="role"><option value="Administrator">Administrator</option><option value="PVEAdmin" selected>PVEAdmin</option><option value="PVEVMUser">PVEVMUser (Guest Operator)</option><option value="PVEAuditor">PVEAuditor (Read-Only)</option></select></div>
             <div class="field-group" style="margin:0;"><label>2FA TOTP</label><select name="enable_totp"><option value="0" selected>Disabled</option><option value="1">Enable TOTP</option></select></div>
             <button type="submit" class="btn-primary">Add User</button>
@@ -679,6 +679,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <label class="check-row"><input type="checkbox" name="alert_backup_overdue" value="1" ${n.alert_backup_overdue !== false ? "checked" : ""} /> Alarm when a backup job does not report success on time</label><br/>
           <label class="check-row"><input type="checkbox" name="alert_disk_full" value="1" ${n.alert_disk_full !== false ? "checked" : ""} /> Alarm on root disk pressure</label><br/>
           <label class="check-row"><input type="checkbox" name="alert_login_failures" value="1" ${n.alert_login_failures !== false ? "checked" : ""} /> Alarm on repeated failed panel logins</label><br/>
+          <label class="check-row"><input type="checkbox" name="alert_new_device" value="1" ${n.alert_new_device !== false ? "checked" : ""} /> Tell when somebody signs in with a new device</label><br/>
           <label class="check-row"><input type="checkbox" name="alert_guest_crash" value="1" ${n.alert_guest_crash !== false ? "checked" : ""} /> Alarm when an autostart guest stops</label><br/>
           <label class="check-row"><input type="checkbox" name="alert_service_health" value="1" ${n.alert_service_health !== false ? "checked" : ""} /> Alarm when a core panel service is not active</label><br/>
           <label class="check-row" style="margin-bottom:12px;"><input type="checkbox" name="notify_on_ha" value="1" ${n.notify_on_ha !== false ? "checked" : ""} /> Notify on HA auto-recovery events</label>

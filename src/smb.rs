@@ -386,8 +386,8 @@ fn uid_of(user: &str) -> Option<u32> {
 pub fn set_smb_user(username: &str, password: &str) -> Result<(), String> {
     let _lock = crate::state::lock();
     let user = sanitize_tag(username)?;
-    if password.len() < 4 || password.contains('\n') {
-        return Err("Password must be at least 4 characters".into());
+    if password.len() < 8 || password.contains('\n') {
+        return Err("Password must be at least 8 characters".into());
     }
     match uid_of(&user) {
         // Files of the host belong to these.

@@ -4279,14 +4279,21 @@ pub async fn download_lxc_template_url_in(storage: Option<&str>, url: &str, file
     crate::storage::validate_external_http_url(url)?;
     let dir = templates_cache_dir_for(storage);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(&clean);
+    fetch_template(&dir, &clean, url).await?;
+    Ok(clean)
+}
+
+/// A template gets its name when it is complete, so that no container is made
+/// from half of one. It replaces an older one of the same name.
+async fn fetch_template(dir: &Path, name: &str, url: &str) -> Result<(), String> {
+    let partial = crate::upload::PartialFile::new_in(dir).map_err(|e| e.to_string())?;
     let out = tokio::process::Command::new("curl")
         .args([
             "-fsSL",
             "--proto", "=http,https",
             "--proto-redir", "=http,https",
             "--max-redirs", "5",
-            "-o", &dest.to_string_lossy(),
+            "-o", &partial.path().to_string_lossy(),
             "--",
             url,
         ])
@@ -4294,10 +4301,9 @@ pub async fn download_lxc_template_url_in(storage: Option<&str>, url: &str, file
         .await
         .map_err(|e| format!("curl failed: {e}"))?;
     if !out.status.success() {
-        let _ = fs::remove_file(&dest);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    Ok(clean)
+    fs::rename(partial.path(), dir.join(name)).map_err(|e| e.to_string())
 }
 
 pub fn validate_oci_ref(raw: &str) -> Result<String, String> {
@@ -4467,7 +4473,7 @@ pub async fn download_lxc_template_in(storage: Option<&str>, dist: &str, release
     }
     let cache_dir = templates_cache_dir_for(storage);
     fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-    let dest = cache_dir.join(format!("{d}-{r}-amd64.tar.xz"));
+    let name = format!("{d}-{r}-amd64.tar.xz");
     // Fetch latest build path from images.linuxcontainers.org meta index
     let meta_url = format!("https://images.linuxcontainers.org/images/{d}/{r}/amd64/default/");
     let index_out = tokio::process::Command::new("curl")
@@ -4487,16 +4493,8 @@ pub async fn download_lxc_template_in(storage: Option<&str>, dist: &str, release
         .last()
         .ok_or_else(|| "Could not resolve latest template build directory".to_string())?;
     let tar_url = format!("{meta_url}{latest}rootfs.tar.xz");
-    let dl = tokio::process::Command::new("curl")
-        .args(["-fsSL", "-o", &dest.to_string_lossy(), &tar_url])
-        .output()
-        .await
-        .map_err(|e| format!("curl download failed: {e}"))?;
-    if !dl.status.success() {
-        let _ = fs::remove_file(&dest);
-        return Err(String::from_utf8_lossy(&dl.stderr).trim().to_string());
-    }
-    Ok(dest.to_string_lossy().to_string())
+    fetch_template(&cache_dir, &name, &tar_url).await?;
+    Ok(cache_dir.join(name).to_string_lossy().to_string())
 }
 
 fn ensure_seccomp_keyctl_profile() -> Option<String> {
@@ -5295,5 +5293,34 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
         assert_eq!(fix(good), (false, good.to_string()));
         let second = "lxc.net.0.type = empty\nlxc.net.2.hwaddr = x\nlxc.net.2.type = veth\nlxc.net.10.link = y";
         assert_eq!(fix(second).1, "lxc.net.0.type = empty\nlxc.net.2.type = veth\nlxc.net.2.hwaddr = x\nlxc.net.10.link = y");
+    }
+
+    #[test]
+    fn a_template_appears_when_it_is_complete() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("timely-template-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", server.local_addr().unwrap());
+        // The second answer ends halfway.
+        let answers = std::thread::spawn(move || {
+            for (length, body) in [(5, "first"), (99, "half"), (6, "second")] {
+                let (mut client, _) = server.accept().unwrap();
+                let _ = client.read(&mut [0; 4096]);
+                let _ = write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut get = || rt.block_on(fetch_template(&dir, "a.tar.xz", &url));
+        let now = || fs::read_to_string(dir.join("a.tar.xz")).unwrap();
+        get().unwrap();
+        assert_eq!(now(), "first");
+        assert!(get().is_err());
+        assert_eq!(now(), "first");
+        get().unwrap();
+        assert_eq!(now(), "second");
+        assert_eq!(fs::read_dir(dir.join(".uploads")).unwrap().count(), 0);
+        answers.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
