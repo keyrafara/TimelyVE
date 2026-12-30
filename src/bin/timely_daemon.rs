@@ -159,6 +159,7 @@ struct AppState {
     login_limiter: Arc<Mutex<LoginLimiter>>,
     peers_cache: Arc<RwLock<Vec<ClusterPeerOverview>>>,
     spice_tickets: Arc<Mutex<HashMap<String, (u32, u16, u64)>>>,
+    console_tickets: Arc<Mutex<HashMap<String, ConsoleTicket>>>,
 }
 
 #[derive(Deserialize)]
@@ -525,6 +526,7 @@ fn default_true_opt() -> bool {
 #[derive(Deserialize)]
 struct ShellQuery {
     target: Option<String>,
+    ticket: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
 }
@@ -532,6 +534,7 @@ struct ShellQuery {
 #[derive(Deserialize)]
 struct VncQuery {
     node: Option<String>,
+    ticket: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -582,6 +585,7 @@ async fn main() {
         login_limiter: Arc::new(Mutex::new(LoginLimiter::load(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)))),
         peers_cache,
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
+        console_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
     timely_core::set_aside::recover();
     timely_core::lxc::ensure_guest_dmi();
@@ -832,6 +836,7 @@ async fn main() {
         .route("/api/v1/vms/{id}/agent/{action}", post(api_vm_agent_action))
         .route("/api/v1/vms/{id}/vnc", get(ws_vnc_proxy))
         .route("/api/v1/vms/{id}/spice-ticket", post(api_vm_spice_ticket))
+        .route("/api/v1/vms/{id}/console-ticket", post(api_vm_console_ticket))
         .route("/api/v1/vms/{id}/rrd", get(api_vm_rrd))
         .route("/api/v1/vms/{id}/backup", post(api_backup_vm))
         .route("/api/v1/vms/{id}/{action}", post(api_vm_action))
@@ -843,6 +848,8 @@ async fn main() {
         .route("/api/v1/containers/{name}", put(api_update_ct))
         .route("/api/v1/containers/{name}/config", get(api_get_ct_config))
         .route("/api/v1/containers/{name}/status", get(api_get_ct_status))
+        .route("/api/v1/containers/{name}/login", post(api_ct_login))
+        .route("/api/v1/containers/{name}/console-ticket", post(api_ct_console_ticket))
         .route("/api/v1/containers/{name}/resize", post(api_resize_ct))
         .route("/api/v1/containers/{name}/move-volume", post(api_move_ct_volume))
         .route("/api/v1/containers/{name}/clone", post(api_clone_ct))
@@ -1939,6 +1946,72 @@ async fn api_vm_spice_ticket(
     Json(json!({ "data": { "ticket": ticket, "port": port, "expires_in": 60, "vv": vv } })).into_response()
 }
 
+/// Opens one console of one guest, once, without a sign-in.
+struct ConsoleTicket {
+    guest: GuestRef,
+    username: String,
+    until: std::time::Instant,
+    /// The console ends with the session that asked for the ticket.
+    signed_out: SignedOut,
+}
+
+const CONSOLE_TICKET: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn new_console_ticket(state: &AppState, info: SessionInfo, guest: GuestRef, signed_out: SignedOut) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    if !timely_core::busy::is_known(&guest) {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "There is no such guest" }))));
+    }
+    let ticket = timely_core::auth::random_hex(32);
+    let now = std::time::Instant::now();
+    let mut tickets = state.console_tickets.lock().await;
+    tickets.retain(|_, t| t.until > now);
+    if tickets.len() >= 10_000 {
+        return Err((StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "There are too many unused console tickets. Try again in a minute" }))));
+    }
+    let of = match &guest {
+        GuestRef::Vm(id) => format!("vm:{id}"),
+        GuestRef::Ct(name, _) => format!("ct:{name}"),
+    };
+    record_audit(&info.username, "console-ticket", &of, true, "");
+    tickets.insert(ticket.clone(), ConsoleTicket { guest, username: info.username, until: now + CONSOLE_TICKET, signed_out });
+    Ok(ticket)
+}
+
+/// A ticket is gone after this, also when it was for another guest.
+async fn use_console_ticket(state: &AppState, ticket: &str, guest: &GuestRef) -> Result<ConsoleTicket, (StatusCode, Json<serde_json::Value>)> {
+    let found = state.console_tickets.lock().await.remove(ticket);
+    found
+        .filter(|t| t.until > std::time::Instant::now() && t.guest == *guest)
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, Json(json!({ "error": "The console ticket is not valid any more. Ask for a new one" }))))
+}
+
+async fn api_vm_console_ticket(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
+    let signed_out = state.auth.watch(cookie_token(&headers).as_deref()).await;
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Console").await { Ok(i) => i, Err(e) => return e.into_response() };
+    match new_console_ticket(&state, info, GuestRef::Vm(id), signed_out).await {
+        Ok(ticket) => Json(json!({ "data": {
+            "ticket": ticket,
+            "expires_in": CONSOLE_TICKET.as_secs(),
+            "vnc": format!("/api/v1/vms/{id}/vnc?ticket={ticket}"),
+            "serial": format!("/api/v1/shell/ws?target=serial:{id}&ticket={ticket}"),
+        } })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn api_ct_console_ticket(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>) -> impl IntoResponse {
+    let signed_out = state.auth.watch(cookie_token(&headers).as_deref()).await;
+    let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Console").await { Ok(i) => i, Err(e) => return e.into_response() };
+    match new_console_ticket(&state, info, GuestRef::Ct(name.clone(), None), signed_out).await {
+        Ok(ticket) => Json(json!({ "data": {
+            "ticket": ticket,
+            "expires_in": CONSOLE_TICKET.as_secs(),
+            "shell": format!("/api/v1/shell/ws?target=lxc:{name}&ticket={ticket}"),
+        } })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn api_internal_consume_spice_ticket(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2506,6 +2579,14 @@ async fn ws_vnc_proxy(
     Query(q): Query<VncQuery>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    if let Some(ticket) = q.ticket.as_deref() {
+        // It is asked for by a program, for a page that may be anywhere.
+        let ticket = match use_console_ticket(&state, ticket, &GuestRef::Vm(id)).await { Ok(t) => t, Err(e) => return e.into_response() };
+        return match get_vm_config(id) {
+            Ok(cfg) => ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, cfg.vnc_port, ticket.signed_out)).into_response(),
+            Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+        };
+    }
     if !is_same_origin_ws(&headers) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Cross-origin WebSocket rejected" }))).into_response();
     }
@@ -2637,6 +2718,17 @@ async fn ws_shell(
     Query(q): Query<ShellQuery>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    let (cols, rows) = console_size(q.cols.unwrap_or(100), q.rows.unwrap_or(28));
+    if let Some(ticket) = q.ticket.as_deref() {
+        let target = q.target.unwrap_or_default();
+        let guest = match target.split_once(':') {
+            Some(("lxc", name)) => GuestRef::Ct(name.to_string(), None),
+            Some(("serial", id)) => GuestRef::Vm(id.parse().unwrap_or(0)),
+            _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "A console ticket is for a guest" }))).into_response(),
+        };
+        let ticket = match use_console_ticket(&state, ticket, &guest).await { Ok(t) => t, Err(e) => return e.into_response() };
+        return ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, ticket.username, ticket.signed_out)).into_response();
+    }
     if !is_same_origin_ws(&headers) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Cross-origin WebSocket rejected" }))).into_response();
     }
@@ -2676,7 +2768,6 @@ async fn ws_shell(
     } else if let Err(e) = require_recent_password(&state, &headers).await {
         return e.into_response();
     }
-    let (cols, rows) = console_size(q.cols.unwrap_or(100), q.rows.unwrap_or(28));
     ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone(), signed_out)).into_response()
 }
 
@@ -4079,6 +4170,17 @@ async fn api_move_ct_volume(
     state.tasks.record_instant("ct-move-vol", &name, &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
     match res {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_ct_login(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>, Json(req): Json<timely_core::lxc::CtLoginRequest>) -> impl IntoResponse {
+    if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.Cloudinit").await { return e.into_response(); }
+    let ct = name.clone();
+    let res = tokio::task::spawn_blocking(move || timely_core::lxc::set_ct_login(&ct, &req)).await.unwrap_or_else(|e| Err(e.to_string()));
+    state.tasks.record_instant("ct-login", &name, &res).await;
+    match res {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }

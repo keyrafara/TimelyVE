@@ -45,6 +45,7 @@ POST /vms/{id}/pending/revert | VM.Config.* on /vms/{id} | Take back changes tha
 POST /vms/{id}/agent/{action} | VM.PowerMgmt or VM.Audit on /vms/{id}, by the action | Ask the guest agent
 POST /vms/{id}/monitor | Administrator | A command for the monitor of QEMU
 GET /vms/{id}/vnc | VM.Console on /vms/{id} | Screen of the VM (WebSocket)
+POST /vms/{id}/console-ticket | VM.Console on /vms/{id} | A ticket that opens the screen or the serial console once within a minute, without a sign-in, with the paths of the WebSockets
 POST /vms/{id}/spice-ticket | VM.Console on /vms/{id} | A ticket for SPICE
 GET /vms/{id}/rrd | VM.Audit on /vms/{id} | Measurements over time
 POST /vms/{id}/backup | VM.Backup on /vms/{id} and the use of the storage | Back up a VM
@@ -63,6 +64,8 @@ POST /containers/{name}/{action} | VM.PowerMgmt on /cts/{name}; VM.Allocate for 
 POST /containers/{name}/clone | VM.Allocate on /cts/{name} and on /pool/{pool}, or PVEAdmin | Copy a container
 POST /containers/{name}/template | VM.Allocate on /cts/{name} | Make a container a template
 POST /containers/{name}/migrate | VM.Migrate on /cts/{name} | Move a container to another node
+POST /containers/{name}/login | VM.Config.Cloudinit on /cts/{name} | Another password for root, or all of its SSH keys, whether the container runs or not
+POST /containers/{name}/console-ticket | VM.Console on /cts/{name} | A ticket that opens the console once within a minute, without a sign-in, with the path of the WebSocket
 POST /containers/{name}/resize | VM.Config.Disk on /cts/{name} | Make the root disk larger
 POST /containers/{name}/move-volume | VM.Config.Disk on /cts/{name} | Move the root disk to another storage
 GET /containers/{name}/rrd | VM.Audit on /cts/{name} | Measurements over time

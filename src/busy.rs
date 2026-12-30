@@ -139,7 +139,7 @@ pub fn of_request(method: &str, path: &str) -> Option<(GuestRef, &'static str, b
     };
     let (what, beside_backup) = match (method, &parts[2..]) {
         ("DELETE", []) | ("POST", ["destroy"]) => ("a removal", false),
-        ("PUT", []) | ("POST", ["cdrom" | "hotplug" | "cloudinit"]) | ("POST", ["pending", _]) => ("a change of settings", true),
+        ("PUT", []) | ("POST", ["cdrom" | "hotplug" | "cloudinit" | "login"]) | ("POST", ["pending", _]) => ("a change of settings", true),
         ("POST", ["start" | "reboot"]) => ("a start", true),
         ("POST", ["hibernate"]) => ("hibernation", false),
         ("POST", ["clone"]) => ("a clone", false),
