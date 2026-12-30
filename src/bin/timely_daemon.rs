@@ -1947,12 +1947,26 @@ async fn api_vm_spice_ticket(
     Json(json!({ "data": { "ticket": ticket, "port": port, "expires_in": 60, "vv": vv } })).into_response()
 }
 
+/// The guest of a console, as permissions name it. `None` is the host.
+fn console_object(target: &str) -> Option<String> {
+    let target = target.strip_prefix("peer:").and_then(|t| t.split_once(':')).map_or(target, |(_, t)| t);
+    match target.split_once(':')? {
+        ("lxc" | "ct", name) => Some(format!("/cts/{name}")),
+        ("serial" | "vm", id) => Some(format!("/vms/{id}")),
+        _ => None,
+    }
+}
+
+fn may_open_console(info: &SessionInfo, object: Option<&str>) -> bool {
+    object.map_or_else(|| info.is_admin(), |path| has_privilege(info, path, "VM.Console"))
+}
+
 /// Opens one console of one guest, once, without a sign-in.
 struct ConsoleTicket {
     guest: GuestRef,
     username: String,
     until: std::time::Instant,
-    /// The console ends with the session that asked for the ticket.
+    /// The console ends with the session or the token that asked for the ticket.
     signed_out: SignedOut,
 }
 
@@ -1962,6 +1976,11 @@ async fn new_console_ticket(state: &AppState, info: SessionInfo, guest: GuestRef
     if !timely_core::busy::is_known(&guest) {
         return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "There is no such guest" }))));
     }
+    let object = match &guest {
+        GuestRef::Vm(id) => format!("/vms/{id}"),
+        GuestRef::Ct(name, _) => format!("/cts/{name}"),
+    };
+    let signed_out = signed_out.follow(&info, move |i| may_open_console(i, Some(&object)));
     let ticket = timely_core::auth::random_hex(32);
     let now = std::time::Instant::now();
     let mut tickets = state.console_tickets.lock().await;
@@ -1982,7 +2001,7 @@ async fn new_console_ticket(state: &AppState, info: SessionInfo, guest: GuestRef
 async fn use_console_ticket(state: &AppState, ticket: &str, guest: &GuestRef) -> Result<ConsoleTicket, (StatusCode, Json<serde_json::Value>)> {
     let found = state.console_tickets.lock().await.remove(ticket);
     found
-        .filter(|t| t.until > std::time::Instant::now() && t.guest == *guest)
+        .filter(|t| t.until > std::time::Instant::now() && t.guest == *guest && !t.signed_out.is_over())
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, Json(json!({ "error": "The console ticket is not valid any more. Ask for a new one" }))))
 }
 
@@ -2596,6 +2615,7 @@ async fn ws_vnc_proxy(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
+    let signed_out = signed_out.follow(&info, move |i| may_open_console(i, Some(&format!("/vms/{id}"))));
     let wants_binary = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
@@ -2777,6 +2797,8 @@ async fn ws_shell(
     } else if let Err(e) = require_recent_password(&state, &headers).await {
         return e.into_response();
     }
+    let object = console_object(&target);
+    let signed_out = signed_out.follow(&info, move |i| may_open_console(i, object.as_deref()));
     ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone(), signed_out)).into_response()
 }
 
