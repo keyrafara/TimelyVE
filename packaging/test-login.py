@@ -5,6 +5,8 @@ key, a code of an app and a recovery key, under every address the panel has.
   test-login.py names            the names that have to lead to this computer
   test-login.py before STATE     on the old version: makes users and keys
   test-login.py after STATE      on the new version: the same users come in
+  test-login.py new STATE        with mail set up: a message for each device that
+                                 is new to an account, and for no other
   test-login.py stay STATE       signs in on two devices, one of them to stay
   test-login.py stayed STATE     after a restart of the host: both are still
                                  signed in, and one signs out the other
@@ -53,9 +55,9 @@ def app_code(secret):
 class Visit:
     """A browser that was never here before, with a security key plugged in."""
 
-    def __init__(self, browser, where, keys=(), signed_in=None):
+    def __init__(self, browser, where, keys=(), signed_in=None, agent=None):
         self.where, self.origin = where, ORIGINS[where]
-        self.context = browser.new_context(storage_state=signed_in)
+        self.context = browser.new_context(storage_state=signed_in, user_agent=agent)
         self.page = self.context.new_page()
         self.cdp = self.context.new_cdp_session(self.page)
         self.cdp.send("WebAuthn.enable")
@@ -269,6 +271,59 @@ def after(browser, state):
         with_key(browser, where, "fresh", keys, "and signs in")
 
 
+PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1"
+TABLET = "Mozilla/5.0 (Linux; Android 16; SM-X910) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Tablet"
+
+
+def program_signs_in():
+    """As a script does: with the password, and it keeps no cookie."""
+    request = urllib.request.Request(ORIGINS["IP"] + "/api/v1/auth/login", json.dumps({"username": "root", "password": PASSWORD}).encode(),
+                                     {"content-type": "application/json", "user-agent": "nightly-job/1"})
+    with urllib.request.urlopen(request, context=ssl._create_unverified_context()) as r:
+        return r.status == 200
+
+
+def new(browser, state):
+    with Visit(browser, "domain") as root:
+        root.password("root", PASSWORD)
+        root.came_in("root")
+
+        def told():
+            history = root.fetch("GET", "/notifications")["body"]["alert_status"]["history"]
+            return [h for h in history if h["event"] == "new-device"]
+
+        # The logins until now may still be on their way.
+        root.page.wait_for_timeout(5000)
+        start = len(told())
+
+        def tells(count):
+            came = root.until(lambda: len(told()) >= start + count, 30)
+            root.page.wait_for_timeout(2000)
+            return came and len(told()) == start + count
+
+        with Visit(browser, "domain", agent=PHONE) as phone:
+            phone.password("root", PASSWORD)
+            phone.came_in("root")
+            check("a new device is told of", tells(1))
+            last = told()[0]
+            check(f"by mail ({last['delivered']})", last["delivered"] == ["smtp"])
+            check(f"with what it is ({last['message']})", "root signed in" in last["message"] and "Safari on iPhone" in last["message"])
+            phone.fetch("POST", "/auth/logout")
+            phone.page.reload()
+            phone.page.wait_for_selector("#login-form", state="visible")
+            phone.password("root", PASSWORD)
+            phone.came_in("root")
+            check("and not again when it comes back", tells(1))
+        with Visit(browser, "domain", agent=TABLET) as tablet:
+            tablet.password("both", USER_PASSWORD)
+            tablet.page.wait_for_selector("#tfa-screen", state="visible")
+            check("with a second factor nothing is told before it", tells(1))
+            tablet.second("recovery", state["recovery"][1])
+            check("and after it, it is", tablet.came_in("both") and tells(2))
+        check("a program signs in five times", all(program_signs_in() for _ in range(5)))
+        check("and is told of once", tells(3))
+
+
 def stay(browser, state):
     state["devices"] = {}
     for name, keep in (("kept", True), ("normal", False)):
@@ -316,7 +371,7 @@ def asked(browser, state):
         check("the right one opens the terminal", v.connected())
 
 
-STEPS = {"before": before, "after": after, "stay": stay, "stayed": stayed, "asked": asked}
+STEPS = {"before": before, "after": after, "new": new, "stay": stay, "stayed": stayed, "asked": asked}
 
 
 def main():

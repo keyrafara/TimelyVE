@@ -137,6 +137,44 @@ json.dump(devices, open(file, "w"))
 END
 }
 
+# A mail server in the machine that notes what it gets, and the panel told to
+# use it with a password as Gmail shows them, and worse.
+mail_password='ab cd "ef\ gh'
+mail_server() {
+  on 'cat > /root/mails.py; setsid python3 /root/mails.py > /dev/null 2>&1 < /dev/null &' <<'END'
+import base64, json, socketserver
+class Mail(socketserver.StreamRequestHandler):
+    def say(self, text): self.wfile.write(text.encode() + b"\r\n")
+    def handle(self):
+        login = ""
+        self.say("220 test")
+        while line := self.rfile.readline().decode().strip():
+            if line.startswith("EHLO"): self.say("250-test\r\n250 AUTH PLAIN")
+            elif line.startswith("AUTH PLAIN"):
+                sent = line[10:].strip()
+                if not sent: self.say("334 "); sent = self.rfile.readline().decode()
+                login = base64.b64decode(sent).decode(); self.say("235 in")
+            elif line == "DATA":
+                self.say("354 go on"); mail = b""
+                while (part := self.rfile.readline()) != b".\r\n": mail += part
+                with open("/root/mails", "a") as f: f.write(json.dumps([login, mail.decode()]) + "\n")
+                self.say("250 taken")
+            else: self.say("250 ok")
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("127.0.0.1", 2525), Mail).serve_forever()
+END
+  MAIL_PASSWORD="$mail_password" python3 -c '
+import json, os
+print(json.dumps({"smtp_host": "127.0.0.1", "smtp_port": 2525, "smtp_user": "me@example.com", "smtp_pass": os.environ["MAIL_PASSWORD"], "smtp_to": "you@example.com"}))' > "$WORK/notify.json"
+  copy "$WORK/notify.json" /root/notify.json
+  check "mail is set up" on '. ./helpers; login >/dev/null; api PUT /notifications "$(cat notify.json)"'
+  check "a mail is sent" on '. ./helpers; api POST /notifications/test "{\"target\":\"smtp\"}"'
+  check "its password arrives whole ($(on 'curl --version' | cut -d' ' -f1,2 | head -1))" on 'python3 -c "
+import json
+mail = json.loads(open(\"/root/mails\").readline()); want = json.load(open(\"/root/notify.json\"))
+assert mail[0] == \"\0me@example.com\0\" + want[\"smtp_pass\"], mail"'
+}
+
 update() {
   local system="$1" old="$2" new="$3" from to pid
   from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
@@ -189,6 +227,12 @@ END
   check "the panel says $to" on ". ./helpers; api GET /version | grep -qF '$to'"
   check "a wrong password is refused" on '. ./helpers; [ "$(login wrong)" != 200 ]; login >/dev/null'
   [ -z "${BROWSER:-}" ] || signing_in after
+  mail_server
+  if [ -n "${BROWSER:-}" ]; then
+    signing_in new
+    check "the mail says so" on 'grep -q "Subject: .*Sign-in with a new device.*Safari on iPhone" /root/mails'
+    check "only root reads the browsers" on '[ "$(stat -c "%a %U" /etc/timely/browsers.json)" = "600 root" ]'
+  fi
   check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
   check "and still reaches port 25" on "$mail"
