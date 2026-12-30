@@ -61,7 +61,6 @@ def until(seconds, what, test):
 
 
 def token(name, pool):
-    does("", None, "POST", "/resource-pools", {"id": pool, "storage": ["local"], "limits": {"cores": 4, "memory_mb": 1024, "disk_gb": 6}})
     made = does("", None, "POST", "/tokens", {"token_name": name, "role": "PVEPoolAdmin", "own_permissions": True})
     does("", None, "POST", "/acls", {"user": f"root!{name}", "path": f"/pool/{pool}", "role": "PVEPoolAdmin"})
     return made["token_header"]
@@ -77,8 +76,8 @@ def reaches(name, host, port): return inside(name, "nc", "-w", "4", "-z", host, 
 def own_address(name): return next((a for a in subprocess.run(["lxc-info", "-n", name, "-iH"], capture_output=True, text=True).stdout.split() if a.startswith("10.")), None)
 
 
-def websocket(path):
-    """The status, and whether the other side says something."""
+def websocket(path, then=None):
+    """The status, and whether the other side says something. `then` is done while it is open."""
     with trust.wrap_socket(socket.create_connection(("127.0.0.1", 8006), 20)) as s:
         s.settimeout(20)
         key = base64.b64encode(os.urandom(16)).decode()
@@ -90,18 +89,24 @@ def websocket(path):
                 if not part: break
                 got += part
         except TimeoutError: pass
+        if then:
+            then()
+            # Closed by the other side, or this gives up.
+            while part and part[0] != 0x88: part = s.recv(4096)
     return int(got.split()[1]), bool(got.partition(b"\r\n\r\n")[2])
 
 
 does("", None, "POST", "/auth/login", {"username": "root", "password": password})
+for pool in ("shop", "other"): does("", None, "POST", "/resource-pools", {"id": pool, "storage": ["local"], "limits": {"cores": 4, "memory_mb": 1024, "disk_gb": 6}})
 shop, other = token("pool-shop", "shop"), token("pool-other", "other")
 ok("two pools, each with a token")
 
 # --- networks and containers
-net = does("a private network", shop, "POST", "/resource-pools/shop/networks", {"comment": "web"})["name"]
+net = does("a private network", shop, "POST", "/resource-pools/shop/networks", {"comment": "web"})
+net, gateway = net["name"], net["gateway"]
 foreign = does("", other, "POST", "/resource-pools/other/networks", {})["name"]
 does("a container", shop, "POST", "/containers", container("shop-web", bridge=net, onboot=True))
-does("", shop, "POST", "/containers", container("shop-db", bridge=net))
+does("", shop, "POST", "/containers", container("shop-db", bridge=net, ip_cidr=gateway.rsplit(".", 1)[0] + ".200/24", gateway=gateway))
 does("", other, "POST", "/containers", container("other-web", bridge=foreign))
 for who, name in ((shop, "shop-web"), (shop, "shop-db"), (other, "other-web")):
     if not runs(name): does("", who, "POST", f"/containers/{name}/start", {})
@@ -115,7 +120,8 @@ check(reaches("shop-db", where["shop-web"], 22), "guests of a private network re
 check(reaches("shop-web", address, 25), "and the internet")
 until(600, "the other one has SSH too", lambda: reaches("other-web", "127.0.0.1", 22))
 check(not reaches("shop-web", where["other-web"], 22) and not reaches("other-web", where["shop-web"], 22), "but not those of another pool")
-gateway = where["shop-web"].rsplit(".", 1)[0] + ".1"
+asks = [line for line in inside("shop-db", "cat", "/etc/resolv.conf").stdout.splitlines() if line.startswith("nameserver")]
+check(where["shop-db"].endswith(".200") and asks == ["nameserver " + gateway] and reaches("shop-db", gateway, 53), "one with an address of its own asks the gateway for names")
 check(not any(reaches("shop-web", *to) for to in ((closed, 25), (gateway, 22), (gateway, 8006))), "nor the host and its network")
 
 # --- what the token sees and may not do
@@ -139,6 +145,7 @@ check(runs("other-web") and runs("before") and "shop-no" not in str(does("", Non
 status, answer = call(shop, "POST", "/containers", container("shop-big", bridge=net, cores=3))
 check(status == 400 and "limit" in str(answer), "no more than the limits of the pool")
 left = does("", shop, "GET", "/resource-pools/shop")
+check("lxc.cgroup2.memory.swap.max = 0M" in open("/var/lib/lxc/shop-web/config").read(), "no swap beside the limit for RAM")
 check(left["remaining"] == {"cores": 2, "memory_mb": 768, "disk_gb": 4} and left["storage_space"][0]["free_bytes"] > 0, "what is left, and the free space")
 
 # --- login, ports, consoles
@@ -150,6 +157,10 @@ check(rule["guest_ip"] == where["shop-web"], "a public port goes to its containe
 check(str(rule["id"]) not in str(does("", other, "GET", "/nat")), "the other token does not see it")
 shell = does("", shop, "POST", "/containers/shop-web/console-ticket")["shell"]
 check(websocket(shell) == (101, True) and websocket(shell)[0] == 401, "a ticket opens the terminal once")
+brief = token("pool-brief", "shop")
+shell = does("", brief, "POST", "/containers/shop-web/console-ticket")["shell"]
+websocket(shell, lambda: does("", None, "DELETE", "/tokens/root!pool-brief"))
+ok("a terminal ends with the token that asked for it")
 vm = does("a VM", shop, "POST", "/vms", {"name": "shop-vm", "cores": 1, "memory_mb": 256, "disk_gb": 1, "bridge": net})
 vm = vm.get("id") or vm["config"]["id"]
 does("", shop, "POST", f"/vms/{vm}/start", {})
