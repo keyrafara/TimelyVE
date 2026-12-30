@@ -1,19 +1,20 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230a";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230a";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230a";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261230a";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230a";
-import { renderVmView } from "./ui/views_vm.js?v=20261230a";
-import { renderCtView } from "./ui/views_ct.js?v=20261230a";
-import { renderStorageView } from "./ui/views_storage.js?v=20261230a";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230a";
-import { bindWizards } from "./ui/wizards.js?v=20261230a";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230a";
-import { saveCloudSettings } from "./ui/cloud.js?v=20261230a";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230a";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230a";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230a";
-import { initComponents } from "./ui/components.js?v=20261230a";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230b";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230b";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230b";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261230b";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230b";
+import { renderVmView } from "./ui/views_vm.js?v=20261230b";
+import { renderCtView } from "./ui/views_ct.js?v=20261230b";
+import { renderStorageView } from "./ui/views_storage.js?v=20261230b";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230b";
+import { bindWizards } from "./ui/wizards.js?v=20261230b";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230b";
+import { saveCloudSettings } from "./ui/cloud.js?v=20261230b";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230b";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230b";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230b";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20261230b";
+import { initComponents } from "./ui/components.js?v=20261230b";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -1001,7 +1002,7 @@ function bindEvents() {
     if (realmVal.startsWith("oidc:")) {
       const oidcRealm = realmVal.slice(5);
       setLoginBusy(true);
-      window.location.href = `/api/v1/auth/oidc/start?realm=${encodeURIComponent(oidcRealm)}`;
+      window.location.href = `/api/v1/auth/oidc/start?realm=${encodeURIComponent(oidcRealm)}${$("#login-keep")?.checked ? "&keep=1" : ""}`;
       return;
     }
     $("#login-error").hidden = true;
@@ -1013,6 +1014,7 @@ function bindEvents() {
         username: uname,
         password: String(fd.get("password")),
         realm: realmVal,
+        keep: Boolean($("#login-keep")?.checked),
       });
       if (loginRes.tfa_required && loginRes.tfa_ticket) {
         openTfaModal(loginRes);
@@ -1477,6 +1479,7 @@ function bindEvents() {
     }
   });
 
+  bindDevices();
   document.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest?.("[data-copy-text]");
     if (copyBtn) {
@@ -1498,6 +1501,11 @@ function bindEvents() {
       if ($("#hm-title")) $("#hm-title").textContent = "TimelyVE Help";
       if ($("#hm-body")) $("#hm-body").innerHTML = renderHelpContent(state.scopeType, state.tab);
       $("#help-modal")?.showModal();
+      return;
+    }
+    if (e.target.closest?.("#open-devices-btn")) {
+      closeTopbarMenus();
+      await openDevices();
       return;
     }
     if (e.target.closest?.("#open-settings-btn")) {

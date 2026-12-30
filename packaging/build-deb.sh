@@ -21,20 +21,19 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * RAID and ZFS are made with the level that was chosen. "RAID 5 / RAIDZ" and
-    "RAID 6 / RAIDZ2" with ZFS made a mirror before. A level that the engine
-    does not have is refused.
-  * A disk that something is still built on, such as LVM, is not formatted.
-  * The download of an ISO goes on when the browser is closed, and the ISO
-    appears when it is complete.
-  * One file out of a backup can have up to 64 MiB. For a larger one, restore
-    the whole backup.
-  * A snapshot of a VM that could not be deleted stays in the list.
-  * Sign-in with OIDC needs the final address of its server, redirects are not
-    followed. With "Verify TLS" it has to start with https://.
-  * Security keys work under the name they were registered with, as before, and
-    the messages about them say so. More checks for realms, downloads, firewall
-    rules and mail.
+  * "Keep me signed in for 7 days" at the login. Every use of the panel makes it
+    seven days again, for 90 days at most. Without it a login ends after 12
+    hours, as before.
+  * A restart of the host signs nobody out any more. After the update to this
+    version everybody signs in once.
+  * "Signed-in devices" in the menu of the user shows them and signs them out,
+    one or all. Consoles that are open there end as well.
+  * A new password signs out all other devices, and no longer the one it was
+    changed on.
+  * The terminal of the host, a new password and a new security key ask for the
+    password again when the last login is more than 12 hours ago.
+  * Menus and buttons show better what is under the pointer. The chosen entry
+    of a list was black on black there.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF

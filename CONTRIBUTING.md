@@ -33,7 +33,7 @@ also restart the machine once.
 | `network.rs`, `nat.rs`, `vmbr1.rs`, `guest_dhcp.rs`, `firewall.rs` | Networks, ports, DHCP, firewall |
 | `cloud.rs`, `cloud_net.rs`, `cloud_server.rs`, `space.rs` | Timely Cloud: customers and limits, their networks, what happens in a server, what the storage can still give |
 | `storage*.rs`, `backup.rs`, `raid.rs`, `smb.rs`, `nas_files.rs` | Storage, backups, shares, the page Files |
-| `auth.rs`, `login_limit.rs` | Users, tokens, roles, sign-in |
+| `auth.rs`, `devices.rs`, `login_limit.rs` | Users, tokens, roles, sign-in, and the devices that are signed in |
 | `state.rs` | Every file in `/etc/timely` is changed under its lock and saved as a whole |
 | `src/assets/ui/` | The panel, plain JavaScript modules. `i18n.js` has the Indonesian texts, by their English ones |
 | `packaging/timelyve/` | Units and scripts of the package |

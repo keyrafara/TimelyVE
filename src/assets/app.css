@@ -794,6 +794,14 @@ dialog.modal::backdrop { background: color-mix(in srgb, #000 55%, transparent); 
 .modal-wizard { max-width: 720px; }
 .modal-vnc { max-width: 960px; }
 .modal-templates { max-width: 860px; }
+.modal-devices { max-width: 620px; }
+.modal-devices .modal-footer { justify-content: space-between; flex-wrap: wrap; }
+.device-list { flex: 0 0 auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--r-sm); }
+.device { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; padding: 13px 14px; }
+.device + .device { border-top: 1px solid var(--border); }
+.device > svg { color: var(--text-muted); }
+.device-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 800; }
+.device-meta { color: var(--text-muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .modal-card {
   display: flex; flex-direction: column; gap: 14px;
   max-height: calc(100dvh - 40px); padding: 18px;
@@ -888,6 +896,8 @@ dialog.modal[open] .modal-card { animation: kf-pop 0.2s cubic-bezier(0.22, 1, 0.
 .login-title { display: none; }
 .login-footer-right { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .login-save-row input { order: -1; }
+.login-checks { display: flex; flex-direction: column; min-width: 0; }
+.login-checks .check-row { margin: 0; min-height: 30px; }
 .login-body { padding: 16px 18px 8px; }
 .login-row { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 10px; margin-bottom: 12px; }
 .login-row label { font-size: 0.84rem; color: var(--text); }
@@ -1892,6 +1902,10 @@ body.popout-mode #main-toolbar { display: none !important; }
 @media (max-width: 480px) {
   .login-row { grid-template-columns: 1fr; gap: 4px; }
   .login-header { flex-wrap: wrap; gap: 6px; }
+  .login-checks .check-row { min-height: 40px; }
+  .device { gap: 4px 10px; padding: 12px; }
+  .device > button { height: 40px; min-height: 40px; }
+  .modal-devices .modal-footer > button { flex: 1 1 100%; }
   .gauge-card, .metric-block { padding: 12px; min-height: 98px; }
   .modal-header { flex-wrap: wrap; }
 }

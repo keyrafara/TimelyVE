@@ -1,4 +1,4 @@
-import { $, api, esc, state } from "./core.js?v=20261230a";
+import { $, api, esc, state } from "./core.js?v=20261230b";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -436,6 +436,18 @@ export async function connectShell(target) {
     on(box, "pointercancel", endTouch);
   }
 
+  // A WebSocket cannot say why it was refused, so the question comes before it.
+  if (target === "host" || /^peer:[^:]+:host$/.test(target)) {
+    try {
+      await api("/auth/confirm");
+    } catch (err) {
+      if (seq !== consoleSeq || !box.isConnected || err.message === "AUTH_REQUIRED") return;
+      if (usingXterm && term) term.writeln(`\x1b[33m[${err.message}]\x1b[0m`);
+      else appendShell(`\n[${err.message}]\n`);
+      return;
+    }
+    if (seq !== consoleSeq || !box.isConnected) return;
+  }
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${window.location.host}/api/v1/shell/ws?target=${encodeURIComponent(target)}&cols=${fitCols}&rows=${fitRows}`);
   shellWs = ws;

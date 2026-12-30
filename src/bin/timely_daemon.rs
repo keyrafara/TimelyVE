@@ -31,7 +31,7 @@ use timely_core::auth::{
     list_tokens, list_users, list_webauthn_creds, record_audit, save_security_policy,
     sync_realm, tfa_factors_for, update_user, update_webauthn_sign_count, upsert_group,
     upsert_resource_pool, user_totp_secret, verify_totp_or_recovery,
-    verify_webauthn_assertion, verify_webauthn_registration, AddAclRequest, AuthStore,
+    verify_webauthn_assertion, verify_webauthn_registration, AddAclRequest, AuthStore, SignedOut,
     CreateTokenRequest, WebAuthnCredential,
     CreateUserRequest, SecurityPolicy, SessionInfo, UpdateUserRequest, UpsertGroupRequest,
     UpsertResourcePoolRequest,
@@ -142,6 +142,7 @@ use timely_core::system::{
     update_host_dns, update_host_hosts, upgrade_apt_packages, upload_custom_tls_cert,
     DatacenterOptions, MetricServerConfig, NotificationConfig,
 };
+use timely_core::devices::{Device, Login};
 use timely_core::tasks::TaskStore;
 use timely_core::telemetry::{
     collect_telemetry, load_history_range, read_guest_rrd, NodeTelemetry, TELEMETRY_CACHE_PATH,
@@ -186,6 +187,9 @@ struct LoginRequest {
     totp_code: Option<String>,
     #[serde(default)]
     realm: Option<String>,
+    /// "Keep me signed in"
+    #[serde(default)]
+    keep: bool,
 }
 
 #[derive(Deserialize)]
@@ -419,6 +423,9 @@ struct BackupFileQuery {
 #[derive(Deserialize)]
 struct OidcStartQuery {
     realm: String,
+    /// "1" for "Keep me signed in"
+    #[serde(default)]
+    keep: String,
 }
 
 #[derive(Deserialize)]
@@ -633,6 +640,9 @@ async fn main() {
         .route("/api/v1/auth/logout", post(api_logout))
         .route("/api/v1/auth/me", get(api_auth_me))
         .route("/api/v1/auth/session", get(api_auth_session))
+        .route("/api/v1/auth/confirm", get(api_auth_confirmed).post(api_auth_confirm))
+        .route("/api/v1/auth/devices", get(api_list_devices).delete(api_sign_out_devices))
+        .route("/api/v1/auth/devices/{id}", delete(api_sign_out_device))
         .route("/api/v1/auth/realms-public", get(api_realms_public))
         .route("/api/v1/auth/oidc/start", get(api_oidc_start))
         .route("/api/v1/auth/oidc/callback", get(api_oidc_callback))
@@ -1312,16 +1322,150 @@ fn is_https_request(headers: &HeaderMap) -> bool {
         || headers.get(header::REFERER).and_then(|v| v.to_str().ok()).map(|s| s.starts_with("https://")).unwrap_or(false)
 }
 
-async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(req): Json<LoginRequest>) -> impl IntoResponse {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let client_ip = in_headers
+/// Who asks, as the proxy in front of the daemon says.
+fn client_ip(headers: &HeaderMap) -> String {
+    headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(',').next())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
-        .to_string();
+        .to_string()
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    extract_cookie_token(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+}
+
+/// The browser that asks. `None` for API tokens and other hosts of a cluster.
+async fn device_of(state: &AppState, headers: &HeaderMap) -> Option<Device> {
+    state.auth.device(&cookie_token(headers)?).await
+}
+
+fn session_cookie(token: &str, keep: bool, https: bool) -> String {
+    // The daemon decides when a login ends. The browser only has to have the
+    // cookie for as long as it could last.
+    let age = if keep { "; Max-Age=7776000" } else { "" };
+    let sec = if https { "; Secure" } else { "" };
+    format!("TimelySession={token}; Path=/; HttpOnly; SameSite=Lax{age}{sec}")
+}
+
+/// Signs a browser in. An earlier login of the same browser ends with it.
+async fn sign_in(state: &AppState, headers: &HeaderMap, login: Login) -> HeaderMap {
+    if let Some(old) = cookie_token(headers) {
+        state.auth.revoke(&old).await;
+    }
+    let keep = login.keep;
+    let login = Login {
+        ip: client_ip(headers).parse::<std::net::IpAddr>().map(|ip| ip.to_string()).unwrap_or_default(),
+        user_agent: headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string(),
+        ..login
+    };
+    let token = state.auth.sign_in(login).await;
+    let mut out = HeaderMap::new();
+    if let Ok(hv) = HeaderValue::from_str(&session_cookie(&token, keep, is_https_request(headers))) {
+        out.insert(header::SET_COOKIE, hv);
+    }
+    out
+}
+
+fn signs_in_elsewhere(device: &Device) -> bool {
+    device.external && list_realms().iter().any(|r| r.name == device.realm && r.kind == "oidc")
+}
+
+/// For what is delicate: the password was entered within twelve hours. The
+/// panel asks for it when it sees `confirm`, and then tries again.
+async fn require_recent_password(state: &AppState, headers: &HeaderMap) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let Some(device) = device_of(state, headers).await else { return Ok(()) };
+    if !device.needs_password(timely_core::auth::unix_now()) {
+        return Ok(());
+    }
+    let how = if signs_in_elsewhere(&device) { "login" } else { "password" };
+    Err((StatusCode::FORBIDDEN, Json(json!({ "error": "You signed in more than 12 hours ago. Enter your password again", "confirm": how, "realm": device.realm, "keep": device.keep }))))
+}
+
+async fn api_auth_confirmed(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    match require_recent_password(&state, &headers).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfirmRequest {
+    password: String,
+}
+
+async fn api_auth_confirm(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ConfirmRequest>) -> impl IntoResponse {
+    let Some(device) = device_of(&state, &headers).await else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Authentication required" }))).into_response();
+    };
+    if signs_in_elsewhere(&device) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Sign in again" }))).into_response();
+    }
+    let ip = client_ip(&headers);
+    let client = ClientKey::parse(&ip);
+    let Some(fail_count) = state.login_limiter.lock().await.reserve(client, &device.username, Factor::Password, timely_core::auth::unix_now()) else {
+        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many failed attempts; retry in 60s" }))).into_response();
+    };
+    let (auth, user, realm) = (state.auth.clone(), device.username.clone(), device.external.then(|| device.realm.clone()));
+    let right = tokio::task::spawn_blocking(move || {
+        let found = auth.verify_first_factor(&user, &req.password, Some(realm.as_deref().unwrap_or("pam")));
+        // The same person, not somebody of the same name in another realm.
+        found.is_ok_and(|(_, found_in)| found_in == realm)
+    })
+    .await
+    .unwrap_or(false);
+    record_audit(&device.username, "password-confirm", "auth", right, "");
+    if !right {
+        tokio::spawn(alert_login_failures(device.username.clone(), ip, fail_count));
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Wrong password" }))).into_response();
+    }
+    state.login_limiter.lock().await.release(client, &device.username, Factor::Password);
+    state.auth.password_confirmed(&device).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn api_list_devices(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    match device_of(&state, &headers).await {
+        Some(device) => Json(json!({ "data": state.auth.devices_of(&device).await })).into_response(),
+        None => (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Authentication required" }))).into_response(),
+    }
+}
+
+async fn api_sign_out_device(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
+    let Some(device) = device_of(&state, &headers).await else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Authentication required" }))).into_response();
+    };
+    if !state.auth.sign_out_device(&device, &id).await {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "This device is not signed in any more" }))).into_response();
+    }
+    record_audit(&device.username, "device-sign-out", &id, true, "");
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SignOutQuery {
+    /// "1" for the device that asks as well
+    #[serde(default)]
+    all: String,
+}
+
+async fn api_sign_out_devices(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<SignOutQuery>) -> impl IntoResponse {
+    let Some(device) = device_of(&state, &headers).await else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Authentication required" }))).into_response();
+    };
+    let all = q.all == "1";
+    let count = state.auth.sign_out_devices(&device, all).await;
+    record_audit(&device.username, "device-sign-out", if all { "all" } else { "others" }, true, &format!("{count} device(s)"));
+    Json(json!({ "ok": true, "count": count })).into_response()
+}
+
+async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(req): Json<LoginRequest>) -> impl IntoResponse {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let client_ip = client_ip(&in_headers);
     if req.username.len() > MAX_USERNAME_LEN {
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid username or password (or 2FA required by policy)" })));
     }
@@ -1375,7 +1519,7 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
                 let is_ext = false;
                 let tfa_ticket = state
                     .auth
-                    .create_tfa_ticket(&req.username, &role, "", is_ext, has_totp, recovery_count, has_webauthn)
+                    .create_tfa_ticket(&req.username, &role, "", is_ext, has_totp, recovery_count, has_webauthn, req.keep)
                     .await;
                 let webauthn_ch = if has_webauthn {
                     let creds = list_webauthn_creds(Some(&req.username));
@@ -1412,14 +1556,9 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
     state.login_limiter.lock().await.clear(client, &req.username);
     let is_external = ext_realm.is_some();
     let realm_name = ext_realm.unwrap_or_default();
-    let token = state.auth.create_session_with_realm(&req.username, &role, &realm_name, is_external).await;
+    let login = Login { username: req.username.clone(), role: role.clone(), realm: realm_name, external: is_external, keep: req.keep, ..Default::default() };
+    let headers = sign_in(&state, &in_headers, login).await;
     record_audit(&req.username, "login", "auth", true, &format!("role={role}"));
-    let mut headers = HeaderMap::new();
-    let sec = if is_https_request(&in_headers) { "; Secure" } else { "" };
-    let cookie = format!("TimelySession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
-    if let Ok(hv) = HeaderValue::from_str(&cookie) {
-        headers.insert(header::SET_COOKIE, hv);
-    }
     (StatusCode::OK, headers, Json(json!({ "ok": true, "username": req.username, "role": role })))
 }
 
@@ -1464,6 +1603,7 @@ async fn api_delete_webauthn(
 
 async fn api_webauthn_reg_start(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     let rp_id = webauthn_host(&headers);
     let challenge = state.auth.create_webauthn_challenge(&info.username).await;
     let uid_b64 = base64url_nopad_str(info.username.as_bytes());
@@ -1511,6 +1651,7 @@ async fn api_webauthn_reg_finish(
     Json(req): Json<WebAuthnRegFinishReq>,
 ) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     if !state.auth.consume_webauthn_challenge(&req.challenge, Some(&info.username)).await {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid or expired WebAuthn challenge" }))).into_response();
     }
@@ -1588,14 +1729,7 @@ async fn api_tfa_finish(
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid or expired TFA session; log in again" })));
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let client_ip = in_headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("local")
-        .to_string();
+    let client_ip = client_ip(&in_headers);
     let client = ClientKey::parse(&client_ip);
     let Some(fail_count) = state.login_limiter.lock().await.reserve(client, &pending.username, Factor::Second, now) else {
         return (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(json!({ "error": "Too many failed verification attempts; retry in 60s" })));
@@ -1655,12 +1789,16 @@ async fn api_tfa_finish(
         return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(json!({ "error": "Invalid or expired TFA session; log in again" })));
     };
     state.login_limiter.lock().await.clear(client, &consumed.username);
-    let token = state.auth.create_session_with_realm(&consumed.username, &consumed.role, &consumed.realm, consumed.is_external).await;
+    let login = Login {
+        username: consumed.username.clone(),
+        role: consumed.role.clone(),
+        realm: consumed.realm,
+        external: consumed.is_external,
+        keep: consumed.keep,
+        ..Default::default()
+    };
+    let headers = sign_in(&state, &in_headers, login).await;
     record_audit(&consumed.username, "login", "auth", true, &format!("role={} tfa={}", consumed.role, req.method));
-    let mut headers = HeaderMap::new();
-    let sec = if is_https_request(&in_headers) { "; Secure" } else { "" };
-    let cookie = format!("TimelySession={token}; Path=/; HttpOnly; SameSite=Lax{sec}");
-    if let Ok(hv) = HeaderValue::from_str(&cookie) { headers.insert(header::SET_COOKIE, hv); }
     (StatusCode::OK, headers, Json(json!({ "ok": true, "username": consumed.username, "role": consumed.role })))
 }
 
@@ -2273,6 +2411,7 @@ async fn ws_vnc_proxy(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
+    let signed_out = state.auth.watch(device_of(&state, &headers).await.as_ref());
     let wants_binary = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
@@ -2303,9 +2442,9 @@ async fn ws_vnc_proxy(
             }
         }
         if wants_binary {
-            return ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_peer_socket(socket, host, port)).into_response();
+            return ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_peer_socket(socket, host, port, signed_out)).into_response();
         }
-        return ws.on_upgrade(move |socket| handle_vnc_peer_socket(socket, host, port)).into_response();
+        return ws.on_upgrade(move |socket| handle_vnc_peer_socket(socket, host, port, signed_out)).into_response();
     }
     let cfg = match get_vm_config(id) {
         Ok(c) => c,
@@ -2313,13 +2452,13 @@ async fn ws_vnc_proxy(
     };
     let port = cfg.vnc_port;
     if wants_binary {
-        ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, port)).into_response()
+        ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, port, signed_out)).into_response()
     } else {
-        ws.on_upgrade(move |socket| handle_vnc_socket(socket, port)).into_response()
+        ws.on_upgrade(move |socket| handle_vnc_socket(socket, port, signed_out)).into_response()
     }
 }
 
-async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16) {
+async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16, mut signed_out: SignedOut) {
     let Ok(mut child) = tokio::process::Command::new("ssh")
         .args([
             "-o", "BatchMode=yes",
@@ -2356,11 +2495,12 @@ async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16) {
     tokio::select! {
         _ = &mut to_ws => { to_ssh.abort(); },
         _ = &mut to_ssh => { to_ws.abort(); },
+        _ = signed_out.wait() => { to_ws.abort(); to_ssh.abort(); },
     }
     let _ = child.kill().await;
 }
 
-async fn handle_vnc_socket(ws: WebSocket, vnc_port: u16) {
+async fn handle_vnc_socket(ws: WebSocket, vnc_port: u16, mut signed_out: SignedOut) {
     let Ok(tcp) = TcpStream::connect(("127.0.0.1", vnc_port)).await else { return };
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -2382,6 +2522,7 @@ async fn handle_vnc_socket(ws: WebSocket, vnc_port: u16) {
     tokio::select! {
         _ = &mut to_ws => { to_tcp.abort(); },
         _ = &mut to_tcp => { to_ws.abort(); },
+        _ = signed_out.wait() => { to_ws.abort(); to_tcp.abort(); },
     }
 }
 
@@ -2413,6 +2554,8 @@ async fn ws_shell(
             }
         } else if !info.is_admin() {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for peer host shell" }))).into_response();
+        } else if let Err(e) = require_recent_password(&state, &headers).await {
+            return e.into_response();
         }
     } else if let Some(ct) = target.strip_prefix("lxc:") {
         if !has_privilege(&info, &format!("/cts/{ct}"), "VM.Console") {
@@ -2424,9 +2567,12 @@ async fn ws_shell(
         }
     } else if !info.is_admin() {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host shell" }))).into_response();
+    } else if let Err(e) = require_recent_password(&state, &headers).await {
+        return e.into_response();
     }
+    let signed_out = state.auth.watch(device_of(&state, &headers).await.as_ref());
     let (cols, rows) = console_size(q.cols.unwrap_or(100), q.rows.unwrap_or(28));
-    ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone())).into_response()
+    ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone(), signed_out)).into_response()
 }
 
 /// Limits of a console. console.js has the same ones: a terminal that has
@@ -2846,7 +2992,7 @@ impl Drop for OwnerAttached {
     }
 }
 
-async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String) {
+async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String, mut signed_out: SignedOut) {
     let serial_vm = match target.strip_prefix("serial:").map(str::parse::<u32>) {
         Some(Ok(id)) => Some(id),
         Some(Err(_)) => return,
@@ -3050,7 +3196,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
                 if let Some(name) = &lxc_name {
                     reap_orphan_lxc_consoles(Some(name)).await;
                 }
-                return Box::pin(handle_shell_socket(ws, target, cols, rows, viewer.clone())).await;
+                return Box::pin(handle_shell_socket(ws, target, cols, rows, viewer.clone(), signed_out)).await;
             }
         }
     }
@@ -3238,6 +3384,7 @@ async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16
     tokio::select! {
         _ = &mut out_task => { in_task.abort(); },
         _ = &mut in_task => { out_task.abort(); },
+        _ = signed_out.wait() => { in_task.abort(); out_task.abort(); },
     }
     // Session intentionally stays alive for the next attach.
 }
@@ -5406,11 +5553,23 @@ async fn api_update_user(
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "Current password verification required for self-update" }))).into_response();
         }
     }
-    let revoke_target = req.enabled == Some(false) || req.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false) || req.role.is_some();
-    match update_user(&username, req) {
+    let new_password = req.password.as_deref().is_some_and(|p| !p.is_empty());
+    if new_password {
+        if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
+    }
+    // The panel sends the role along, also when it stays the same.
+    let old_role = list_users().into_iter().find(|u| u.username == username).map(|u| u.role);
+    let role_changes = req.role.is_some() && req.role != old_role;
+    let all_out = req.enabled == Some(false) || role_changes;
+    let changed = if new_password {
+        state.auth.change_password(&username, cookie_token(&headers).as_deref(), || update_user(&username, req)).await
+    } else {
+        update_user(&username, req)
+    };
+    match changed {
         Ok((user, totp_secret, recovery_codes)) => {
-            if revoke_target {
-                state.auth.revoke_user_sessions(&username).await;
+            if all_out {
+                state.auth.sign_out_user(&username).await;
             }
             state.tasks.record_instant("user-update", &user.username, &Ok(())).await;
             Json(json!({ "data": user, "totp_secret": totp_secret, "recovery_codes": recovery_codes })).into_response()
@@ -5427,7 +5586,7 @@ async fn api_delete_user(
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match delete_user(&username) {
         Ok(()) => {
-            state.auth.revoke_user_sessions(&username).await;
+            state.auth.sign_out_user(&username).await;
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -6392,7 +6551,10 @@ async fn api_delete_realm(
 ) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match delete_realm(&name) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            state.auth.sign_out_realm(&name).await;
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -7260,6 +7422,10 @@ async fn api_cluster_proxy(State(state): State<AppState>, headers: HeaderMap, Js
     if !peer_proxy_path_allowed(&info, &method_upper, &req.path) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for peer proxy {}", req.path) }))).into_response();
     }
+    let password = req.body.as_ref().and_then(|b| b.get("password")).and_then(|p| p.as_str()).unwrap_or("");
+    if !is_get && req.path.starts_with("/api/v1/users") && !password.is_empty() {
+        if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
+    }
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let res = proxy_peer_api(&req.node, &req.method, &req.path, req.body, PeerCreds { cookie, auth, on_behalf_role: Some(&info.role) }).await;
@@ -7770,7 +7936,7 @@ fn infer_redirect_uri(headers: &HeaderMap) -> String {
 
 async fn api_oidc_start(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<OidcStartQuery>) -> impl IntoResponse {
     let redir = infer_redirect_uri(&headers);
-    match state.auth.oidc_start_url(&q.realm, &redir).await {
+    match state.auth.oidc_start_url(&q.realm, &redir, q.keep == "1").await {
         Ok(url) => {
             let mut out = HeaderMap::new();
             if let Ok(hv) = HeaderValue::from_str(&url) {
@@ -7785,12 +7951,8 @@ async fn api_oidc_start(State(state): State<AppState>, headers: HeaderMap, Query
 async fn api_oidc_callback(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<OidcCallbackQuery>) -> impl IntoResponse {
     let redir = infer_redirect_uri(&headers);
     match state.auth.oidc_complete_callback(&q.code, &q.state, &redir).await {
-        Ok((tok, _, _)) => {
-            let sec = if is_https_request(&headers) { "; Secure" } else { "" };
-            let mut out = HeaderMap::new();
-            if let Ok(hv) = HeaderValue::from_str(&format!("TimelySession={tok}; Path=/; HttpOnly; SameSite=Lax{sec}")) {
-                out.insert(header::SET_COOKIE, hv);
-            }
+        Ok(login) => {
+            let mut out = sign_in(&state, &headers, login).await;
             out.insert(header::LOCATION, HeaderValue::from_static("/"));
             (StatusCode::FOUND, out, "").into_response()
         }

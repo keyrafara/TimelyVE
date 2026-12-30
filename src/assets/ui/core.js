@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261230a";
-import { showLanguage } from "./i18n.js?v=20261230a";
+import { showToast } from "./components.js?v=20261230b";
+import { showLanguage } from "./i18n.js?v=20261230b";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -94,7 +94,7 @@ export const state = {
   fwSubTab: "rules",
   lastPower: {},
   activeTaskId: "",
-  version: "1.3.1",
+  version: "1.4.0",
   authChecked: false,
   currentUser: "root",
   currentRole: "Administrator",
@@ -571,7 +571,7 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
   const dlg = $("#timely-dialog");
   if (!dlg) {
     // Nobody can answer, so nothing is confirmed.
-    return Promise.resolve(mode === "alert" ? true : mode === "prompt" ? null : false);
+    return Promise.resolve(mode === "alert" ? true : mode === "prompt" || mode === "password" ? null : false);
   }
   return new Promise((resolve) => {
     const titleEl = $("#timely-dialog-title");
@@ -585,9 +585,12 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
     const needId = mode === "confirm-id";
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
-    if (inpWrap) inpWrap.hidden = mode !== "prompt" && !needId;
+    const asks = mode === "prompt" || mode === "password";
+    if (inpWrap) inpWrap.hidden = !asks && !needId;
     if (inpLbl) inpLbl.textContent = needId ? (inputLabel || `Type "${expectedId}" to confirm:`) : (inputLabel || "Value");
     if (inp) {
+      inp.type = mode === "password" ? "password" : "text";
+      inp.autocomplete = mode === "password" ? "current-password" : "off";
       inp.value = mode === "prompt" ? String(defaultValue ?? "") : "";
       inp.placeholder = "";
     }
@@ -615,25 +618,25 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
         okBtn.classList.remove("btn-danger");
         okBtn.classList.add("btn-primary");
       }
-      if (inp) inp.placeholder = "";
+      if (inp) { inp.placeholder = ""; inp.value = ""; inp.type = "text"; inp.autocomplete = "off"; }
       if (dlg.open) dlg.close();
       resolve(val);
     };
     const onSubmit = (ev) => {
       ev.preventDefault();
       if (needId && inp && inp.value.trim() !== String(expectedId)) return;
-      if (mode === "prompt") finish(inp ? inp.value : "");
+      if (asks) finish(inp ? inp.value : "");
       else finish(true);
     };
-    const onCancel = () => finish(mode === "prompt" ? null : false);
-    const onClose = () => finish(mode === "prompt" ? null : false);
+    const onCancel = () => finish(asks ? null : false);
+    const onClose = () => finish(asks ? null : false);
     $("#timely-dialog-form")?.addEventListener("submit", onSubmit);
     inp?.addEventListener("input", onInput);
     cancelBtn?.addEventListener("click", onCancel);
     xBtn?.addEventListener("click", onCancel);
     dlg.addEventListener("close", onClose);
     dlg.showModal();
-    if (mode === "prompt" || needId) inp?.focus();
+    if (asks || needId) inp?.focus();
     else okBtn?.focus();
   });
 }
@@ -672,6 +675,30 @@ export function storageQS() {
 }
 
 let authEpoch = 0;
+let confirming = null;
+
+/** The daemon wants the password again. True when it was right. */
+async function confirmPassword(how) {
+  const old = "You signed in more than 12 hours ago.";
+  if (how.confirm === "login") {
+    if (await uiConfirm("Sign in again", old, { actionLabel: "Sign in again" })) {
+      window.location.href = `/api/v1/auth/oidc/start?realm=${encodeURIComponent(how.realm)}${how.keep ? "&keep=1" : ""}`;
+    }
+    return false;
+  }
+  let message = `${old} Enter your password to go on.`;
+  for (;;) {
+    const password = await openTimelyDialog({ title: "Enter your password again", message, mode: "password", inputLabel: "Password", actionLabel: "Continue" });
+    if (password === null) return false;
+    try {
+      await api("/auth/confirm", "POST", { password });
+      return true;
+    } catch (err) {
+      if (err.message === "AUTH_REQUIRED") throw err;
+      message = err.message;
+    }
+  }
+}
 
 export async function api(path, method = "GET", body = null) {
   const reqEpoch = authEpoch;
@@ -720,6 +747,12 @@ export async function api(path, method = "GET", body = null) {
       throw new Error("AUTH_REQUIRED");
     }
     throw new Error(json.error || "Invalid credentials");
+  }
+  if (res.status === 403 && json.confirm) {
+    // One question, also when several requests need it at once.
+    confirming ??= confirmPassword(json).finally(() => { confirming = null; });
+    if (await confirming) return api(path, method, body);
+    throw new Error("The password was not entered, so nothing was done.");
   }
   if (!res.ok) throw Object.assign(new Error(json.error || `HTTP ${res.status}`), { status: res.status, path: cleanPath });
   return json;
