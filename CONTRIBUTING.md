@@ -32,7 +32,7 @@ also restart the machine once.
 | `kvm.rs` | Virtual machines |
 | `network.rs`, `nat.rs`, `vmbr1.rs`, `guest_dhcp.rs`, `firewall.rs` | Networks, ports, DHCP, firewall |
 | `storage*.rs`, `backup.rs`, `raid.rs`, `smb.rs`, `nas_files.rs` | Storage, backups, shares, the page Files |
-| `auth.rs`, `devices.rs`, `browsers.rs`, `login_limit.rs` | Users, tokens, roles, sign-in, the devices that are signed in, and which ones are new |
+| `auth.rs`, `access.rs`, `devices.rs`, `browsers.rs`, `login_limit.rs` | Users, tokens, roles and permissions, sign-in, the devices that are signed in, and which ones are new |
 | `state.rs` | Every file in `/etc/timely` is changed under its lock and saved as a whole |
 | `src/assets/ui/` | The panel, plain JavaScript modules. `i18n.js` has the Indonesian texts, by their English ones |
 | `packaging/timelyve/` | Units and scripts of the package |
