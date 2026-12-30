@@ -27,9 +27,14 @@ def end():
     shutil.rmtree(DIR, ignore_errors=True)
 
 
+def log(name):
+    try: return open(f"{DIR}/{name}.log", errors="replace").read()[-600:]
+    except OSError: return ""
+
+
 def run(*command, data=None):
     done = subprocess.run(command, input=data, capture_output=True, text=True)
-    if done.returncode: fail(f"{' '.join(command)[:120]}: {(done.stdout + done.stderr)[-600:]}")
+    if done.returncode: fail(f"{' '.join(command)[:120]}: {(done.stdout + done.stderr)[-600:]} {log('slapd')}")
     return done.stdout
 
 
@@ -104,7 +109,7 @@ objectClass: groupOfNames
 cn: ops
 member: uid=ann,ou=people,dc=realm,dc=example
 """)
-running.append(subprocess.Popen(["slapd", "-d", "0", "-f", conf, "-h", f"ldap://{HOST}:3389/ ldaps://{HOST}:3636/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+running.append(subprocess.Popen(["slapd", "-d", "0", "-f", conf, "-h", f"ldap://{HOST}:3389/ ldaps://{HOST}:3636/"], stdout=open(f"{DIR}/slapd.log", "w"), stderr=subprocess.STDOUT))
 for _ in range(50):
     if subprocess.run(["ldapsearch", "-x", "-H", f"ldap://{HOST}:3389", "-b", "", "-s", "base"], capture_output=True).returncode == 0: break
     time.sleep(0.2)
