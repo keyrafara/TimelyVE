@@ -120,7 +120,6 @@ fn default_route_interfaces(table: &str) -> Vec<String> {
 pub fn keep_nat_forwarding() {
     let guest_bridges: Vec<String> = [nat_bridge(), "vmbr1".to_string()]
         .into_iter()
-        .chain(crate::cloud_net::bridges())
         .filter(|b| Path::new("/sys/class/net").join(b).exists())
         .collect();
     let on = |path: &str| fs::read_to_string(path).is_ok_and(|v| v.trim() == "1");
@@ -128,11 +127,8 @@ pub fn keep_nat_forwarding() {
         return;
     }
     let uplinks = default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default());
-    let mut behind_host: Vec<String> = guest_bridges.iter().filter(|b| *b != "vmbr1" || serves_vmbr1()).filter(|b| crate::cloud_net::number(b).is_none()).cloned().collect();
+    let mut behind_host: Vec<String> = guest_bridges.iter().filter(|b| *b != "vmbr1" || serves_vmbr1()).cloned().collect();
     behind_host.extend(crate::sdn::list_vnets().into_iter().filter(|v| v.zone_kind == "simple" && v.snat).map(|v| v.name));
-    if guest_bridges.iter().any(|b| crate::cloud_net::number(b).is_some()) {
-        behind_host.push(crate::cloud_net::ANY_BRIDGE.into());
-    }
     crate::docker::keep_passing(&behind_host, &uplinks);
     for iface in uplinks.iter().chain(&guest_bridges) {
         let path = format!("/proc/sys/net/ipv4/conf/{iface}/forwarding");
@@ -170,7 +166,6 @@ fn nat_service(bridge: String) -> Service {
         range: "10.10.200.50,10.10.200.250,255.255.255.0".into(),
         pid_file: NAT_PID_FILE.into(),
         lease_file: "/run/timely-nat-dnsmasq.leases".into(),
-        only: None,
     }
 }
 
@@ -181,7 +176,6 @@ fn vmbr1_service() -> Service {
         range: "10.10.10.100,10.10.10.200,255.255.255.0".into(),
         pid_file: GUEST_PID_FILE.into(),
         lease_file: "/run/timely-guest-dnsmasq.leases".into(),
-        only: None,
     }
 }
 
@@ -207,8 +201,7 @@ fn has_address(bridge: &str, cidr: &str) -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == cidr))
 }
 
-/// Rules of the panel that somebody may have taken away with all others. Those of
-/// Timely Cloud look after themselves.
+/// Rules of the panel that somebody may have taken away with all others.
 const OWN_TABLES: [&str; 4] = ["timely_nat", "timely_guest_nat", "timely_sdn_nat", "timely_fw"];
 /// Which of them there were. Gone after a restart of the host, like the rules.
 const OWN_TABLES_FILE: &str = "/run/timely/own-tables";
@@ -338,7 +331,6 @@ pub fn guest_bridges() -> Vec<String> {
         out.push("vmbr1".into());
     }
     out.extend(crate::sdn::list_vnets().into_iter().filter(|v| !v.dhcp_range.is_empty()).map(|v| v.name));
-    out.extend(crate::cloud_net::bridges());
     out
 }
 

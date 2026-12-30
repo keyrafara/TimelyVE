@@ -108,12 +108,12 @@ mod tests {
     #[test]
     fn only_the_way_out_and_answers_pass() {
         let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let rules = wanted(&list(&["tcloud+", "timelynat0"]), &list(&["vmbr0"]), &list(&["vmbr0"]), false);
-        assert_eq!(rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:tcloud+>vmbr0", "timely-net:>tcloud+", "timely-net:tcloud+>", "timely-net:timelynat0>vmbr0", "timely-net:>timelynat0", "timely-net:timelynat0>"]);
+        let rules = wanted(&list(&["lan+", "timelynat0"]), &list(&["vmbr0"]), &list(&["vmbr0"]), false);
+        assert_eq!(rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:lan+>vmbr0", "timely-net:>lan+", "timely-net:lan+>", "timely-net:timelynat0>vmbr0", "timely-net:>timelynat0", "timely-net:timelynat0>"]);
         // Nothing new comes in but what this host forwards.
         assert_eq!(rules[1].matches.last().unwrap(), "RELATED,ESTABLISHED,DNAT");
         assert_eq!(rules[2].matches.last().unwrap(), "RELATED,ESTABLISHED");
-        let bridged = wanted(&list(&["tcloud+", "vmbr1"]), &[], &list(&["vmbr0"]), true);
+        let bridged = wanted(&list(&["lan+", "vmbr1"]), &[], &list(&["vmbr0"]), true);
         assert_eq!(bridged.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["timely-net:vmbr1=vmbr1", "timely-net:vmbr0=vmbr0"]);
         assert!(bridged.iter().all(|r| r.matches.contains(&"--physdev-is-bridged".to_string())));
         // A guest whose bridge is the way out itself needs nothing.
@@ -124,8 +124,8 @@ mod tests {
     fn rules_of_the_administrator_come_first() {
         let old = "-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.9/32 -j DROP\n-A DOCKER-USER -j RETURN\n";
         assert_eq!(present(old), (vec![], 2));
-        let new = "-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.9/32 -j DROP\n-A DOCKER-USER -i tcloud+ -o eth0 -m comment --comment \"timely-net:tcloud+>eth0\" -j ACCEPT\n";
-        assert_eq!(present(new), (vec!["timely-net:tcloud+>eth0".to_string()], 3));
+        let new = "-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.9/32 -j DROP\n-A DOCKER-USER -i lan+ -o eth0 -m comment --comment \"timely-net:lan+>eth0\" -j ACCEPT\n";
+        assert_eq!(present(new), (vec!["timely-net:lan+>eth0".to_string()], 3));
         assert_eq!(present("-N DOCKER-USER\n"), (vec![], 1));
     }
 }

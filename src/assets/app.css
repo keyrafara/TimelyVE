@@ -559,14 +559,6 @@ input[type="range"]:focus-visible { outline: 2px solid var(--ink); outline-offse
 .gauge-bar i { display: block; height: 100%; border-radius: inherit; transition: width 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .gauge-sub + .gauge-bar { margin-top: 14px; }
 
-/* --- Timely Cloud --- */
-.cloud-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 12px; max-width: 640px; }
-.cloud-reach { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; max-width: 640px; align-items: end; }
-.cloud-sub { margin: 18px 0 8px; font-size: 0.92rem; }
-.token-cloud-note { display: none; flex: 1 0 100%; }
-#token-form:has(option[value="TimelyCloud"]:checked) .token-cloud-note { display: block; }
-#token-form:has(option[value="TimelyCloud"]:checked) .token-privsep { display: none; }
-
 /* --- Files of the NAS --- */
 .nas { transition: box-shadow 0.15s; }
 .nas-over { box-shadow: inset 0 0 0 2px var(--blue); }
@@ -1868,8 +1860,6 @@ body.popout-mode #main-toolbar { display: none !important; }
   .dock-body th:nth-child(5), .dock-body td:nth-child(5) { width: 16%; }
   .create-btn, .profile-btn { width: 44px; min-width: 44px; flex: 0 0 44px; padding: 0; justify-content: center; }
   .create-btn .chev, .profile-btn .chev, .create-btn [data-i18n="create"] { display: none; }
-  .cloud-reach { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cloud-reach > :first-child { grid-column: 1 / -1; }
   .kv-table td { font-size: 0.9rem; }
   .kv-table td:first-child { width: 36%; }
 

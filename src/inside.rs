@@ -64,10 +64,6 @@ impl Inside {
         true
     }
 
-    pub fn exists(&self, path: &str) -> bool {
-        self.open_at(path, libc::O_PATH | libc::O_NOFOLLOW, 0).is_some()
-    }
-
     pub fn is_dir(&self, path: &str) -> bool {
         self.open_at(path, libc::O_PATH | libc::O_DIRECTORY, 0).is_some()
     }

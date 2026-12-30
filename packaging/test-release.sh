@@ -176,6 +176,37 @@ mail = json.loads(open(\"/root/mails\").readline()); want = json.load(open(\"/ro
 assert mail[0] == \"\0me@example.com\0\" + want[\"smtp_pass\"], mail"'
 }
 
+# Up to 1.4.0 a host could work with a website, which made servers for its customers. Such a host
+# is not updated; one without customers is, and keeps nothing of it.
+website_on() {
+  on 'cat > /root/website' <<'END'
+token() { api POST /tokens "{\"token_name\":\"$1\",\"role\":\"$2\"}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["token_header"])' > "/root/token-$1"; }
+with() { curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: $(cat "/root/token-$1")" "$P$2"; }
+site() { curl -sk --fail-with-body --max-time 300 -X "$1" -H "Authorization: $(cat /root/token-site)" -H 'content-type: application/json' ${3:+-d "$3"} "$P/cloud$2"; }
+server() { site GET /customers/ann | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["servers"][0]["'"$1"'"])'; }
+settled() { [ -e "$(ls -d /var/lib/lxc/*web* | head -1)/config" ] && [ "$(server status)" = running ]; }
+state() { dpkg-query -W -f '${Version} ${Status}\n' timelyve; sha256sum /etc/timely/cloud.json /etc/timely/tokens.json /usr/bin/timely-daemon /var/lib/lxc/*/config; systemctl show -P MainPID timely-daemon; for c in $(ls /var/lib/lxc); do lxc-info -n "$c" -pH; done; }
+END
+  check "a host works with a website" on '. ./helpers; . ./website; login >/dev/null; token site TimelyCloud; token other PVEAuditor
+    api PUT /cloud "{\"storage\":\"local\",\"images\":[\"container.tar.gz\"],\"total\":{\"servers\":5,\"cores\":2,\"memory_mb\":1024,\"disk_gb\":10}}" &&
+    site POST /customers "{\"id\":\"ann\",\"name\":\"Ann\",\"limits\":{\"servers\":1,\"cores\":1,\"memory_mb\":256,\"disk_gb\":2}}" &&
+    site POST /customers/ann/servers "{\"label\":\"web\",\"image\":\"container.tar.gz\",\"cores\":1,\"memory_mb\":128,\"disk_gb\":1,\"password\":\"first pass:1\"}"'
+  until_ok 200 "a customer has a server" on '. ./helpers; . ./website; settled'
+  on '. ./website; state' > "$WORK/state"
+  if LIMIT=300 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/refused.log" 2>&1; then fail "a host with customers is not updated"; fi
+  check "a host with customers is not updated" grep -q "Stay on 1.4.0. Nothing was changed" "$WORK/refused.log"
+  on '. ./website; state' > "$WORK/state.after"
+  check "and nothing of it was changed or stopped" cmp "$WORK/state" "$WORK/state.after"
+  check "its website goes on working" on '. ./website; . ./helpers; settled'
+  LIMIT=120 on '. ./helpers; . ./website; id="$(server id)"; site POST "/customers/ann/servers/$id/kill"; site DELETE "/customers/ann/servers/$id" && site DELETE /customers/ann' > "$WORK/customer.log" 2>&1 || { cat "$WORK/customer.log"; fail "a customer is removed"; }
+}
+
+website_off() {
+  check "the token of the website is gone" on '. ./helpers; . ./website; ! grep -q "root!site\|TimelyCloud" /etc/timely/tokens.json && [ "$(with site /containers)" = 401 ] && journalctl -u timely-daemon | grep -q "API token removed.*root!site"'
+  check "and the other one works" on '. ./helpers; . ./website; [ "$(with other /containers)" = 200 ]'
+  check "nothing is left of its settings and networks" on '. ./helpers; . ./website; [ ! -e /etc/timely/cloud.json ] && ! nft list tables | grep timely_cloud && ! ip link | grep tcloud && ! pgrep -f "[t]imely-cloud" && [ "$(with other /cloud/info)" = 404 ]'
+}
+
 update() {
   local system="$1" old="$2" new="$3" from to pid
   from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
@@ -221,6 +252,7 @@ END
   until_ok 30 "a guest made by hand reaches port 25" on "$mail"
   pid="$(on 'lxc-info -n before -pH')"
 
+  if dpkg --compare-versions "$from" lt 1.5.0; then website_on; fi
   LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
   ok "update to $to"
   check "the package is $to" on "[ \"\$(dpkg-query -W -f '\${Version} \${Status}' timelyve)\" = '$to install ok installed' ]"
@@ -235,6 +267,7 @@ END
     check "only root reads the browsers" on '[ "$(stat -c "%a %U" /etc/timely/browsers.json)" = "600 root" ]'
   fi
   check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
+  if dpkg --compare-versions "$from" lt 1.5.0; then website_off; fi
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
   check "and still reaches port 25" on "$mail"
   on 'nft flush ruleset'

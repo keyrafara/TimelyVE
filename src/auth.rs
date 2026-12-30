@@ -990,21 +990,9 @@ struct ApiTokenRecord {
     pub comment: String,
     #[serde(default = "default_true")]
     pub privsep: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cloud: Option<CloudGrant>,
-}
-
-/// Role of a token for the public website. It is no role of a user, and gives no
-/// session: only the requests of Timely Cloud ask for it.
-pub const CLOUD_ROLE: &str = "TimelyCloud";
-
-/// Tokens are the same on all nodes of a cluster, but this one is for the host
-/// that made it. `secret` of the token itself stays empty, so nothing else takes
-/// it for a login, not even an older version on another node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct CloudGrant {
-    secret: String,
-    host: String,
+    /// Of a token that was for the website of Timely Cloud, up to 1.4.0.
+    #[serde(default, skip_serializing)]
+    cloud: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1017,8 +1005,6 @@ pub struct ApiTokenView {
     pub expires_at: Option<u64>,
     pub comment: String,
     pub privsep: bool,
-    /// For Timely Cloud on this host.
-    pub cloud_here: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1692,7 +1678,7 @@ impl AuthStore {
         if let Some((id, secret)) = extract_api_token(auth_header) {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let users = load_users();
-            for t in load_tokens().into_iter().filter(|t| !t.is_cloud()) {
+            for t in load_tokens() {
                 if t.id == id && verify_secret_or_hash(&secret, &t.secret) {
                     let user_role = if t.user == "root" {
                         Some("Administrator".to_string())
@@ -2153,78 +2139,39 @@ pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
     Ok(())
 }
 
-impl ApiTokenRecord {
-    fn is_cloud(&self) -> bool {
-        self.cloud.is_some() || self.role == CLOUD_ROLE
-    }
-
-    /// The hash of the secret, if this works for Timely Cloud on `host` now. The
-    /// user must be an administrator still.
-    fn cloud_secret(&self, host: &str, now: u64, is_admin: impl Fn(&str) -> bool) -> Option<&str> {
-        let grant = self.cloud.as_ref().filter(|g| self.role == CLOUD_ROLE && !host.is_empty() && g.host == host && g.secret.starts_with("$sha256$"))?;
-        let expired = self.expires_at.is_some_and(|e| e > 0 && now > e);
-        (!expired && is_admin(&self.user)).then_some(&grant.secret)
-    }
-}
-
-/// Stays the same when the host gets another name.
-fn this_host() -> String {
-    fs::read_to_string("/etc/machine-id").map(|s| s.trim().to_string()).unwrap_or_default()
-}
-
 pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn is_admin_now(user: &str) -> bool {
-    user == "root" || load_users().iter().any(|u| u.enabled && u.username == user && u.role == "Administrator")
+/// Up to 1.4.0 a token could be for the website of Timely Cloud. Such a token is
+/// for nothing in this version, whatever its role says.
+fn without_website(all: Vec<ApiTokenRecord>) -> (Vec<ApiTokenRecord>, Vec<String>) {
+    let (gone, kept): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| t.cloud.is_some() || t.role == "TimelyCloud");
+    (kept, gone.into_iter().map(|t| t.id).collect())
 }
 
-/// Whether this header has the token of the public website for this host.
-pub fn is_cloud_token(auth_header: Option<&str>) -> bool {
-    let Some((id, secret)) = extract_api_token(auth_header) else { return false };
-    let (host, now) = (this_host(), unix_now());
-    load_tokens().iter().any(|t| t.id == id && t.cloud_secret(&host, now, is_admin_now).is_some_and(|hash| verify_secret_or_hash(&secret, hash)))
-}
-
-/// Stands for the token of the website without telling it, to notice a new one.
-pub fn cloud_token_mark() -> Option<String> {
-    let (host, now) = (this_host(), unix_now());
-    load_tokens().iter().find_map(|t| t.cloud_secret(&host, now, is_admin_now).map(str::to_string))
-}
-
-/// Up to 1.1.1 the key of Timely Cloud was kept apart. It goes on working as
-/// the token `root!timely-cloud`.
-pub fn adopt_cloud_key(hash: String) -> Result<(), String> {
-    let _lock = crate::state::lock();
-    let (host, mut list) = (this_host(), load_tokens());
-    if list.iter().any(|t| t.cloud.as_ref().is_some_and(|g| g.host == host)) {
-        return Ok(());
-    }
-    if host.is_empty() {
-        return Err("This host has no /etc/machine-id".into());
-    }
-    let token_name = if list.iter().any(|t| t.id == "root!timely-cloud") { format!("timely-cloud-{}", random_hex(2)) } else { "timely-cloud".into() };
-    list.push(ApiTokenRecord {
-        id: format!("root!{token_name}"),
-        user: "root".into(),
-        token_name,
-        role: CLOUD_ROLE.into(),
-        secret: String::new(),
-        created_at: unix_now(),
-        expires_at: None,
-        comment: String::new(),
-        privsep: true,
-        cloud: Some(CloudGrant { secret: hash, host }),
-    });
-    save_tokens(&list)
-}
-
-fn load_tokens() -> Vec<ApiTokenRecord> {
+fn all_tokens() -> Vec<ApiTokenRecord> {
     fs::read_to_string(TOKENS_FILE)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
+}
+
+fn load_tokens() -> Vec<ApiTokenRecord> {
+    without_website(all_tokens()).0
+}
+
+/// At the start of the daemon.
+pub fn remove_website_tokens() {
+    let _lock = crate::state::lock();
+    let (kept, gone) = without_website(all_tokens());
+    if gone.is_empty() {
+        return;
+    }
+    match save_tokens(&kept) {
+        Ok(()) => println!("API token removed, it was for the website of Timely Cloud: {}", gone.join(", ")),
+        Err(e) => eprintln!("{e}"),
+    }
 }
 
 fn save_tokens(list: &[ApiTokenRecord]) -> Result<(), String> {
@@ -2232,7 +2179,6 @@ fn save_tokens(list: &[ApiTokenRecord]) -> Result<(), String> {
 }
 
 pub fn list_tokens() -> Vec<ApiTokenView> {
-    let host = this_host();
     load_tokens()
         .into_iter()
         .map(|t| ApiTokenView {
@@ -2244,7 +2190,6 @@ pub fn list_tokens() -> Vec<ApiTokenView> {
             expires_at: t.expires_at,
             comment: t.comment,
             privsep: t.privsep,
-            cloud_here: t.cloud.is_some_and(|g| g.host == host),
         })
         .collect()
 }
@@ -2253,25 +2198,11 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
     let _lock = crate::state::lock();
     let user = sanitize_tag(req.user.as_deref().unwrap_or("root"))?;
     let token_name = sanitize_tag(&req.token_name)?;
-    let for_cloud = req.role.trim() == CLOUD_ROLE;
-    let role = if for_cloud { CLOUD_ROLE.to_string() } else { normalize_role(&req.role)? };
+    let role = normalize_role(&req.role)?;
     let id = format!("{user}!{token_name}");
     let mut list = load_tokens();
     if list.iter().any(|t| t.id == id) {
         return Err(format!("API token {id} already exists"));
-    }
-    let host = this_host();
-    if for_cloud {
-        if host.is_empty() {
-            return Err("This host has no /etc/machine-id".into());
-        }
-        if !is_admin_now(&user) {
-            return Err("The user of a token for Timely Cloud must be an administrator".into());
-        }
-        // A second one would reach the servers of the first.
-        if let Some(t) = list.iter().find(|t| t.cloud.as_ref().is_some_and(|g| g.host == host)) {
-            return Err(format!("This host has a token for Timely Cloud already: {}. Revoke it first, its servers stay", t.id));
-        }
     }
     let secret = random_hex(24);
     let created_at = SystemTime::now()
@@ -2283,12 +2214,12 @@ pub fn create_token(req: CreateTokenRequest) -> Result<CreatedApiToken, String> 
         user,
         token_name,
         role,
-        secret: if for_cloud { String::new() } else { hash_secret_sha256(&secret) },
-        cloud: for_cloud.then(|| CloudGrant { secret: hash_secret_sha256(&secret), host }),
+        secret: hash_secret_sha256(&secret),
         created_at,
         expires_at: req.expires_at.filter(|e| *e > 0),
         comment: req.comment.unwrap_or_default().trim().to_string(),
-        privsep: for_cloud || req.privsep.unwrap_or(true),
+        privsep: req.privsep.unwrap_or(true),
+        cloud: None,
     });
     save_tokens(&list)?;
     Ok(CreatedApiToken {
@@ -2560,28 +2491,17 @@ mod tests {
     }
 
     #[test]
-    fn the_token_of_the_website_is_for_nothing_else() {
-        let grant = CloudGrant { secret: hash_secret_sha256("s3cret"), host: "here".into() };
-        let t = ApiTokenRecord {
-            id: "root!web".into(), user: "root".into(), token_name: "web".into(), role: CLOUD_ROLE.into(), secret: String::new(),
-            created_at: 1, expires_at: Some(100), comment: String::new(), privsep: false, cloud: Some(grant.clone()),
-        };
-        let all = |_: &str| true;
-        assert_eq!(t.cloud_secret("here", 100, all), Some(grant.secret.as_str()));
-        assert_eq!(t.cloud_secret("here", 101, all), None, "expired");
-        assert_eq!(t.cloud_secret("there", 1, all), None, "another node of the cluster");
-        assert_eq!(t.cloud_secret("", 1, all), None);
-        assert_eq!(t.cloud_secret("here", 1, |_| false), None, "the user is no administrator any more");
-        // No login: skipped by the check for sessions, and an older version finds no secret.
-        assert!(t.is_cloud() && !verify_secret_or_hash("s3cret", &t.secret));
-        assert!(normalize_role(CLOUD_ROLE).is_err());
-        // Another role with such a grant, or the role without one, gives nothing.
-        assert_eq!(ApiTokenRecord { role: "Administrator".into(), ..t.clone() }.cloud_secret("here", 1, all), None);
-        let bare = ApiTokenRecord { cloud: None, secret: grant.secret.clone(), ..t.clone() };
-        assert!(bare.is_cloud() && bare.cloud_secret("here", 1, all).is_none());
-        // Tokens of before are read as they were.
-        let old: ApiTokenRecord = serde_json::from_str(r#"{"id":"root!ci","user":"root","token_name":"ci","role":"PVEAdmin","secret":"x","created_at":1}"#).unwrap();
-        assert!(!old.is_cloud() && !serde_json::to_string(&old).unwrap().contains("cloud"));
+    fn a_token_that_was_for_the_website_is_nothing_any_more() {
+        let file = r#"[
+            {"id":"root!web","user":"root","token_name":"web","role":"TimelyCloud","secret":"","created_at":1,"privsep":true,"cloud":{"secret":"$sha256$x","host":"here"}},
+            {"id":"root!a","user":"root","token_name":"a","role":"TimelyCloud","secret":"$sha256$x","created_at":1},
+            {"id":"root!b","user":"root","token_name":"b","role":"Administrator","secret":"$sha256$x","created_at":1,"cloud":{}},
+            {"id":"ann!ci","user":"ann","token_name":"ci","role":"PVEAuditor","secret":"$sha256$y","created_at":7,"expires_at":9,"comment":"c","privsep":false,"cloud":null}
+        ]"#;
+        let (kept, gone) = without_website(serde_json::from_str(file).unwrap());
+        assert_eq!(gone, ["root!web", "root!a", "root!b"]);
+        assert_eq!(serde_json::to_value(&kept).unwrap(), serde_json::json!([{ "id": "ann!ci", "user": "ann", "token_name": "ci", "role": "PVEAuditor", "secret": "$sha256$y", "created_at": 7, "expires_at": 9, "comment": "c", "privsep": false }]));
+        assert!(normalize_role("TimelyCloud").is_err());
     }
 
     #[test]

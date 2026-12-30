@@ -1,0 +1,25 @@
+#!/bin/sh
+# Up to 1.4.0 a website could have servers for its customers on this host (Timely Cloud). What
+# is left of its settings goes before the daemon starts. preinst does not let this version onto
+# a host with customers; if there are some all the same, nothing is touched.
+settings=/etc/timely/cloud.json
+[ -e "$settings" ] || exit 0
+if tr -d ' \n\t' < "$settings" | grep -qE '"customers":\[[^]]' ||
+  grep -sqE '^lxc\.net\.[0-9]+\.link *= *tcloud[0-9]' /var/lib/lxc/*/config ||
+  grep -rsqE '"tcloud[0-9]+"' /var/lib/timely/vms; then
+  echo "This host has servers of a website (Timely Cloud), which this version does not know. Install 1.4.0 again" >&2
+  exit 0
+fi
+for file in /run/timely-cloud*-dnsmasq.pid; do
+  [ -e "$file" ] || continue
+  pid="$(cat "$file")"
+  if tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "--pid-file=$file"; then kill "$pid"; fi
+done
+for bridge in /sys/class/net/tcloud[0-9]*; do
+  [ -d "$bridge/brif" ] && [ -z "$(ls "$bridge/brif")" ] && ip link del "${bridge##*/}"
+done
+for table in timely_cloud timely_cloud_limits; do
+  nft delete table inet "$table" 2>/dev/null
+done
+rm -f /run/timely-cloud*-dnsmasq.* "$settings"
+echo "The settings of Timely Cloud were removed, no customer used them"

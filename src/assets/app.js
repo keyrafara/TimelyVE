@@ -1,20 +1,19 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230d";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230d";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230d";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261230d";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230d";
-import { renderVmView } from "./ui/views_vm.js?v=20261230d";
-import { renderCtView } from "./ui/views_ct.js?v=20261230d";
-import { renderStorageView } from "./ui/views_storage.js?v=20261230d";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230d";
-import { bindWizards } from "./ui/wizards.js?v=20261230d";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230d";
-import { saveCloudSettings } from "./ui/cloud.js?v=20261230d";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230d";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230d";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230d";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20261230d";
-import { initComponents } from "./ui/components.js?v=20261230d";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230e";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230e";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230e";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261230e";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230e";
+import { renderVmView } from "./ui/views_vm.js?v=20261230e";
+import { renderCtView } from "./ui/views_ct.js?v=20261230e";
+import { renderStorageView } from "./ui/views_storage.js?v=20261230e";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230e";
+import { bindWizards } from "./ui/wizards.js?v=20261230e";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230e";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230e";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230e";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230e";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20261230e";
+import { initComponents } from "./ui/components.js?v=20261230e";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -1866,7 +1865,6 @@ function bindEvents() {
     // Never as a page load: that would put the fields, passwords too, in the address.
     if (e.target?.getAttribute?.("method") !== "dialog") e.preventDefault();
     if (formId.startsWith("nas-") && await handleNasSubmit(formId, e.target)) return;
-    if (formId === "cloud-settings-form") { await saveCloudSettings(e.target); return; }
     const inQuickModal = Boolean(e.target?.closest?.("#quick-form-modal"));
     if (formId === "row-edit-form") {
       e.preventDefault();

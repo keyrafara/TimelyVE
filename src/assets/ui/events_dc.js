@@ -1,6 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230d";
-import { CLOUD_ROLE, openCloudSettings } from "./cloud.js?v=20261230d";
-import { renderContextNav } from "./tree.js?v=20261230d";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230e";
+import { renderContextNav } from "./tree.js?v=20261230e";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -176,16 +175,9 @@ export async function handleDcClick(e, ctx) {
       catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
-    if (e.target.closest("[data-token-cloud]")) {
-      try { await openCloudSettings(); }
-      catch (err) { flash(err.message, true); }
-      return true;
-    }
     const tokDel = e.target.closest("[data-token-del]");
     if (tokDel) {
-      const cloud = state.tokens.some((t) => t.id === tokDel.dataset.tokenDel && t.role === CLOUD_ROLE);
-      const after = cloud ? " The website can no longer reach this host. The servers made with it stay and go on running." : "";
-      if (!(await uiConfirm("Revoke API Token", `Revoke API token ${tokDel.dataset.tokenDel}?${after}`))) return true;
+      if (!(await uiConfirm("Revoke API Token", `Revoke API token ${tokDel.dataset.tokenDel}?`))) return true;
       try { await api(`/tokens/${encodeURIComponent(tokDel.dataset.tokenDel)}`, "DELETE"); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
       return true;

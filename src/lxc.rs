@@ -144,13 +144,6 @@ pub struct CreateContainerRequest {
     pub cpu_limit: Option<f64>,
     #[serde(default)]
     pub cpu_units: Option<u32>,
-    /// The whole file for root, instead of one `ssh_key`.
-    #[serde(default)]
-    pub authorized_keys: Option<String>,
-    /// How many processes there may be, so that one container cannot use up
-    /// those of the host.
-    #[serde(default)]
-    pub pids_max: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1283,16 +1276,6 @@ pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
 /// "creating" while the template rootfs is downloaded/extracted,
 /// "provisioning" while network/password/SSH/identity/config are applied.
 pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)) -> Result<(), String> {
-    make_container(req, None, stage)
-}
-
-/// Make a container anew under the ID it has had. The caller holds its lock and
-/// has set the old one aside.
-pub fn create_in_place(req: CreateContainerRequest, id: u32, stage: &dyn Fn(&str)) -> Result<(), String> {
-    make_container(req, Some(id), stage)
-}
-
-fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn Fn(&str)) -> Result<(), String> {
     ensure_guest_dmi();
     stage("creating");
     let name = sanitize_tag(&req.name)?;
@@ -1314,8 +1297,8 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
         }
         crate::new_guest::require_free_mac(mac, None)?;
     }
-    let new = if place.is_none() { Some(crate::new_guest::claim_ct(&name, req.ctid)?) } else { None };
-    let assigned_id = place.or(new.as_ref().map(|n| n.id)).unwrap_or(100);
+    let new = crate::new_guest::claim_ct(&name, req.ctid)?;
+    let assigned_id = new.id;
 
     // Before a long download, not after it.
     let on_zfs = req.storage.as_deref().is_some_and(|sid| crate::storage_pools::list_pools().iter().any(|p| p.id == sid && p.kind == "zfs"));
@@ -1475,13 +1458,6 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
         req.ipv6_gateway.as_deref().map(str::trim),
         effective_dns.as_deref(),
     );
-    if let Some(keys) = req.authorized_keys.as_deref().filter(|k| !k.is_empty()) {
-        let disk = Inside::open(Path::new(&orig_rootfs)).filter(|d| d.make_dirs("root/.ssh", Some(0o700)));
-        if !disk.is_some_and(|d| d.write("root/.ssh/authorized_keys", keys, Some(0o600), None)) {
-            let _ = fs::remove_dir_all(&ct_dir);
-            return Err("The SSH key could not be written into the container".into());
-        }
-    }
     if let Some(pw) = req.password.as_deref().filter(|p| !p.is_empty() && !p.contains('\n') && !p.contains('\r')) {
         if !set_new_password(Path::new(&orig_rootfs), pw) {
             let _ = fs::remove_dir_all(&ct_dir);
@@ -1597,9 +1573,6 @@ fn make_container(req: CreateContainerRequest, place: Option<u32>, stage: &dyn F
         }
         if let Some(swap) = req.swap_mb {
             cfg.push_str(&format!("lxc.cgroup2.memory.swap.max = {}M\n", swap));
-        }
-        if let Some(pids) = req.pids_max.filter(|_| fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").is_ok_and(|c| c.split_whitespace().any(|w| w == "pids"))) {
-            cfg.push_str(&format!("lxc.cgroup2.pids.max = {}\n", pids.max(64)));
         }
         if let Some(cores) = req.cores {
             cfg.push_str(&format!("lxc.cgroup2.cpu.max = {}00000 100000\n", cores.clamp(1, 64)));
@@ -2896,7 +2869,7 @@ pub fn resize_ct_disk(name: &str, add_gb: u64) -> Result<String, String> {
     resize_ct_disk_opts(name, add_gb, "add")
 }
 
-pub fn resize_ct_disk_opts(name: &str, size_gb: u64, mode: &str) -> Result<String, String> {
+fn resize_ct_disk_opts(name: &str, size_gb: u64, mode: &str) -> Result<String, String> {
     resize_ct_volume_opts(name, None, size_gb, mode)
 }
 
@@ -3479,32 +3452,6 @@ pub fn compute_cpuset_range(ctid: u32, cores: u32, host_cores: u32) -> Option<St
     Some(cpus.into_iter().map(|c| c.to_string()).collect::<Vec<_>>().join(","))
 }
 
-fn cgroup_file(name: &str, file: &str) -> Option<std::path::PathBuf> {
-    [format!("/sys/fs/cgroup/lxc.payload.{name}/{file}"), format!("/sys/fs/cgroup/lxc/{name}/{file}")].into_iter().map(std::path::PathBuf::from).find(|p| p.exists())
-}
-
-/// Memory in use that cannot be freed at once, in MiB.
-pub fn ct_busy_memory_mb(name: &str) -> u64 {
-    let stat = cgroup_file(name, "memory.stat").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
-    let cache: u64 = stat.lines().find_map(|l| l.strip_prefix("inactive_file ")?.trim().parse().ok()).unwrap_or(0);
-    read_ct_cgroup_u64(name, "memory.current").saturating_sub(cache) / (1024 * 1024)
-}
-
-/// Give a running container the CPUs that its next start would give it.
-/// Returns whether it has them now.
-pub fn follow_cores_live(name: &str) -> bool {
-    let Some(file) = cgroup_file(name, "cpuset.cpus") else { return true };
-    let (id, cores, ..) = read_ct_config_meta(name);
-    let host = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-    let now = fs::read_to_string(&file).unwrap_or_default();
-    match compute_cpuset_range(id.unwrap_or(100), cores, host).filter(|_| cgroup2_has_cpuset()) {
-        Some(cpus) => fs::write(file, cpus).is_ok(),
-        // Never had a set of its own.
-        None if now.trim().is_empty() => true,
-        None => fs::write(file, format!("0-{}", host - 1)).is_ok(),
-    }
-}
-
 fn cgroup2_has_cpuset() -> bool {
     fs::read_to_string("/sys/fs/cgroup/cgroup.subtree_control")
         .map(|s| s.split_whitespace().any(|c| c == "cpuset"))
@@ -3644,13 +3591,6 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let net_mode = read_ct_net_mode(&clean);
         if net_mode == "nat" {
             crate::network::ensure_nat_bridge()?;
-        }
-        if let Ok(config) = fs::read_to_string(format!("/var/lib/lxc/{clean}/config")) {
-            crate::cloud_net::follow_address(&clean, &config);
-        }
-        // Not without its rules, and never in another network instead.
-        for net in ct_net_values(&clean, ".link").iter().filter_map(|b| crate::cloud_net::number(b)) {
-            crate::cloud_net::ensure(net)?;
         }
         // vmbr1 guests need host DHCP/NAT running before they boot.
         let _ = crate::network::ensure_guest_nat();
@@ -3796,9 +3736,6 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let (_, _, _, _, _, _, _, _, _, _, _, _, _, rpath) = read_ct_config_meta(&clean);
         wait_loop_detached(&rpath);
         let _ = crate::kvm::run_guest_hookscript(&hook, &clean, "post-stop");
-    }
-    if action == "start" {
-        crate::cloud_server::write_past_the_memory(Some(&clean));
     }
     if action == "start" || action == "reboot" {
         let _ = crate::kvm::run_guest_hookscript(&hook, &clean, "post-start");
@@ -4878,7 +4815,7 @@ mod tests {
         for f in ["ct-a.raw", "ct-a2.raw", "vm-1.qcow2"] {
             fs::write(dir.join("images").join(f), "x").unwrap();
         }
-        let root = crate::storage_pools::FileRoot { id: "x".into(), path: dir.clone(), network: false, zfs: None };
+        let root = crate::storage_pools::FileRoot { path: dir.clone(), network: false };
         assert_eq!(unfinished_disks("a", &[root.clone()]), [dir.join("images/ct-a.raw").to_string_lossy()]);
         assert!(unfinished_disks("b", &[root]).is_empty());
         fs::remove_dir_all(&dir).unwrap();
@@ -5311,7 +5248,7 @@ ubuntu;noble;amd64;cloud;20261201_07:42;/images/ubuntu/noble/amd64/cloud/2026120
             }
         });
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let mut get = || rt.block_on(fetch_template(&dir, "a.tar.xz", &url));
+        let get = || rt.block_on(fetch_template(&dir, "a.tar.xz", &url));
         let now = || fs::read_to_string(dir.join("a.tar.xz")).unwrap();
         get().unwrap();
         assert_eq!(now(), "first");

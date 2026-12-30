@@ -34,6 +34,11 @@ timelyve (${VERSION}) trixie; urgency=medium
   * A new user and a new API token ask for the password again when the last
     login is more than 12 hours ago, also on another host of the cluster.
 
+  * Timely Cloud is gone: the servers of customers that a website made on this
+    host, its token and its settings. A host that has customers or servers of a
+    website is not updated and stays on 1.4.0, nothing is changed there. On all
+    others the token is removed, and guests, networks and ports stay as they are.
+
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF
 gzip -9n "$STAGE/usr/share/doc/timelyve/changelog.Debian"
