@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261230e";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261230f";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -206,7 +206,7 @@ export function renderTree() {
 
 // Tabs that only show what the user may see. The rest is about the host.
 const GUEST_USER_TABS = {
-  datacenter: ["search"],
+  datacenter: ["search", "api"],
   node: ["tasks"],
   peernode: ["summary"],
   vm: ["summary", "console", "monitor", "hardware", "cloudinit", "options", "tasks", "backup", "snapshots", "firewall"],
@@ -270,6 +270,7 @@ function allContextTabs() {
         ],
       },
       { key: "notifications", label: "Notifications" },
+      { key: "api", label: "API" },
     ];
   }
   if (state.scopeType === "node") {

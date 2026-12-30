@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261230e";
-import { showLanguage } from "./i18n.js?v=20261230e";
+import { showToast } from "./components.js?v=20261230f";
+import { showLanguage } from "./i18n.js?v=20261230f";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -353,7 +353,7 @@ export function enhanceDataTables(root) {
       }
     });
 
-    if (ths.length >= 4 && panel) {
+    if (ths.length >= 4 && panel && !table.closest(".api-details")) {
       let head = panel.querySelector(".panel-head");
       let actions = head?.querySelector(".action-row");
       if (head && !actions) {
@@ -432,6 +432,7 @@ export function renderHelpContent(scopeType, tab) {
     "datacenter:sdn": "Create VNets (vxlan, simple, vlan, qinq), note BGP ASN and EVPN peers, and take the next free IP address with IPAM.",
     "datacenter:notifications": "Set up Webhook, Gotify and SMTP, the text of the messages ({title}, {message}) and which alerts go where. Each target can be tested.",
     "datacenter:permissions": "Users, groups, API tokens, realms (LDAP, AD, OIDC), roles, two-factor login, and access per object.",
+    "datacenter:api": "What other programs can ask the panel: every route with its parameters and the privilege it needs.",
     "node:summary": "CPU, memory, disk and power of this node, with live charts.",
     "node:network": "Change interfaces, bridges, bonds and VLANs step by step. Nothing takes effect until you press Apply Configuration.",
     "node:updates": "APT repositories, update history, package changelogs, and system updates.",
@@ -812,12 +813,14 @@ export const ICONS = {
   chevDown: '<path d="m6 9 6 6 6-6"/>',
   power: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
   mappings: '<rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="13" width="7" height="7" rx="1"/><path d="M10 7.5h4.5a2 2 0 0 1 2 2V13"/>',
+  api: '<path d="M8 5l-6 7 6 7M16 5l6 7-6 7M14 4l-4 16"/>',
   cpumodels: '<rect x="6" y="6" width="12" height="12" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
   accesslog: '<path d="M12 2 4 5v6c0 5.5 3.8 10.2 8 11 4.2-.8 8-5.5 8-11V5l-8-3z"/><path d="M9 12h6M9 9h4M9 15h5"/>',
   content: '<path d="M4 6h16M4 12h16M4 18h10"/>',
 };
 
 export const TAB_TITLES = {
+  api: "API",
   summary: "Summary",
   options: "Options",
   search: "Search",

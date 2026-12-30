@@ -1,0 +1,331 @@
+== Signing in
+POST /auth/login | nobody | Sign in with a name and a password
+POST /auth/logout | nobody | Sign out on this device
+GET /auth/me | signed in | Who is signed in, and with which role
+GET /auth/session | signed in | How long the session lasts and what is still open
+GET /auth/confirm | signed in | Whether the password was entered a short time ago
+POST /auth/confirm | signed in | Enter the password again, before important changes
+GET /auth/devices | signed in | Devices that are signed in with this account
+DELETE /auth/devices | signed in | Sign out other devices of this account
+DELETE /auth/devices/{id} | signed in | Sign out one device
+GET /auth/realms-public | nobody | Realms to choose from on the sign-in page
+GET /auth/oidc/start | nobody | Begin to sign in with an OpenID Connect realm
+GET /auth/oidc/callback | nobody | Where the OpenID Connect provider sends the browser back to
+GET /auth/webauthn/credentials | signed in | Security keys of this account; an Administrator sees all
+DELETE /auth/webauthn/credentials/{id} | signed in | Remove a security key
+POST /auth/webauthn/register/start | signed in | Begin to register a security key
+POST /auth/webauthn/register/finish | signed in | Register the security key
+POST /auth/tfa | nobody | Second step of signing in, with a code or a security key
+POST /auth/tfa/webauthn-start | nobody | Begin the second step with a security key
+GET /version | signed in | Version of the panel
+GET /health | nobody | Whether the panel runs
+GET /doc | signed in | This list
+== Virtual machines
+GET /vms | VM.Audit on /vms/{id} | VMs that the account may see
+POST /vms | VM.Allocate on /pool/{pool}, or PVEAdmin | Create a VM
+GET /vms/machine-types | signed in | Machine types of QEMU on this host
+PUT /vms/{id} | VM.Config.CDROM, .CPU, .Memory, .Disk, .Network, .Options or .Cloudinit on /vms/{id}, for what changes; VM.Config.* for the rest | Change settings; what is left out stays. Host devices and hook scripts need an Administrator
+DELETE /vms/{id} | VM.Allocate on /vms/{id} | Remove a VM with its disks
+GET /vms/{id}/config | VM.Audit on /vms/{id} | Settings of a VM
+GET /vms/{id}/status | VM.Audit on /vms/{id} | State and use of a VM
+POST /vms/{id}/{action} | VM.PowerMgmt on /vms/{id} | start, stop, shutdown, reboot, reset, pause or resume
+POST /vms/{id}/clone | VM.Clone on /vms/{id} and VM.Allocate on /pool/{pool}, or PVEAdmin | Copy a VM
+POST /vms/{id}/template | VM.Config.* on /vms/{id} | Make a VM a template
+POST /vms/{id}/migrate | VM.Migrate on /vms/{id} | Move a VM to another node
+POST /vms/{id}/disks | VM.Config.Disk on /vms/{id} | Add a disk
+DELETE /vms/{id}/disks/{idx} | VM.Config.Disk on /vms/{id} | Remove a disk
+POST /vms/{id}/resize | VM.Config.Disk on /vms/{id} | Make a disk larger
+POST /vms/{id}/move-disk | VM.Config.Disk on /vms/{id} | Move the disks to another storage
+POST /vms/{id}/import-disk | Administrator | Use a disk image of the host for a VM
+POST /vms/{id}/cdrom | VM.Config.CDROM on /vms/{id} | Insert or eject an ISO image
+POST /vms/{id}/hotplug | VM.Config.Memory, VM.Config.CPU, VM.Config.Disk or VM.Config.Network on /vms/{id}, for what is added | Add to a running VM
+POST /vms/{id}/cloudinit | VM.Config.Cloudinit on /vms/{id} | User, password, SSH keys and addresses for cloud-init
+GET /vms/{id}/cloudinit/dump | VM.Audit on /vms/{id} | Files that cloud-init gets
+POST /vms/{id}/pending/revert | VM.Config.* on /vms/{id} | Take back changes that wait for a restart
+POST /vms/{id}/agent/{action} | VM.PowerMgmt or VM.Audit on /vms/{id}, by the action | Ask the guest agent
+POST /vms/{id}/monitor | Administrator | A command for the monitor of QEMU
+GET /vms/{id}/vnc | VM.Console on /vms/{id} | Screen of the VM (WebSocket)
+POST /vms/{id}/spice-ticket | VM.Console on /vms/{id} | A ticket for SPICE
+GET /vms/{id}/rrd | VM.Audit on /vms/{id} | Measurements over time
+POST /vms/{id}/backup | VM.Backup on /vms/{id} and the use of the storage | Back up a VM
+GET /vms/{id}/snapshots | VM.Audit on /vms/{id} | Snapshots of a VM
+POST /vms/{id}/snapshots | VM.Snapshot on /vms/{id} | Make a snapshot
+DELETE /vms/{id}/snapshots/{name} | VM.Snapshot on /vms/{id} | Remove a snapshot
+POST /vms/{id}/snapshots/{name}/rollback | VM.Snapshot on /vms/{id} | Go back to a snapshot
+GET /create-jobs/{id} | signed in | Progress of a guest that is being made; only who began it and PVEAdmin
+== Containers
+GET /containers | VM.Audit on /cts/{name} | Containers that the account may see
+POST /containers | VM.Allocate on /pool/{pool}, or PVEAdmin | Create a container
+PUT /containers/{name} | VM.Config.CPU, .Memory, .Disk, .Network or .Options on /cts/{name}, for what changes; VM.Config.* for the rest | Change settings; what is left out stays. Folders and devices of the host need an Administrator
+GET /containers/{name}/config | VM.Audit on /cts/{name} | Settings of a container
+GET /containers/{name}/status | VM.Audit on /cts/{name} | State and use of a container
+POST /containers/{name}/{action} | VM.PowerMgmt on /cts/{name}; VM.Allocate for destroy | start, stop, shutdown, reboot, pause, resume or destroy
+POST /containers/{name}/clone | VM.Allocate on /cts/{name} and on /pool/{pool}, or PVEAdmin | Copy a container
+POST /containers/{name}/template | VM.Allocate on /cts/{name} | Make a container a template
+POST /containers/{name}/migrate | VM.Migrate on /cts/{name} | Move a container to another node
+POST /containers/{name}/resize | VM.Config.Disk on /cts/{name} | Make the root disk larger
+POST /containers/{name}/move-volume | VM.Config.Disk on /cts/{name} | Move the root disk to another storage
+GET /containers/{name}/rrd | VM.Audit on /cts/{name} | Measurements over time
+POST /containers/{name}/backup | VM.Backup on /cts/{name} and the use of the storage | Back up a container
+GET /containers/{name}/snapshots | VM.Audit on /cts/{name} | Snapshots of a container
+POST /containers/{name}/snapshots | VM.Snapshot on /cts/{name} | Make a snapshot
+DELETE /containers/{name}/snapshots/{snap} | VM.Snapshot on /cts/{name} | Remove a snapshot
+POST /containers/{name}/snapshots/{snap}/rollback | VM.Snapshot on /cts/{name} | Go back to a snapshot
+GET /shell/ws | VM.Console on the guest; Administrator for the host | Terminal of a container, a serial port or the host (WebSocket)
+== Backups
+GET /backups | Datastore.Audit on /storage/{storage}, or VM.Audit on the pool of the guest | Backups on a storage
+DELETE /backups/{name} | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Remove a backup
+POST /backups/{name}/restore | VM.Backup for the backup and VM.Allocate on /pool/{pool}, or PVEAdmin | Restore a guest as a new one or over an old one
+POST /backups/{name}/protect | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Protect a backup from removal, and its notes
+POST /backups/{name}/verify | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Check a backup
+POST /backups/{name}/encrypt | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Make an encrypted copy
+POST /backups/{name}/sync | Datastore.Allocate on /storage/{storage} | Copy a backup to the remote storage
+GET /backups/{name}/files | VM.Backup on the pool of the guest, or Datastore.Audit on /storage/{storage} | Files in a backup
+GET /backups/{name}/config | VM.Backup on the pool of the guest, or Datastore.Audit on /storage/{storage} | Settings of the guest in a backup
+GET /backups/{name}/download | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Download a backup
+GET /backups/{name}/download-file | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Download one file of a backup
+POST /backups/upload | Datastore.Allocate on /storage/{storage} | Upload a backup
+POST /backups/prune | Datastore.Allocate on /storage/{storage}; Datastore.Audit to try it | Remove old backups by rules
+GET /schedules | VM.Audit on the guests | Backup schedules that the account may see
+POST /schedules | VM.Backup on the guest or the pool, or PVEAdmin | Add a backup schedule
+DELETE /schedules/{id} | VM.Backup on the guest or the pool, or PVEAdmin | Remove a backup schedule
+POST /schedules/{id}/run | VM.Backup on the guest or the pool, or PVEAdmin | Run a backup schedule now
+GET /backups/remote-config | Administrator | Remote storage and encryption of backups
+PUT /backups/remote-config | Administrator | Change remote storage and encryption
+GET /backups/pbs-snapshots | Administrator | Backups on Proxmox Backup Server
+GET /backups/pbs-jobs | Sys.Audit on /nodes | Jobs for Proxmox Backup Server
+POST /backups/pbs-jobs | Administrator | Add a job for Proxmox Backup Server
+DELETE /backups/pbs-jobs/{id} | Administrator | Remove a job
+POST /backups/pbs-jobs/{id}/run | Administrator | Run a job now
+== Pools, users and permissions
+GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see
+POST /resource-pools | Administrator | Create a pool or change it; what is left out stays
+DELETE /resource-pools/{id} | Administrator | Remove a pool, not its guests
+GET /access/roles | signed in | Roles, and the privileges a role can be made of
+POST /access/roles | Administrator | Make a role
+PUT /access/roles/{name} | Administrator | Change a role; it counts at once
+DELETE /access/roles/{name} | Administrator | Remove a role that nobody has
+GET /users | signed in | Users; without a view of all, only the account itself
+POST /users | Administrator | Add a user
+PUT /users/{username} | Administrator, or the user for the own password | Change a user
+DELETE /users/{username} | Administrator | Remove a user
+GET /groups | signed in | Groups of users
+POST /groups | Administrator | Create or change a group
+DELETE /groups/{name} | Administrator | Remove a group
+GET /tokens | signed in | API tokens; without a view of all, only the own ones
+POST /tokens | Administrator | Create an API token. Its secret is shown once
+DELETE /tokens/{id} | Administrator | Remove an API token
+GET /acls | signed in | Permissions; without a view of all, only the own ones
+POST /acls | Administrator | Give a role on a path to a user, a @group or a token
+DELETE /acls/{id} | Administrator | Take a permission away
+GET /realms | Sys.Audit on /nodes | Realms for signing in: LDAP, Active Directory, OpenID Connect
+POST /realms | Administrator | Add or change a realm
+DELETE /realms/{name} | Administrator | Remove a realm
+POST /realms/{name}/sync | Administrator | Fetch users and groups of a realm
+GET /security/policy | signed in | Whether two-factor login is required
+PUT /security/policy | Administrator | Require two-factor login
+GET /audit | Administrator | Log of sign-ins and changes
+== Tasks and notes
+GET /tasks | signed in | Tasks; without a view of the host, those of the own guests
+GET /tasks/{id} | signed in | Output of a task
+POST /tasks/{id}/cancel | PVEAdmin, or who began the task | Stop a task
+GET /notes | VM.Audit on the guest | Notes of guests and of the datacenter
+PUT /notes | VM.Config.* on the guest, or PVEAdmin | Write a note
+== Storage
+GET /storage/pools | Datastore.Audit on /storage/{id}, or a pool with the storage | Storages with their size and free space
+POST /storage/pools | Administrator | Add a storage
+PUT /storage/pools/{id} | Administrator | Change a storage
+DELETE /storage/pools/{id} | Administrator | Remove a storage from the list, not what is on it
+GET /storage/isos | Datastore.Audit on /storage/{storage}, or a pool with the storage | ISO images
+POST /storage/isos/download | PVEAdmin | Download an ISO image from an address
+POST /storage/isos/upload | Datastore.Allocate on /storage/{storage} | Upload an ISO image
+DELETE /storage/isos/{name} | PVEAdmin | Remove an ISO image
+GET /storage/lxc-templates | Datastore.Audit on /storage/{storage}, or a pool with the storage | Images for containers
+POST /storage/lxc-templates/update | PVEAdmin | Fetch the list of images again
+POST /storage/lxc-templates/download | Datastore.Allocate on /storage/{storage} | Download an image of the list
+POST /storage/lxc-templates/download-url | PVEAdmin | Download an image from an address
+POST /storage/lxc-templates/oci | PVEAdmin | Fetch an OCI image, as from Docker Hub
+POST /storage/lxc-templates/upload | Datastore.Allocate on /storage/{storage} | Upload an image
+DELETE /storage/lxc-templates/{name} | PVEAdmin | Remove an image
+GET /storage/volumes | Datastore.Audit on /storage/{storage} | Disks on a storage, and which guest uses them
+DELETE /storage/volumes/{name} | PVEAdmin | Remove a disk that no guest uses
+GET /storage/snippets | Datastore.Audit on /storage/{storage} | Snippets for cloud-init and hook scripts
+POST /storage/snippets | Administrator | Save a snippet
+GET /storage/snippets/{name} | Datastore.Audit on /storage/{storage} | Read a snippet
+DELETE /storage/snippets/{name} | Administrator | Remove a snippet
+GET /storage/zfs | Sys.Audit on /nodes | ZFS pools
+POST /storage/zfs | Administrator | Create a ZFS pool
+POST /storage/zfs/scrub | Administrator | Check a ZFS pool
+GET /storage/zfs/snapshots | Sys.Audit on /nodes | ZFS snapshots
+POST /storage/zfs/snapshots | PVEAdmin | Make a ZFS snapshot
+POST /storage/zfs/snapshots/action | Administrator | Go back to a ZFS snapshot, clone or remove it
+GET /storage/lvmthin | Sys.Audit on /nodes | LVM thin pools
+POST /storage/lvmthin | Administrator | Create an LVM thin pool
+GET /storage/iscsi | Sys.Audit on /nodes | iSCSI sessions
+POST /storage/iscsi | Administrator | Connect to an iSCSI target
+POST /storage/iscsi/logout | Administrator | Disconnect from an iSCSI target
+== Disks, RAID and shares
+GET /disks/detailed | Sys.Audit on /nodes | Disks of the host with their health
+GET /disks/detail | Sys.Audit on /nodes | One disk with all that SMART says
+POST /disks/mount | Administrator | Mount a disk
+POST /disks/format | Administrator | Format a disk
+POST /disks/wipe | Administrator | Erase a disk
+POST /disks/init-gpt | Administrator | Write an empty partition table
+POST /disks/spindown | Administrator | When a disk goes to sleep
+POST /disks/sleep | Administrator | Let a disk sleep now
+GET /raid | Sys.Audit on /nodes | RAID arrays
+POST /raid/create | Administrator | Create a RAID array
+POST /raid/scan | Administrator | Look for RAID arrays on the disks
+GET /smb | Sys.Audit on /nodes | Shares for Windows and other computers
+POST /smb/install | Administrator | Install Samba
+POST /smb/shares | Administrator | Share a folder
+PUT /smb/shares/{name} | Administrator | Change a share
+DELETE /smb/shares/{name} | Administrator | Stop sharing a folder
+POST /smb/users | Administrator | Add a user for shares, or a new password
+DELETE /smb/users/{username} | Administrator | Remove a user for shares
+GET /nas | Administrator | Places for the page Files
+GET /nas/list | Administrator | What is in a folder
+GET /nas/file | Administrator | Download a file
+POST /nas/change | Administrator | Create, rename, move, copy or remove files
+GET /nas/trash | Administrator | What is in the trash
+GET /nas/upload | Administrator | How much of an upload has arrived
+PUT /nas/upload | Administrator | The next part of an upload
+DELETE /nas/upload | Administrator | Give up an upload
+== Network
+GET /network | Sys.Audit on /nodes | Network interfaces of the host
+POST /network/bridge | Administrator | Add a bridge
+POST /network/bond | Administrator | Join network cards
+POST /network/vlan | Administrator | Add a VLAN interface
+PUT /network/{name} | Administrator | Change an interface
+DELETE /network/{name} | Administrator | Remove an interface
+POST /network/apply | Administrator | Use the changes of the network
+POST /network/revert | Administrator | Drop the changes of the network
+GET /nat | Administrator | Forwarded ports, and what is needed to add one
+POST /nat | Administrator | Forward a public port to a guest
+POST /nat/bundle | Administrator | Forward SSH and a range of ports to a guest
+POST /nat/delete-guest | Administrator | Remove all forwarded ports of a guest
+DELETE /nat/{id} | Administrator | Remove a forwarded port
+POST /nat/{id}/toggle | Administrator | Switch a forwarded port on or off
+GET /sdn | Sys.Audit on /nodes | Virtual networks
+POST /sdn | Administrator | Create or change a virtual network
+DELETE /sdn/{name} | Administrator | Remove a virtual network
+POST /sdn/apply | Administrator | Use the changes of the virtual networks
+GET /sdn/ipam | Sys.Audit on /nodes | Addresses in the virtual networks
+POST /sdn/ipam/allocate | SDN.Use on /network/{vnet}, or any role that changes guests | The next free address of a virtual network
+GET /sdn/frr | Sys.Audit on /nodes | Settings for FRR
+POST /sdn/frr/apply | Administrator | Use the settings for FRR
+GET /firewall | VM.Audit on the guest | Firewall rules that the account may see
+POST /firewall | VM.Config.Network on the guest, or PVEAdmin | Add a firewall rule
+PUT /firewall/{id} | VM.Config.Network on the guest, or PVEAdmin | Change a firewall rule
+DELETE /firewall/{id} | VM.Config.Network on the guest, or PVEAdmin | Remove a firewall rule
+POST /firewall/apply | PVEAdmin | Use the firewall rules
+GET /firewall/options | Sys.Audit on /nodes | Settings of the firewall
+PUT /firewall/options | Administrator | Change the settings of the firewall
+GET /firewall/guest-options | VM.Audit on the guest | Firewall settings of a guest
+PUT /firewall/guest-options | VM.Config.Network on the guest, or PVEAdmin | Change the firewall settings of a guest
+GET /firewall/ipsets | Sys.Audit on /nodes | Sets of addresses
+POST /firewall/ipsets | Administrator | Save a set of addresses
+DELETE /firewall/ipsets/{name} | Administrator | Remove a set of addresses
+GET /firewall/aliases | Sys.Audit on /nodes | Names for addresses
+POST /firewall/aliases | Administrator | Save a name for an address
+DELETE /firewall/aliases/{name} | Administrator | Remove a name
+GET /firewall/groups | Sys.Audit on /nodes | Security groups
+POST /firewall/groups | Administrator | Save a security group
+DELETE /firewall/groups/{name} | Administrator | Remove a security group
+GET /firewall/log | Sys.Audit on /nodes | What the firewall noted
+== Host
+GET /nodes | signed in | Nodes of the cluster
+GET /node/telemetry | signed in | Load of the host; without Sys.Audit only its name
+GET /node/history | Sys.Audit on /nodes | Measurements of the host over time
+GET /node/pci | Sys.Audit on /nodes | PCI devices
+GET /node/usb | Sys.Audit on /nodes | USB devices
+GET /node/sriov | Sys.Audit on /nodes | Network cards with virtual functions
+POST /node/sriov | Administrator | How many virtual functions a network card has
+GET /node/ksm | Sys.Audit on /nodes | Sharing of equal memory
+POST /node/ksm | Administrator | Change the sharing of equal memory
+GET /node/services | Sys.Audit on /nodes | Services of the host
+POST /node/services/{unit}/{action} | Administrator | start, stop, restart or reload a service
+GET /node/system-info | Sys.Audit on /nodes | DNS, hosts file and time of the host
+POST /node/system-info | Administrator | Change DNS, hosts file and time zone
+POST /node/power/{action} | Administrator | reboot or shutdown the host
+GET /node/syslog | Sys.Audit on /nodes | Log of the host
+GET /node/updates | Sys.Audit on /nodes | Packages with an update
+POST /node/updates/refresh | Administrator | Look for updates
+POST /node/updates/upgrade | Administrator | Install the updates
+GET /node/apt-repos | Sys.Audit on /nodes | Where packages come from
+POST /node/apt-repos | Administrator | Add a source of packages
+POST /node/apt-repos/toggle | Administrator | Switch a source of packages on or off
+POST /node/apt-repos/preset | Administrator | Add a known source of packages
+GET /node/apt-history | Sys.Audit on /nodes | What was installed and when
+GET /node/apt-changelog | Sys.Audit on /nodes | What changed in a package
+GET /node/certificates | Sys.Audit on /nodes | Certificate of the panel
+POST /node/certificates/upload | Administrator | Use another certificate
+GET /acme | Sys.Audit on /nodes | Certificates of Let's Encrypt
+PUT /acme | Administrator | Settings for Let's Encrypt
+POST /acme/renew | Administrator | Get a certificate now
+GET /mappings | Sys.Audit on /nodes | Names for devices of the hosts
+POST /mappings | Administrator | Save a name for a device
+DELETE /mappings/{id} | Administrator | Remove a name
+GET /esxi/sources | Sys.Audit on /nodes | ESXi hosts to import from
+POST /esxi/sources | Administrator | Save an ESXi host
+DELETE /esxi/sources/{name} | Administrator | Remove an ESXi host
+GET /esxi/sources/{name}/vms | Administrator | VMs of an ESXi host
+POST /esxi/sources/{name}/import | Administrator | Import a VM from an ESXi host
+== Datacenter and cluster
+GET /cluster | Sys.Audit on /nodes | Nodes and settings of the cluster
+GET /cluster/status | Sys.Audit on /nodes | State of the cluster
+GET /cluster/resources | VM.Audit on the guests | Guests, storages and nodes that the account may see
+GET /cluster/peers | signed in | Guests on the other nodes
+POST /cluster/bulk | VM.PowerMgmt on the guests; VM.Migrate to move them | One action for many guests
+GET /cluster/tasks | signed in | Tasks of all nodes that the account may see
+POST /cluster/proxy | as on the other node | Send a request to another node
+POST /cluster/proxy-upload | PVEAdmin | Send a file to another node
+GET /cluster/proxy-download | as on the other node | Fetch a file from another node
+POST /cluster/create | Administrator | Create a cluster
+POST /cluster/join | Administrator | Join a cluster
+POST /cluster/sync | Administrator | Send shared settings to the other nodes
+DELETE /cluster/nodes/{name} | Administrator | Remove a node
+GET /cluster/quorum | Sys.Audit on /nodes | Votes in the cluster
+POST /cluster/corosync-init | Administrator | Set up Corosync
+GET /cluster/corosync-conf | Administrator | Settings of Corosync
+GET /cluster/cpu-models | signed in | Own CPU models
+POST /cluster/cpu-models | Administrator | Save an own CPU model
+DELETE /cluster/cpu-models/{id} | Administrator | Remove an own CPU model
+GET /datacenter/options | signed in | Settings of the datacenter
+PUT /datacenter/options | Administrator | Change the settings of the datacenter
+GET /ha | VM.Audit on the guests | Guests with high availability
+POST /ha | Administrator | Add a guest to high availability, or change it
+DELETE /ha/{vmid} | Administrator | Take a guest out of high availability
+GET /ha/maintenance | Sys.Audit on /nodes | Nodes in maintenance
+POST /ha/maintenance | Administrator | Begin or end the maintenance of a node
+GET /ha/groups | Sys.Audit on /nodes | Groups of nodes for high availability
+POST /ha/groups | Administrator | Save a group of nodes
+DELETE /ha/groups/{name} | Administrator | Remove a group of nodes
+GET /ha/affinity | Sys.Audit on /nodes | Which guests stay together or apart
+POST /ha/affinity | Administrator | Save such a rule
+DELETE /ha/affinity/{name} | Administrator | Remove such a rule
+GET /ha/watchdog | Sys.Audit on /nodes | Watchdog of high availability
+PUT /ha/watchdog | Administrator | Change the watchdog
+POST /ha/watchdog | Administrator | Change the watchdog
+GET /replication | Sys.Audit on /nodes | Copies of ZFS datasets on other hosts
+POST /replication | Administrator | Add a replication
+DELETE /replication/{id} | Administrator | Remove a replication
+GET /ceph/status | Sys.Audit on /nodes | State of Ceph
+GET /ceph/diagnostics | Sys.Audit on /nodes | CRUSH map and log of Ceph
+POST /ceph/install | Administrator | Install Ceph
+POST /ceph/bootstrap | Administrator | Create the first monitor and manager
+POST /ceph/join | Administrator | Add this host to Ceph
+POST /ceph/osd | Administrator | Use a disk for Ceph
+GET /ceph/osds | Sys.Audit on /nodes | Disks of Ceph
+POST /ceph/osds/{id}/{action} | Administrator | in, out, start, stop or destroy a disk of Ceph
+GET /ceph/pools | Sys.Audit on /nodes | Pools of Ceph
+POST /ceph/pools | Administrator | Create a pool of Ceph
+PUT /ceph/pools/{name} | Administrator | Change a pool of Ceph
+DELETE /ceph/pools/{name} | Administrator | Remove a pool of Ceph
+POST /ceph/fs | Administrator | Create a CephFS
+GET /notifications | Sys.Audit on /nodes | Where notifications go
+PUT /notifications | Administrator | Change where notifications go
+POST /notifications/test | Administrator | Send a test
+GET /metrics | Sys.Audit on /nodes | Measurements for Prometheus
+GET /metrics/config | Sys.Audit on /nodes | Server for measurements
+PUT /metrics/config | Administrator | Change the server for measurements

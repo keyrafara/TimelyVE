@@ -1,4 +1,5 @@
 pub mod access;
+pub mod api_doc;
 pub mod auth;
 pub mod backup;
 pub mod browsers;

@@ -794,6 +794,27 @@ dialog.modal::backdrop { background: color-mix(in srgb, #000 55%, transparent); 
 .device > svg { color: var(--text-muted); }
 .device-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 800; }
 .device-meta { color: var(--text-muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* --- The list of the API --- */
+.api-route + .api-route { border-top: 1px solid var(--border); }
+.api-line {
+  display: grid; grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: 4px 12px;
+  width: 100%; min-height: 0; padding: 9px 4px; border: 0; border-radius: 0;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.api-line:hover { background: var(--smoke); }
+.api-route .api-line > code { padding: 0; background: none; overflow-wrap: anywhere; }
+.api-method { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.03em; }
+.api-get { color: var(--ok); }
+.api-post { color: var(--indigo); }
+.api-put { color: var(--orange); }
+.api-delete { color: var(--danger); }
+.api-text { color: var(--text-muted); font-size: 0.86rem; }
+.api-details { padding: 4px 4px 14px; }
+.api-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .api-line { grid-template-columns: 62px minmax(0, 1fr); }
+  .api-text { grid-column: 2; }
+}
 .modal-card {
   display: flex; flex-direction: column; gap: 14px;
   max-height: calc(100dvh - 40px); padding: 18px;

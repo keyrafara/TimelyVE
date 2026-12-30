@@ -439,6 +439,13 @@ pub fn may_use_backup(info: &SessionInfo, storage: Option<&str>, name: &str, pri
     Account::now(info).may_use_backup(storage.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("local"), &owner, privilege)
 }
 
+/// Whether an account may connect guests to this bridge.
+pub fn may_use_network(info: &SessionInfo, bridge: &str) -> bool {
+    let account = Account::now(info);
+    let given = |p: &ResourcePool| p.networks.iter().any(|n| n == bridge) && account.has(&path(p), "SDN.Use");
+    !info.is_limited() || account.rules.pools.iter().any(given) || account.has(&format!("/network/{bridge}"), "SDN.Use")
+}
+
 /// Whether a limited account may add, run and remove this backup schedule.
 /// Those for all guests are not for one pool.
 pub fn may_change_schedule(info: &SessionInfo, selection: &str, target: &str, vmid: Option<u32>, ct: Option<&str>, pool: Option<&str>) -> Result<Place, String> {

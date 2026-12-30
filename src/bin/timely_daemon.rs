@@ -641,6 +641,7 @@ async fn main() {
         .route("/metrics", get(api_prometheus_metrics))
         .route("/api/v1/health", get(api_health))
         .route("/api/v1/version", get(api_version))
+        .route("/api/v1/doc", get(api_document))
         .route("/api/v1/nodes", get(api_list_nodes))
         .route("/api/v1/auth/login", post(api_login))
         .route("/api/v1/auth/logout", post(api_logout))
@@ -2047,6 +2048,11 @@ fn filter_audit(events: Vec<timely_core::auth::AuditEvent>, q: &AuditQuery) -> V
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     out.truncate(limit);
     out
+}
+
+async fn api_document(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    Json(json!({ "data": timely_core::api_doc::document() })).into_response()
 }
 
 async fn api_version(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -7353,7 +7359,10 @@ async fn api_sdn_ipam_allocate(
     headers: HeaderMap,
     Json(req): Json<SdnAllocRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_write(&state, &headers).await { return e.into_response(); }
+    let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !timely_core::pools::may_use_network(&info, req.vnet.trim()) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("Permission denied: missing SDN.Use on /network/{}", req.vnet) }))).into_response();
+    }
     match allocate_sdn_ip(&req.vnet) {
         Ok(ip) => Json(json!({ "ok": true, "vnet": req.vnet, "ip": ip })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),

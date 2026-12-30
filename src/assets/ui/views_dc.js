@@ -1,5 +1,6 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261230e";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230e";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, sortArrow, sortRows, state } from "./core.js?v=20261230f";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230f";
+import { renderApiDoc } from "./api_doc.js?v=20261230f";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -707,6 +708,8 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Severity</th><th>Alert</th><th>Delivered</th></tr></thead>
           <tbody>${(state.alertStatus?.history || []).map((h) => `<tr><td>${esc(formatDateTime(h.ts))}</td><td><code>${esc(h.event)}</code></td><td><span class="status-tag status-${h.severity === "error" ? "error" : h.severity === "warning" ? "paused" : "running"}">${esc(h.severity)}</span></td><td><strong>${esc(h.title)}</strong><br/><span class="helper-text">${esc(h.message)}</span></td><td>${h.delivered?.length ? esc(h.delivered.join(", ")) : `<span class="helper-text">${esc(h.error || "not delivered")}</span>`}</td></tr>`).join("") || `<tr><td colspan="5">No alerts yet. Backup failures, overdue jobs, disk pressure, login bursts, guest stops, and service failures will appear here.</td></tr>`}</tbody></table></div>
         </section>`;
+    } else if (state.tab === "api") {
+      html = renderApiDoc();
     } else if (state.tab === "mappings") {
       html = `<section class="panel"><div class="panel-head"><h2>Resource Mappings (PCI / USB / Directory)</h2>${renderTableFilter("tbl-mappings", "Filter mappings...")}</div>
         <form id="mapping-form" class="field-row" style="margin-bottom:12px;align-items:end;">
