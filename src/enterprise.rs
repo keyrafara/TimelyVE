@@ -22,6 +22,9 @@ pub struct AuthRealm {
     pub tls_verify: bool,
     #[serde(default)]
     pub ca_cert_path: String,
+    /// Encrypt a connection to `ldap://`, or do not use it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starttls: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -685,13 +688,19 @@ pub fn add_realm(req: AddRealmRequest) -> Result<AuthRealm, String> {
     if kind == "oidc" && tls_verify && !endpoint.starts_with("https://") {
         return Err("The OIDC issuer must use https:// because this realm checks certificates".into());
     }
+    let default_role = match req.default_role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(role) => crate::access::normalize_role(role)?,
+        None => "PVEAuditor".into(),
+    };
     let item = AuthRealm {
         name,
+        // Certificates can only be checked on an encrypted connection.
+        starttls: tls_verify && endpoint.starts_with("ldap://"),
         kind,
         endpoint,
         base_dn_or_client: req.base_dn_or_client.trim().to_string(),
         client_secret: req.client_secret.unwrap_or_default().trim().to_string(),
-        default_role: req.default_role.unwrap_or_else(|| "PVEAuditor".into()),
+        default_role,
         tls_verify,
         ca_cert_path,
     };
@@ -704,7 +713,8 @@ pub fn delete_realm(name: &str) -> Result<(), String> {
     let _lock = crate::state::lock();
     let mut list = list_realms();
     list.retain(|r| r.name != name);
-    save_realms(&list)
+    save_realms(&list)?;
+    crate::auth::forget_realm(name)
 }
 
 // --- ACME / Let's Encrypt TLS ---

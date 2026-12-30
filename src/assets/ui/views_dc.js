@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230i";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230i";
-import { renderPools, renderRoles } from "./access.js?v=20261230i";
-import { renderApiDoc } from "./api_doc.js?v=20261230i";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230j";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230j";
+import { renderPools, renderRoles } from "./access.js?v=20261230j";
+import { renderApiDoc } from "./api_doc.js?v=20261230j";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -582,19 +582,21 @@ export function renderDatacenterView(t, host, toolbar) {
             <div class="field-group" style="margin:0;"><label>Server / Issuer URL</label><input name="endpoint" required placeholder="ldaps://ad.corp.local or https://sso..." /></div>
             <div class="field-group" style="margin:0;"><label>Base DN / Client ID</label><input name="base_dn_or_client" required placeholder="dc=corp,dc=local" /></div>
             <div class="field-group" style="margin:0;"><label>OIDC Secret (opt.)</label><input name="client_secret" type="password" placeholder="Optional" /></div>
-            <div class="field-group" style="margin:0;"><label>CA Cert Path (opt., LDAP TLS)</label><input name="ca_cert_path" placeholder="/etc/ssl/certs/corp-ca.pem" /></div>
-            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="tls_verify" value="1" /> Verify TLS</label>
+            <div class="field-group" style="margin:0;"><label>CA Cert Path (opt.)</label><input name="ca_cert_path" placeholder="/etc/ssl/certs/corp-ca.pem" /></div>
+            <div class="field-group" style="margin:0;"><label>Role without a permission</label><select name="default_role">${roleOptions("PVEVMUser")}</select></div>
+            <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="tls_verify" value="1" checked /> Verify TLS</label>
             <button type="submit" class="btn-primary">Add Realm</button>
           </form>
           <div class="table-wrap"><table><thead><tr><th>Realm</th><th>Type</th><th>Endpoint</th><th>Base DN / Client</th><th>Action</th></tr></thead>
           <tbody><tr><td><strong>pam</strong></td><td><code>local</code></td><td><code>local user store</code></td><td><code>Argon2id + Linux PAM</code></td><td>Built-in</td></tr>${state.realms.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td><code>${esc(r.kind)}</code></td><td><code>${esc(r.endpoint)}</code></td><td><code>${esc(r.base_dn_or_client)}</code></td><td><div class="action-row">${(r.kind === "ldap" || r.kind === "ad") ? `<button type="button" class="btn-secondary btn-xs" data-quick-modal="realm-sync-${esc(r.name)}" data-modal-title="Sync Realm '${esc(r.name)}'">Sync</button><template data-modal-tpl="realm-sync-${esc(r.name)}"><form id="realm-sync-form" data-realm-name="${esc(r.name)}"><div class="field-row"><div class="field-group"><label>Bind DN (opt.)</label><input name="bind_dn" placeholder="cn=readonly,dc=corp,dc=local" /></div><div class="field-group"><label>Bind Password (opt.)</label><input name="bind_password" type="password" placeholder="Optional" /></div></div><label class="check-row" style="margin-bottom:10px;"><input type="checkbox" name="dry_run" value="1" checked /> Dry-Run (no delete)</label><div class="modal-footer"><button type="button" class="btn-secondary" data-close-modal="quick-form-modal">Cancel</button><div class="spacer"></div><button type="submit" class="btn-primary">Sync Realm</button></div></form></template>` : ""}<button type="button" class="btn-danger btn-xs" data-realm-del="${esc(r.name)}">Remove</button></div></td></tr>`).join("")}</tbody></table></div>
           <p class="helper-text" style="margin-top:10px;">User &amp; group sync uses <code>ldapsearch</code> (install <code>ldap-utils</code> on host) and runs on demand from the Sync button above.</p>
+          <p class="helper-text">Under Permissions / ACLs and in groups, people of a realm are written as <code>name@realm</code>. PVEAuditor may see everything without a permission, PVEVMUser and roles of your own nothing.</p>
         </section>` : ""}
         ${psub === "acls" ? `<section class="panel">
           <div class="panel-head"><h2>Object-Level ACLs (Path Permissions)</h2></div>
           <form id="acl-form" class="field-row" style="margin-bottom:12px;align-items:end;">
             <div class="field-group" style="margin:0;"><label>Object Path</label><input name="path" required placeholder="/vms/100" /></div>
-            <div class="field-group" style="margin:0;"><label>User or @Group</label><input name="user" required placeholder="ops, @devops or root!terraform" /></div>
+            <div class="field-group" style="margin:0;"><label>User or @Group</label><input name="user" required placeholder="ops, @devops, ann@corp or root!terraform" /></div>
             <div class="field-group" style="margin:0;"><label>Role</label><select name="role">${roleOptions("", "PVEVMUser")}</select></div>
             <label class="check-row" style="margin-bottom:8px;"><input type="checkbox" name="propagate" value="1" checked /> Propagate</label>
             <button type="submit" class="btn-primary">Add ACL</button>

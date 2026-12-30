@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230i";
-import { renderContextNav } from "./tree.js?v=20261230i";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230j";
+import { renderContextNav } from "./tree.js?v=20261230j";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -1014,6 +1014,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           base_dn_or_client: String(fd.get("base_dn_or_client")),
           client_secret: String(fd.get("client_secret") || "") || null,
           ca_cert_path: String(fd.get("ca_cert_path") || "").trim() || null,
+          default_role: String(fd.get("default_role") || "") || null,
           tls_verify: fd.get("tls_verify") === "1",
         });
         e.target.reset(); flash("External auth realm added."); await refreshAll();
