@@ -409,6 +409,20 @@
     {"name":"pg_num","in":"body","type":"integer"},
     {"name":"register_storage","in":"body","type":"boolean"}
   ],
+  "POST /cluster/agree": [
+    {"name":"guest","in":"body","type":"string","required":true},
+    {"name":"from","in":"body","type":"string","required":true,"text":"The node that asks."},
+    {"name":"to","in":"body","type":"string","required":true},
+    {"name":"epoch","in":"body","type":"integer","required":true},
+    {"name":"withdraw","in":"body","type":"boolean","text":"It did not get enough, so what was agreed is void."}
+  ],
+  "POST /cluster/beat": [
+    {"name":"node","in":"body","type":"string","required":true},
+    {"name":"armed","in":"body","type":"boolean","text":"Whether its watchdog restarts it when it is cut off."},
+    {"name":"claims","in":"body","type":"object"},
+    {"name":"primary","in":"body","type":"string","text":"Which node sends the common settings, and how often that has changed."},
+    {"name":"term","in":"body","type":"integer"}
+  ],
   "POST /cluster/bulk": [
     {"name":"action","in":"body","type":"string","required":true},
     {"name":"vms","in":"body","type":"list of integer"},

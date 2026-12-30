@@ -1,5 +1,5 @@
 // Node -> Files: the folders behind the shares and volumes of the NAS.
-import { $, api, esc, flash, formatBytes, formatDateTime, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261230h";
+import { $, api, esc, flash, formatBytes, formatDateTime, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261230i";
 
 const PART = 8 * 1048576;
 // More would only be slow to read.

@@ -1,6 +1,6 @@
 [Unit]
 Description=TimelyVE Guest Auto-Start and Graceful Shutdown (Proxmox pve-guests equivalent)
-After=network-online.target remote-fs.target zfs.target timely-daemon.service
+After=network-online.target remote-fs.target zfs.target timely-daemon.service timely-ha.service
 Wants=network-online.target
 
 [Service]

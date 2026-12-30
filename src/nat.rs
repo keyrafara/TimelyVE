@@ -726,6 +726,40 @@ pub fn delete_rules_for_guest(guest: &GuestRef, name: &str, guest_ip: &str) -> u
     })
 }
 
+/// A public port of a guest that moves to another host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Port {
+    pub guest_port: u16,
+    pub public_port: u16,
+    pub proto: String,
+    pub enabled: bool,
+    pub label: String,
+}
+
+/// Take the ports of a guest away from this host. Returned are those that can
+/// be made again without knowing its next address: in a private network it
+/// gets one at once.
+pub fn take_along(guest: &GuestRef, name: &str) -> Vec<Port> {
+    let rules: Vec<NatRule> = load_rules().into_iter().filter(|r| !r.pool.is_empty() && r.guest().is_some_and(|g| crate::quota::same(&g, guest))).collect();
+    delete_rules_for_guest(guest, name, "");
+    rules.into_iter().map(|r| Port { guest_port: r.guest_port, public_port: r.public_port, proto: r.proto, enabled: r.enabled, label: r.label }).collect()
+}
+
+/// The other half of that, on the new host. Says which ports they are now.
+pub fn bring(guest: &GuestRef, ports: &[Port]) -> Result<String, String> {
+    let mut said = Vec::new();
+    for port in ports {
+        let req = |public_port| AddNatRuleRequest { guest_port: port.guest_port, public_port, proto: port.proto.clone(), label: port.label.clone(), ..Default::default() };
+        // The same number may be in use here.
+        let rule = add_for_guest(guest, req(port.public_port), true).or_else(|_| add_for_guest(guest, req(0), true))?;
+        if !port.enabled {
+            set_rule_enabled(&rule.id, false)?;
+        }
+        said.push(format!("{}/{} to {}", rule.public_port, rule.proto, rule.guest_port));
+    }
+    Ok(format!("Its public ports are on that host now: {}", said.join(", ")))
+}
+
 pub fn delete_rule(id: &str) -> Result<(), String> {
     let _lock = crate::state::lock();
     let mut rules = load_rules();

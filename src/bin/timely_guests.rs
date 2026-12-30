@@ -16,7 +16,7 @@ enum AutoGuest {
     Ct { ctid: u32, name: String, order: u32 },
 }
 
-const STARTED_MARKER: &str = "/run/timely/guests.started";
+use timely_core::ha::GUESTS_STARTED as STARTED_MARKER;
 
 #[tokio::main]
 async fn main() {
@@ -38,6 +38,8 @@ async fn main() {
             println!("timely-guests: restoring persistent SDN VNets and nftables firewall...");
             let _ = apply_sdn();
             let _ = apply_nftables();
+            // One that was moving when the host stopped may be on the other node.
+            let _ = tokio::time::timeout(Duration::from_secs(30), timely_core::moving::settle()).await;
             println!("timely-guests: starting onboot VMs and containers in startup_order...");
             let mut guests: Vec<AutoGuest> = Vec::new();
             if let Ok(vms) = list_vms() {
@@ -67,13 +69,17 @@ async fn main() {
             for g in guests {
                 match g {
                     AutoGuest::Vm { id, delay, .. } => {
-                        let _ = start_vm(id);
+                        if let Err(e) = start_vm(id) {
+                            eprintln!("VM {id} was not started: {e}");
+                        }
                         if delay > 0 {
                             tokio::time::sleep(Duration::from_secs(delay.min(120) as u64)).await;
                         }
                     }
                     AutoGuest::Ct { name, .. } => {
-                        let _ = container_action(&name, "start");
+                        if let Err(e) = container_action(&name, "start") {
+                            eprintln!("CT {name} was not started: {e}");
+                        }
                     }
                 }
             }

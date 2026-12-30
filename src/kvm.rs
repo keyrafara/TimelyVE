@@ -2947,6 +2947,10 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     if read_running_pid(id).is_some() {
         return Ok(());
     }
+    if incoming_port.is_none() {
+        crate::moving::may_start(&GuestRef::Vm(id))?;
+        crate::ha::may_run_here(&GuestRef::Vm(id))?;
+    }
     let _ = fs::remove_file(vm_paused_path(id));
     let mut cfg = get_vm_config(id)?;
     crate::foreign::ensure_vm_file(&format!("The configuration of VM {id}"), &vm_config_path(id))?;
@@ -3704,6 +3708,12 @@ pub fn stop_vm(id: u32, force: bool) -> Result<(), String> {
 }
 
 pub fn delete_vm(id: u32) -> Result<(), String> {
+    remove_vm(id)?;
+    crate::moving::forget(&GuestRef::Vm(id));
+    Ok(())
+}
+
+fn remove_vm(id: u32) -> Result<(), String> {
     if let Ok(cfg) = get_vm_config(id) {
         if cfg.protection {
             return Err(format!("VM {id} is protected: disable Protection in Options before removing"));
@@ -4347,6 +4357,12 @@ pub fn own_addresses(cfg: &mut VmConfig, original_exists: bool) {
         }
         crate::new_guest::note(&guest, format!("The static IP address {} stays with the original; this copy uses DHCP", had.join(", ")));
     }
+}
+
+/// Bridges it is connected to.
+pub fn vm_bridges(cfg: &VmConfig) -> Vec<String> {
+    let first = Some(cfg.bridge.clone()).filter(|_| cfg.net_mode == "bridge");
+    first.into_iter().chain(cfg.extra_nics.iter().filter_map(|raw| Some(parse_nic_spec(raw, &cfg.nic_model)?.bridge))).collect()
 }
 
 /// Of the first disk and the others.

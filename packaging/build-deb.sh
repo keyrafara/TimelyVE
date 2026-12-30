@@ -43,6 +43,13 @@ timelyve (${VERSION}) trixie; urgency=medium
     own permissions. The roles that exist work as before.
   * Datacenter > API lists all routes with their parameters and the privilege
     that each one needs.
+  * High availability: a guest is taken over a minute after its node was heard for
+    the last time, when more than half of the nodes agree and the watchdog of that
+    node is armed. It needs three nodes or more. The watchdog can be switched off
+    without a restart of the host, and an orderly shutdown stops guests first.
+  * Moving a guest to another node checks for its networks and storages there,
+    takes public ports of private networks along, and survives a power failure on
+    either side. Container names are unique in a cluster.
   * For other programs: ports to guests of a private network, a ticket that
     opens a console once, and another password or SSH keys for a container.
 

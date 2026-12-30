@@ -69,6 +69,17 @@ async fn main() -> ExitCode {
                 print!("{}", timely_core::shared_files::report());
             } else if args.get(1).map(String::as_str) == Some("use-sent-files") {
                 println!("Used {} file(s) of the primary node", timely_core::shared_files::use_sent(&args[2..]));
+            } else if args.get(1).map(String::as_str) == Some("can-come") {
+                // Asked by a node that wants to move a guest here.
+                let mut lists = args[2..].split(|a| a == "--");
+                let (bridges, disks) = (lists.next().unwrap_or_default(), lists.next().unwrap_or_default());
+                return match timely_core::cluster::can_come(bridges, disks) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
             } else {
                 match load_cluster() {
                     Some(c) => {
@@ -89,6 +100,14 @@ async fn main() -> ExitCode {
             }
             Ok(())
         }
+        "nat" => match (args.get(1).map(String::as_str), args.get(2).and_then(|g| g.split_once(':')), args.get(3)) {
+            (Some("bring"), Some((kind, name)), Some(ports)) => {
+                let guest = if kind == "vm" { name.parse().map(GuestRef::Vm).map_err(|_| "not a VM".to_string()) } else { Ok(GuestRef::Ct(name.to_string(), None)) };
+                let ports = serde_json::from_str::<Vec<timely_core::nat::Port>>(ports).map_err(|e| e.to_string());
+                guest.and_then(|g| timely_core::nat::bring(&g, &ports?)).map(|said| println!("{said}"))
+            }
+            _ => Err("Usage: timely nat bring vm:ID|ct:NAME PORTS".into()),
+        },
         "ha" => {
             let list = list_ha_resources();
             if list.is_empty() {
