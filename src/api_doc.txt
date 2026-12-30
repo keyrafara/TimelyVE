@@ -101,7 +101,7 @@ POST /backups/pbs-jobs | Administrator | Add a job for Proxmox Backup Server
 DELETE /backups/pbs-jobs/{id} | Administrator | Remove a job
 POST /backups/pbs-jobs/{id}/run | Administrator | Run a job now
 == Pools, users and permissions
-GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see, with what their guests have and what is left of the limits
+GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see, with what their guests have and what is left of the limits; snapshots and backups are not counted
 GET /resource-pools/{id} | Pool.Audit on /pool/{id} | One pool, also with the free space of its storages
 GET /resource-pools/{id}/networks | SDN.Audit on /pool/{id} | Private networks of the pool. Their guests reach each other and the internet, nothing else
 POST /resource-pools/{id}/networks | SDN.Allocate on /pool/{id} | Make a private network; the answer has its name for the bridge of a guest

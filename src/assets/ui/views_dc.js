@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230g";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230g";
-import { renderPools, renderRoles } from "./access.js?v=20261230g";
-import { renderApiDoc } from "./api_doc.js?v=20261230g";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230h";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230h";
+import { renderPools, renderRoles } from "./access.js?v=20261230h";
+import { renderApiDoc } from "./api_doc.js?v=20261230h";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
