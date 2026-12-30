@@ -281,11 +281,9 @@ END
   ok "a new container runs"
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi
 
-  if [ -z "${NO_SSH:-}" ]; then
-    copy "$HERE/test-pool.py" /root/test-pool.py
-    LIMIT=2400 on "python3 -I /root/test-pool.py container.tar.gz '$PASSWORD' 9.9.9.9 10.99.0.2 2022" || fail "tokens for one pool"
-    until_ok 60 "the port of a pool is open to the outside" pool_port
-  fi
+  copy "$HERE/test-pool.py" /root/test-pool.py
+  LIMIT=2400 on "NO_SSH=${NO_SSH:-} python3 -I /root/test-pool.py container.tar.gz '$PASSWORD' 9.9.9.9 10.99.0.2 2022" || fail "tokens for one pool"
+  until_ok 60 "the port of a pool is open to the outside" pool_port
 
   if [ -n "${BROWSER:-}" ]; then
     signing_in stay
