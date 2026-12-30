@@ -249,14 +249,14 @@ if wanted("restore-tests"):
     with open(f"{BACKUPS}/{name}", "r+b") as f:
         f.seek(size // 2)
         f.write(old)
-    sh("mkdir -p /mnt/tight; mount -t tmpfs -o size=8M none /mnt/tight")
-    does("", "POST", "/storage/pools", {"id": "tight", "kind": "dir", "target": "/mnt/tight", "content": "images,rootdir"})
+    sh("mkdir -p /srv/tight; mount -t tmpfs -o size=8M none /srv/tight")
+    does("", "POST", "/storage/pools", {"id": "tight", "kind": "dir", "target": "/srv/tight", "content": "images,rootdir"})
     does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30, "target_storage": "tight"})
     good, result = trial("ct:small")
     check(not good and "not tried: it needs" in result["text"] and everything() == before, f"without enough space nothing is begun: {result['text']}")
     does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30})
     does("", "DELETE", "/storage/pools/tight")
-    sh("umount /mnt/tight; rmdir /mnt/tight")
+    sh("umount /srv/tight; rmdir /srv/tight")
 
     # The machine loses its power at one moment or another.
     write(broken, 0, 300)

@@ -46,7 +46,8 @@ timelyve (${VERSION}) trixie; urgency=medium
   * High availability: a guest is taken over a minute after its node was heard for
     the last time, when more than half of the nodes agree and the watchdog of that
     node is armed. It needs three nodes or more. The watchdog can be switched off
-    without a restart of the host, and an orderly shutdown stops guests first.
+    without a restart of the host, and an orderly shutdown stops guests first. The
+    package corosync, if it is only installed, no longer keeps HA from working.
   * Moving a guest to another node checks for its networks and storages there,
     takes public ports of private networks along, and survives a power failure on
     either side. Container names are unique in a cluster.
