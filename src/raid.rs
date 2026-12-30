@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use crate::kvm::sanitize_tag;
 use crate::storage_pools::{add_pool, list_zfs_pools, AddPoolRequest, StoragePool};
@@ -541,6 +542,11 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
+            // udev makes the name a moment after mdadm is done.
+            let _ = Command::new("udevadm").args(["settle", "--timeout=30"]).status();
+            if !appears(Path::new(&md_dev), Duration::from_secs(30)) {
+                return Err(format!("The array was created, but {md_dev} is not there yet. See /proc/mdstat"));
+            }
             persist_mdadm_conf();
             Ok(format!("Created mdadm {level} array {md_dev}"))
         }
@@ -578,6 +584,18 @@ pub fn create_raid_array(req: CreateRaidRequest) -> Result<String, String> {
         }
         _ => Err("RAID engine must be mdadm, btrfs, or zfs".into()),
     }
+}
+
+/// Wait until a file is there, at most this long.
+fn appears(path: &Path, most: Duration) -> bool {
+    let end = Instant::now() + most;
+    while !path.exists() {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 pub fn is_lsblk_output_safe_to_wipe(raw: &str) -> Result<(), String> {
@@ -738,6 +756,20 @@ pub fn init_gpt_disk(device: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_that_comes_late_is_waited_for() {
+        let path = std::env::temp_dir().join(format!("timely-late-{}", crate::auth::random_hex(4)));
+        assert!(!appears(&path, Duration::from_millis(150)));
+        let late = path.clone();
+        let udev = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            fs::write(late, "").unwrap();
+        });
+        assert!(appears(&path, Duration::from_secs(20)));
+        udev.join().unwrap();
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn a_known_disk_keeps_its_mount_point() {
