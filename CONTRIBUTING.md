@@ -63,7 +63,8 @@ On a working branch `claude/**`, **Test a release** also runs when it or its
 scripts change: with a package built from that branch. An ISO is made of it and
 installed as well when the message of the last commit has "Test the ISO".
 It also signs in with Chrome (`test-login.py`) and tries RAID, ZFS and LVM on
-virtual disks (`test-disks.sh`).
+virtual disks (`test-disks.sh`), and works with API tokens that have a permission
+for one resource pool only (`test-pool.py`).
 `packaging/test-release.sh` runs on your computer as well, best with KVM.
 
 ## Never tested
