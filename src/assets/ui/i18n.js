@@ -2315,7 +2315,7 @@ const WORDS = {
   "Public SSH keys, one on each line": "Kunci publik SSH, satu per baris",
   "Place in the order of starting": "Urutan saat dinyalakan",
   "Name of a storage; local when left out": "Nama penyimpanan; local jika tidak disebut",
-  "Swap in MB": "Swap dalam MB",
+  "Swap in MB; none when left out in a resource pool with a limit for RAM": "Swap dalam MB; tanpa swap jika tidak disebut di pool yang punya batas RAM",
   "Labels": "Label",
   "ID of the new guest; the next free one when left out": "ID guest baru; ID kosong berikutnya jika tidak disebut",
   "Storage for the disks; the same when left out": "Penyimpanan untuk disk; sama seperti aslinya jika tidak disebut",

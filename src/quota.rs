@@ -1,7 +1,8 @@
 //! How much CPU, RAM and disk the guests of a resource pool may have together.
 //!
 //! Counted from the settings of the guests on this host, running or not. A
-//! template needs only its disks. Backups and snapshots are not counted.
+//! template needs only its disks. Swap of a container counts as RAM. Backups
+//! and snapshots are not counted.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -67,7 +68,7 @@ impl Limits {
     fn allow(&self, pool: &str, others: Amount, before: Amount, next: Amount) -> Result<(), String> {
         let parts = [
             (self.cores, "CPU cores", others.cores, before.cores, next.cores),
-            (self.memory_mb, "MiB of RAM", others.memory_mb, before.memory_mb, next.memory_mb),
+            (self.memory_mb, "MiB of RAM and swap", others.memory_mb, before.memory_mb, next.memory_mb),
             (self.disk_gb, "GiB of disk", others.disk_gb, before.disk_gb, next.disk_gb),
         ];
         for (limit, what, others, before, next) in parts {
@@ -93,18 +94,31 @@ pub fn of_vm(cfg: &VmConfig) -> Amount {
     }
 }
 
-/// The CPU and RAM a container with these settings can use. Without a limit of
-/// its own that is all of the host.
+const SWAP_MAX: &str = "lxc.cgroup2.memory.swap.max";
+
+/// The CPU, and the RAM with swap, that a container with these settings can use.
+/// Without a limit of its own that is all of the host.
 pub fn of_ct_config(config: &str) -> Amount {
     let last = |key: &str| {
         let values = config.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, _)| k.trim() == key);
         values.last().map(|(_, v)| v.trim().to_string())
     };
+    let memory = last("lxc.cgroup2.memory.max").and_then(|v| mib_in(&v)).unwrap_or_else(|| host_mib("MemTotal:"));
+    let swap = last(SWAP_MAX).and_then(|v| mib_in(&v)).unwrap_or_else(|| host_mib("SwapTotal:"));
     Amount {
         cores: last("lxc.cgroup2.cpu.max").and_then(|v| cores_in(&v)).unwrap_or_else(host_cores),
-        memory_mb: last("lxc.cgroup2.memory.max").and_then(|v| mib_in(&v)).unwrap_or_else(host_memory_mb),
+        memory_mb: memory.saturating_add(swap),
         disk_gb: 0,
     }
+}
+
+/// Settings of a new container in a pool with a limit for RAM: no swap, unless
+/// they say how much.
+pub fn with_swap_limit(config: String) -> String {
+    if config.lines().any(|l| l.trim().split('=').next().is_some_and(|k| k.trim() == SWAP_MAX)) {
+        return config;
+    }
+    format!("{}\n{SWAP_MAX} = 0M\n", config.trim_end())
 }
 
 fn cores_in(cpu_max: &str) -> Option<u64> {
@@ -132,21 +146,27 @@ fn host_cores() -> u64 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
 }
 
-fn host_memory_mb() -> u64 {
+fn host_mib(what: &str) -> u64 {
     let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    info.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) / 1024
+    info.lines().find_map(|l| l.strip_prefix(what)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) / 1024
 }
 
 fn ct_config(name: &str) -> String {
     std::fs::read_to_string(format!("/var/lib/lxc/{name}/config")).unwrap_or_default()
 }
 
-/// What a copy of this container needs.
-pub fn of_ct(name: &str) -> Amount {
+fn of_ct(name: &str) -> Amount {
+    of_copy(name, false)
+}
+
+/// What a copy of this container needs. `limited` is for a pool with a limit
+/// for RAM.
+pub fn of_copy(name: &str, limited: bool) -> Amount {
     let config = ct_config(name);
     if config.is_empty() {
         return Amount::default();
     }
+    let config = if limited { with_swap_limit(config) } else { config };
     of_ct_config(&config).plus(Amount::disk(crate::lxc::ct_disk_gb(name, &config)))
 }
 
@@ -246,6 +266,11 @@ pub fn limits_disk(guest: &GuestRef) -> bool {
     list_resource_pools().iter().any(|p| p.limits.disk_gb.is_some() && crate::pools::holds(p, guest))
 }
 
+/// The same for RAM.
+pub fn limits_memory(guest: &GuestRef) -> bool {
+    list_resource_pools().iter().any(|p| p.limits.memory_mb.is_some() && crate::pools::holds(p, guest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,7 +286,7 @@ mod tests {
         assert!(limits.allow("p", amount(2, 1024, 900), none, amount(2, 3072, 5000)).is_ok());
         let err = limits.allow("p", amount(3, 0, 0), none, amount(2, 0, 0)).unwrap_err();
         assert_eq!(err, "The limit of resource pool 'p' is 4 CPU cores: 3 are in use, and this needs 2 more");
-        assert!(limits.allow("p", amount(0, 4000, 0), none, amount(1, 97, 0)).unwrap_err().contains("MiB of RAM"));
+        assert!(limits.allow("p", amount(0, 4000, 0), none, amount(1, 97, 0)).unwrap_err().contains("MiB of RAM and swap"));
         // Above the limit since before it was set.
         assert!(limits.allow("p", amount(6, 0, 0), amount(4, 512, 0), amount(4, 1024, 0)).is_ok());
         assert!(limits.allow("p", amount(6, 0, 0), amount(4, 512, 0), amount(2, 512, 0)).is_ok());
@@ -278,15 +303,30 @@ mod tests {
 
     #[test]
     fn the_settings_of_a_container_say_what_it_can_use() {
-        let of = |c: &str| of_ct_config(c);
+        let of = |c: &str| of_ct_config(&with_swap_limit(c.into()));
         assert_eq!(of("lxc.cgroup2.memory.max = 512M\nlxc.cgroup2.cpu.max = 200000 100000\n"), amount(2, 512, 0));
         assert_eq!(of("lxc.cgroup2.memory.max = 2G\nlxc.cgroup2.cpu.max = 250000 100000\n"), amount(3, 2048, 0));
         assert_eq!(of("lxc.cgroup2.memory.max = 1048577\nlxc.cgroup2.cpu.max = 5000 100000\n"), amount(1, 2, 0));
         // The last line counts, as for LXC.
         assert_eq!(of("lxc.cgroup2.memory.max = 1M\nlxc.cgroup2.memory.max = 8M\nlxc.cgroup2.cpu.max = 100000\n"), amount(1, 8, 0));
         for unlimited in ["", "lxc.cgroup2.memory.max = max\nlxc.cgroup2.cpu.max = max 100000\n"] {
-            assert_eq!(of(unlimited), amount(host_cores(), host_memory_mb(), 0));
+            assert_eq!(of(unlimited), amount(host_cores(), host_mib("MemTotal:"), 0));
         }
+    }
+
+    #[test]
+    fn swap_of_a_container_counts_as_ram() {
+        let set = "lxc.cgroup2.cpu.max = 100000\nlxc.cgroup2.memory.max = 512M\n";
+        for (swap, mib) in [("0M", 512), ("256M", 768), ("1G", 1536)] {
+            let config = format!("{set}lxc.cgroup2.memory.swap.max={swap}\n");
+            assert_eq!(of_ct_config(&config), amount(1, mib, 0));
+            assert_eq!(with_swap_limit(config.clone()), config);
+        }
+        // Left out, it can use all of the host, as one from before does.
+        for free in [set.to_string(), format!("{set}lxc.cgroup2.memory.swap.max = max\n")] {
+            assert_eq!(of_ct_config(&free), amount(1, 512 + host_mib("SwapTotal:"), 0));
+        }
+        assert_eq!(with_swap_limit(set.into()), format!("{set}lxc.cgroup2.memory.swap.max = 0M\n"));
     }
 
     #[test]

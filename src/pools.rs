@@ -141,6 +141,11 @@ impl Place {
         }
     }
 
+    /// Whether a new guest gets into a pool with a limit for RAM.
+    pub fn limits_memory(&self) -> bool {
+        self.pools.first().is_some_and(|p| p.limits.memory_mb.is_some())
+    }
+
     /// Put a new guest into its pool. It is taken out again if it does not get
     /// complete. After its ID or name was claimed: that removes what an earlier
     /// guest had.
