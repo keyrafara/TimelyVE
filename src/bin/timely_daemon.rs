@@ -1918,6 +1918,7 @@ async fn api_vm_spice_ticket(
         Ok(v) => v,
         Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
     };
+    if let Err(e) = require_vm_runs(id) { return e.into_response(); }
     let port = 6100u16 + ((id % 500) as u16);
     let ticket = timely_core::auth::random_hex(16);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -2582,9 +2583,9 @@ async fn ws_vnc_proxy(
     if let Some(ticket) = q.ticket.as_deref() {
         // It is asked for by a program, for a page that may be anywhere.
         let ticket = match use_console_ticket(&state, ticket, &GuestRef::Vm(id)).await { Ok(t) => t, Err(e) => return e.into_response() };
-        return match get_vm_config(id) {
-            Ok(cfg) => ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, cfg.vnc_port, ticket.signed_out)).into_response(),
-            Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+        return match vnc_port_of(id) {
+            Ok(port) => ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, port, ticket.signed_out)).into_response(),
+            Err(e) => e.into_response(),
         };
     }
     if !is_same_origin_ws(&headers) {
@@ -2632,16 +2633,24 @@ async fn ws_vnc_proxy(
         }
         return ws.on_upgrade(move |socket| handle_vnc_peer_socket(socket, host, port, signed_out)).into_response();
     }
-    let cfg = match get_vm_config(id) {
-        Ok(c) => c,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
-    };
-    let port = cfg.vnc_port;
+    let port = match vnc_port_of(id) { Ok(p) => p, Err(e) => return e.into_response() };
     if wants_binary {
         ws.protocols(["binary"]).on_upgrade(move |socket| handle_vnc_socket(socket, port, signed_out)).into_response()
     } else {
         ws.on_upgrade(move |socket| handle_vnc_socket(socket, port, signed_out)).into_response()
     }
+}
+
+/// Of a VM that runs. The port of another may be the same number by now.
+fn vnc_port_of(id: u32) -> Result<u16, Refusal> {
+    let cfg = get_vm_config(id).map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    require_vm_runs(id)?;
+    Ok(cfg.vnc_port)
+}
+
+fn require_vm_runs(id: u32) -> Result<(), Refusal> {
+    let runs = timely_core::kvm::read_running_pid(id).is_some();
+    if runs { Ok(()) } else { Err((StatusCode::CONFLICT, Json(json!({ "error": format!("VM {id} is not running") })))) }
 }
 
 async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16, signed_out: SignedOut) {

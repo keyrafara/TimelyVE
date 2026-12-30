@@ -3365,7 +3365,8 @@ fn shares_with_host(line: &str, name: &str) -> bool {
         "lxc.rootfs.path" => !value.strip_prefix("loop:").is_some_and(own_disk),
         "lxc.mount.entry" => {
             let source = value.split_whitespace().next().unwrap_or("");
-            source.starts_with('/') && source != "/dev/fuse" && !own_disk(source) && !source.starts_with(DMI_DIR)
+            let of_the_panel = Path::new(source).starts_with(DMI_DIR) && !source.contains("..");
+            source.starts_with('/') && source != "/dev/fuse" && !own_disk(source) && !of_the_panel
         }
         _ => key == "lxc.mount.fstab" || key.starts_with("lxc.hook."),
     }
@@ -5088,6 +5089,46 @@ mod tests {
         assert_eq!(with_own_profile(chosen, true).unwrap(), "lxc.apparmor.profile = unconfined\nlxc.apparmor.allow_nesting = 1\n");
         let done = with_own_profile(both, true).unwrap();
         assert_eq!(with_own_profile(&done, true), None);
+    }
+
+    #[test]
+    fn what_a_container_has_of_the_host_is_seen() {
+        let shares = |line: &str| shares_with_host(line, "web");
+        for own in [
+            "lxc.rootfs.path = loop:/var/lib/timely/images/ct-web.raw",
+            "lxc.mount.entry = /var/lib/timely/images/ct-web-mp1.raw srv none loop 0 0",
+            "lxc.mount.entry = /dev/fuse dev/fuse none bind,optional,create=file",
+            "lxc.mount.entry = /run/timely/dmi/sys_vendor sys/devices/virtual/dmi/id/sys_vendor none bind,ro,create=file,optional 0 0",
+            "lxc.mount.entry = tmpfs tmp tmpfs defaults 0 0",
+            "# timely-hookscript: ",
+            "# lxc.mount.entry = /srv srv none bind 0 0",
+            "lxc.net.0.link = vmbr0",
+        ] {
+            assert!(!shares(own), "{own}");
+        }
+        for host in [
+            "lxc.rootfs.path = dir:/var/lib/lxc/web/rootfs",
+            "lxc.rootfs.path = loop:/var/lib/timely/images/ct-db.raw",
+            "lxc.mount.entry = /srv srv none bind 0 0",
+            "lxc.mount.entry=/run/timely/dmi/../../../srv srv none bind 0 0",
+            "lxc.mount.entry = /run/timely/dmi-other srv none bind 0 0",
+            "lxc.mount.fstab = /etc/x",
+            "lxc.hook.pre-start = /root/x",
+            "# timely-hookscript: local:snippets/x.sh",
+        ] {
+            assert!(shares(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_copy_is_connected_to_another_bridge() {
+        let mut lines: Vec<String> = ["lxc.uts.name = web", "# timely-net-mode: none", "# timely-vlan: 7", "lxc.net.0.type = empty", "lxc.net.0.hwaddr = 52:54:00:00:00:01", "lxc.net.1.type = veth", "lxc.net.1.link = netb"].map(String::from).into();
+        connect_to(&mut lines, "neta");
+        let has = |l: &str| lines.iter().filter(|x| *x == l).count() == 1;
+        for l in ["# timely-net-mode: bridge", "lxc.net.0.type = veth", "lxc.net.0.link = neta", "lxc.net.0.hwaddr = 52:54:00:00:00:01", "lxc.net.1.link = netb"] {
+            assert!(has(l), "{l}: {lines:?}");
+        }
+        assert!(!lines.iter().any(|l| l.contains("vlan") || l.contains("empty")));
     }
 
     #[test]
