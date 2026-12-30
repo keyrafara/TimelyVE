@@ -2946,9 +2946,19 @@ pub fn start_vm(id: u32) -> Result<(), String> {
     start_vm_with_incoming(id, None, None)
 }
 
-/// `running_as` is the machine type of a VM that arrives, without which its
-/// state does not fit: "q35" is another one in every version of QEMU.
-pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: Option<&str>) -> Result<(), String> {
+const NIC_ROM: u64 = 512 * 1024;
+
+/// What a running VM really has. Its state fits nothing else, and "q35" is
+/// another machine in every version of QEMU.
+#[derive(Debug, Clone, Default)]
+pub struct RunningAs {
+    pub machine: String,
+    /// Size of the ROM of its network cards.
+    pub rom: Option<u64>,
+}
+
+/// `running_as` is for a VM that arrives from another node.
+pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: Option<&RunningAs>) -> Result<(), String> {
     ensure_dirs()?;
     if read_running_pid(id).is_some() {
         return Ok(());
@@ -3004,7 +3014,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
         drive_opts.push_str(&format!(",throttling.iops-total={}", cfg.io_iops));
     }
 
-    let machine = running_as.map(sanitize_machine_type).filter(|m| !m.is_empty()).unwrap_or_else(|| cfg.machine.clone());
+    let machine = running_as.map(|r| sanitize_machine_type(&r.machine)).filter(|m| !m.is_empty()).unwrap_or_else(|| cfg.machine.clone());
     let machine_arg = if cfg.bios == "ovmf" && cfg.secure_boot && !cfg.machine.contains("smm=") {
         format!("{machine},smm=on")
     } else {
@@ -3238,6 +3248,14 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
         "rtl8139" => "rtl8139",
         _ => "virtio-net-pci",
     };
+    // The same everywhere: the ROM of a network card has another size in every
+    // distribution, and a VM only moves to a machine of the same shape.
+    let rom = match (incoming_port, running_as.and_then(|r| r.rom)) {
+        (None, _) => format!(",romsize={NIC_ROM}"),
+        (Some(_), Some(rom)) => format!(",romsize={rom}"),
+        (Some(_), None) => String::new(),
+    };
+    let nic_dev = format!("{nic_dev}{rom}");
     let mac0 = if cfg.mac_addr.is_empty() { default_mac_for_id(id, 0) } else { cfg.mac_addr.clone() };
     let net_mode = crate::network::normalize_net_mode(Some(&cfg.net_mode)).unwrap_or_else(|_| "bridge".into());
     if net_mode == "nat" {
@@ -3346,6 +3364,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
             "rtl8139" => "rtl8139",
             _ => "virtio-net-pci",
         };
+        let dev_n = format!("{dev_n}{rom}");
         if setup_vm_tap(&tap_n, &spec.bridge, spec.vlan) {
             if spec.rate_mbps > 0 {
                 let _ = Command::new("tc")

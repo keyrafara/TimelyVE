@@ -1903,7 +1903,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     }
 
     if online {
-        if let Some(machine) = running_machine(vmid).await {
+        if let Some(machine) = running_as(vmid).await.map(|r| r.machine) {
             // A node with an earlier version does not know the question.
             if let Ok(types) = ssh_quiet(&host, "timely vm machine-types").await {
                 let theirs: Vec<String> = types.split_whitespace().map(str::to_string).collect();
@@ -1940,19 +1940,35 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     }
 }
 
-/// The exact machine type a VM was started with.
-async fn running_machine(vmid: u32) -> Option<String> {
+/// The exact machine a VM was started as.
+async fn running_as(vmid: u32) -> Option<crate::kvm::RunningAs> {
     #[cfg(unix)]
     {
         let mut reader = crate::kvm::qmp_connect_handshake(vmid).await.ok()?;
         let kind = qmp_ask(&mut reader, serde_json::json!({ "execute": "qom-get", "arguments": { "path": "/machine", "property": "type" } })).await.ok()?;
-        kind.as_str().map(|k| k.trim_end_matches("-machine").to_string())
+        let pci = qmp_ask(&mut reader, serde_json::json!({ "execute": "query-pci" })).await.unwrap_or_default();
+        Some(crate::kvm::RunningAs { machine: kind.as_str()?.trim_end_matches("-machine").to_string(), rom: nic_rom(&pci) })
     }
     #[cfg(not(unix))]
     {
         let _ = vmid;
         None
     }
+}
+
+/// The size of the ROM (region 6) of the first network card.
+fn nic_rom(pci: &serde_json::Value) -> Option<u64> {
+    let mut devices: Vec<&serde_json::Value> = pci.as_array()?.iter().flat_map(|bus| bus["devices"].as_array().into_iter().flatten()).collect();
+    while let Some(device) = devices.pop() {
+        if device["class_info"]["class"] == 0x200 {
+            let regions = device["regions"].as_array().into_iter().flatten();
+            if let Some(size) = regions.filter(|r| r["bar"] == 6).find_map(|r| r["size"].as_u64()) {
+                return Some(size);
+            }
+        }
+        devices.extend(device["pci_bridge"]["devices"].as_array().into_iter().flatten());
+    }
+    None
 }
 
 /// Why a VM did not move, and whether nothing of it is left on the other node.
@@ -2147,7 +2163,7 @@ async fn move_vm_files(
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
                 &format!("root@{host}"),
-                &format!("timely vm start-incoming {vmid} {mig_port} {}", running_machine(vmid).await.unwrap_or_default()),
+                &format!("timely vm start-incoming {vmid} {mig_port} {}", running_as(vmid).await.map(|r| format!("{} {}", r.machine, r.rom.map_or_else(String::new, |n| n.to_string()))).unwrap_or_default()),
             ])
             .output()
             .await
@@ -2903,6 +2919,15 @@ async fn take_over_changes(state: &ClusterState) -> std::collections::HashMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rom_of_a_network_card_is_found_behind_a_bridge_too() {
+        let card = serde_json::json!({ "class_info": { "class": 512 }, "regions": [{ "bar": 0, "size": 32 }, { "bar": 6, "size": 524288 }] });
+        let other = serde_json::json!({ "class_info": { "class": 768 }, "regions": [{ "bar": 6, "size": 65536 }] });
+        assert_eq!(nic_rom(&serde_json::json!([{ "bus": 0, "devices": [other, card] }])), Some(524288));
+        assert_eq!(nic_rom(&serde_json::json!([{ "bus": 0, "devices": [{ "class_info": { "class": 1540 }, "regions": [], "pci_bridge": { "devices": [card] } }] }])), Some(524288));
+        assert_eq!(nic_rom(&serde_json::json!([{ "bus": 0, "devices": [other] }])), None);
+    }
 
     #[test]
     fn guards_cluster_version_and_sync_lock() {

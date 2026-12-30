@@ -232,7 +232,8 @@ async fn handle_vm(args: &[String]) -> Result<(), String> {
         Some("start-incoming") => {
             let id = parse_id(args.get(1))?;
             let port: u16 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(49152);
-            start_vm_with_incoming(id, Some(port), args.get(3).map(String::as_str))?;
+            let running = args.get(3).map(|machine| timely_core::kvm::RunningAs { machine: machine.clone(), rom: args.get(4).and_then(|n| n.parse().ok()) });
+            start_vm_with_incoming(id, Some(port), running.as_ref())?;
             println!("Started VM {id} incoming listener on TCP port {port}");
             Ok(())
         }
