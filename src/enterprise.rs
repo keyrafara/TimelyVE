@@ -555,6 +555,16 @@ pub fn quorum_status() -> QuorumStatus {
             raw: "corosync not installed. Click 'Init Corosync Config' or apt install corosync.".into(),
         };
     };
+    // The package comes with a configuration for one node of its own. What that
+    // says about a quorum has nothing to do with this cluster.
+    let nodes = load_cluster().map(|c| c.nodes.into_iter().map(|n| n.name).collect::<Vec<_>>()).unwrap_or_default();
+    if !is_corosync_of(&fs::read_to_string("/etc/corosync/corosync.conf").unwrap_or_default(), &nodes) {
+        return QuorumStatus {
+            corosync_installed: false,
+            quorate: false,
+            raw: "Corosync is not set up for this cluster, which does not need it. Click 'Init Corosync Config' to use it.".into(),
+        };
+    }
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let quorate = text.contains("Quorate:          Yes") || text.contains("Quorate: Yes");
     QuorumStatus {
@@ -566,6 +576,11 @@ pub fn quorum_status() -> QuorumStatus {
             text
         },
     }
+}
+
+fn is_corosync_of(conf: &str, nodes: &[String]) -> bool {
+    let named: Vec<&str> = conf.lines().filter_map(|l| l.trim().strip_prefix("name:")).map(str::trim).collect();
+    !nodes.is_empty() && nodes.iter().all(|n| named.contains(&n.as_str()))
 }
 
 pub fn render_corosync_conf() -> Result<String, String> {
@@ -833,6 +848,17 @@ pub async fn renew_acme_cert() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corosync_counts_only_when_it_knows_the_nodes() {
+        let nodes = ["n1".to_string(), "n2".to_string()];
+        // As Debian installs it.
+        let own = "totem {\n\tversion: 2\n\tcluster_name: debian\n}\nquorum {\n\tprovider: corosync_votequorum\n}\nnodelist {\n\tnode {\n\t\tname: node1\n\t\tnodeid: 1\n\t\tring0_addr: 127.0.0.1\n\t}\n}\n";
+        assert!(!is_corosync_of(own, &nodes) && !is_corosync_of("", &nodes) && !is_corosync_of(own, &[]));
+        let ours = "nodelist {\n  node {\n    ring0_addr: 10.0.0.1\n    name: n1\n    nodeid: 1\n  }\n  node {\n    name: n2\n  }\n}\n";
+        assert!(is_corosync_of(ours, &nodes));
+        assert!(!is_corosync_of(ours, &[nodes[0].clone(), "n3".into()]));
+    }
 
     #[test]
     fn validates_ceph_osd_and_pool_ops() {

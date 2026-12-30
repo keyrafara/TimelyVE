@@ -14,7 +14,7 @@ def ok(what): say("ok", what)
 def fail(what):
     say("FAIL", what)
     for n in NODES:
-        print(f"--- n{n}", on(n, "journalctl -b --no-pager -n 40 -u timely-ha -u timely-daemon -u timely-guests -o short-monotonic; timely ha; cat /var/lib/timely/ha-owners.json", check=False)[-5000:], flush=True)
+        print(f"--- n{n}", on(n, "journalctl -b --no-pager -n 40 -u timely-ha -u timely-daemon -u timely-guests -o short-monotonic; timely ha; cat /var/lib/timely/ha-owners.json; lxc-ls -f; ls /dev/watchdog* /run/timely/ha-armed; timely cluster status", check=False)[-5000:], flush=True)
     stop_all()
     sys.exit(1)
 def check(right, what): ok(what) if right else fail(what)
