@@ -183,7 +183,7 @@ fn taken() -> MutexGuard<'static, Vec<(u64, GuestRef, Amount)>> {
     TAKEN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn same(a: &GuestRef, b: &GuestRef) -> bool {
+pub(crate) fn same(a: &GuestRef, b: &GuestRef) -> bool {
     match (a, b) {
         (GuestRef::Vm(a), GuestRef::Vm(b)) => a == b,
         (GuestRef::Ct(a, _), GuestRef::Ct(b, _)) => a == b,

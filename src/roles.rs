@@ -9,13 +9,14 @@ const ROLES_FILE: &str = "/etc/timely/roles.json";
 
 /// What a role can be made of. Changes of the host, of users and of permissions
 /// need an Administrator.
-pub const PRIVILEGES: [&str; 25] = [
+pub const PRIVILEGES: [&str; 26] = [
     "Datastore.Allocate",
     "Datastore.AllocateSpace",
     "Datastore.Audit",
     "NAT.Allocate",
     "NAT.Audit",
     "Pool.Audit",
+    "SDN.Allocate",
     "SDN.Audit",
     "SDN.Use",
     "Sys.Audit",

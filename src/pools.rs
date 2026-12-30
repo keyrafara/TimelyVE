@@ -400,6 +400,10 @@ impl Drop for Joined {
 pub fn with_usage(pool: &ResourcePool) -> serde_json::Value {
     let used = crate::quota::usage(pool);
     let mut value = serde_json::json!(pool);
+    // Always there, also when they are empty.
+    value["storage"] = serde_json::json!(pool.storage);
+    value["networks"] = serde_json::json!(pool.networks);
+    value["limits"] = serde_json::json!(pool.limits);
     value["usage"] = serde_json::json!(used);
     value["remaining"] = serde_json::json!(pool.limits.minus(used));
     value

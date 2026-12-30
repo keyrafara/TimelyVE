@@ -34,6 +34,11 @@ pub struct Service {
     pub range: String,
     pub pid_file: String,
     pub lease_file: String,
+    /// The guests are kept from the networks of the host: they learn no names
+    /// of the LAN and get no resolver there.
+    pub closed: bool,
+    /// Guests that always get the same address, by the number of the card.
+    pub fixed: Vec<(String, Ipv4Addr)>,
 }
 
 /// Who answers the DNS queries of the guests.
@@ -389,6 +394,10 @@ fn arguments(service: &Service, dns: Dns, resolver: bool, upstream: &str) -> Vec
         (Dns::Upstream, _) | (_, None) => args.push(format!("--dhcp-option=option:dns-server,{upstream}")),
         (_, Some((address, _))) => args.push(format!("--dhcp-option=option:dns-server,{address}")),
     }
+    if service.closed {
+        args.extend(["--domain-needed", "--bogus-priv", "--stop-dns-rebind"].map(String::from));
+    }
+    args.extend(service.fixed.iter().map(|(mac, ip)| format!("--dhcp-host={mac},{ip}")));
     // It reads resolv.conf of the host and notices changes.
     if dns == Dns::Own && !resolver {
         args.push("--no-resolv".into());
@@ -510,7 +519,7 @@ fn serve(service: &Service, before: Option<&Memory>, may_own: bool, next: &mut M
             })
         }
     };
-    let upstream = crate::network::host_dns_servers_csv();
+    let upstream = if service.closed { crate::network::PUBLIC_DNS.into() } else { crate::network::host_dns_servers_csv() };
     let args = arguments(service, dns, has_resolver(&read("/etc/resolv.conf")), &upstream);
     if running.len() == 1 && running[0].1.get(1..).is_some_and(|a| a == args.as_slice()) {
         return State::Serving(dns);
@@ -616,6 +625,7 @@ pub fn update(service: &Service) -> Result<(), String> {
 
 /// Look at all bridges again. Called every few seconds by the daemon.
 pub fn update_all() {
+    crate::private_net::keep();
     crate::network::tidy_vmbr1();
     for service in services() {
         let _ = update(&service);
@@ -657,6 +667,8 @@ mod tests {
             range: "10.10.10.100,10.10.10.200,255.255.255.0".into(),
             pid_file: "/run/timely-guest-dnsmasq.pid".into(),
             lease_file: "/run/timely-guest-dnsmasq.leases".into(),
+            closed: false,
+            fixed: Vec::new(),
         }
     }
 

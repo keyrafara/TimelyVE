@@ -3722,6 +3722,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
                 return Err(format!("CT '{clean}' is a template; clone it before starting"));
             }
         }
+        crate::private_net::ensure_for(&GuestRef::Ct(clean.clone(), None))?;
         crate::kvm::run_guest_hookscript(&hook, &clean, "pre-start")?;
         // Ensure lxcfs is active so /proc/meminfo, /proc/cpuinfo, /proc/stat & /sys cpu reflect CT quotas (1:1 Proxmox)
         if Path::new("/usr/bin/lxcfs").exists() && !Path::new("/var/lib/lxcfs/proc/meminfo").exists() {
@@ -3951,7 +3952,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     if action == "destroy" {
         crate::ct_volumes::forget(&clean);
         // Auto-delete the guest's managed port-forward package.
-        crate::nat::delete_rules_for_guest(&clean, &destroy_guest_ip);
+        crate::nat::delete_rules_for_guest(&GuestRef::Ct(clean.clone(), destroy_ctid), &clean, &destroy_guest_ip);
         let _ = fs::remove_dir_all(ct_snaps_dir(&clean));
         if let Some(cid) = destroy_ctid {
             crate::cluster::unregister_cluster_guest_id(cid);

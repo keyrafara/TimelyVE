@@ -86,6 +86,10 @@
   "DELETE /resource-pools/{id}": [
     {"name":"id","in":"path","type":"string","required":true}
   ],
+  "DELETE /resource-pools/{id}/networks/{name}": [
+    {"name":"id","in":"path","type":"string","required":true},
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
   "DELETE /schedules/{id}": [
     {"name":"id","in":"path","type":"integer","required":true}
   ],
@@ -234,6 +238,9 @@
     {"name":"range","in":"query","type":"string"}
   ],
   "GET /resource-pools/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "GET /resource-pools/{id}/networks": [
     {"name":"id","in":"path","type":"string","required":true}
   ],
   "GET /shell/ws": [
@@ -646,7 +653,10 @@
   "POST /nat": [
     {"name":"guest_kind","in":"body","type":"string"},
     {"name":"guest_name","in":"body","type":"string"},
-    {"name":"guest_ip","in":"body","type":"string","required":true},
+    {"name":"guest_ip","in":"body","type":"string","text":"Left out with `vmid` or `ct`."},
+    {"name":"vmid","in":"body","type":"integer","text":"A VM in a private network of a resource pool; its address is found here."},
+    {"name":"ct","in":"body","type":"string","text":"A container in such a network."},
+    {"name":"network","in":"body","type":"string","text":"Which of them, if the guest is in more than one."},
     {"name":"public_port","in":"body","type":"integer","text":"0 or absent = auto-allocate (Timely ranges / 2201-style for SSH)"},
     {"name":"guest_port","in":"body","type":"integer","required":true},
     {"name":"proto","in":"body","type":"string"},
@@ -761,6 +771,10 @@
     {"name":"storage","in":"body","type":"list of string"},
     {"name":"networks","in":"body","type":"list of string"},
     {"name":"limits","in":"body","type":"object {cores: integer, memory_mb: integer, disk_gb: integer}"}
+  ],
+  "POST /resource-pools/{id}/networks": [
+    {"name":"id","in":"path","type":"string","required":true},
+    {"name":"comment","in":"body","type":"string","text":"To tell it from others; the name of the bridge is chosen here."}
   ],
   "POST /schedules": [
     {"name":"target_type","in":"body","type":"string"},

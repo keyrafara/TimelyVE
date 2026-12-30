@@ -113,6 +113,7 @@ use timely_core::raid::{
     sleep_disk_now, wipe_physical_disk, CreateRaidRequest, DeviceRequest, FormatDiskRequest,
     MountDiskRequest, SpindownRequest,
 };
+use timely_core::private_net::AddPrivateNetworkRequest;
 use timely_core::sdn::{
     add_replication_job, add_vnet, allocate_sdn_ip, apply_sdn, delete_replication_job, delete_vnet,
     apply_frr_live, frr_status, list_replication_jobs, list_sdn_ipam, list_vnets, AddReplicationRequest, AddVnetRequest,
@@ -783,6 +784,8 @@ async fn main() {
         .route("/api/v1/acls/{id}", delete(api_delete_acl))
         .route("/api/v1/resource-pools", get(api_list_rpools).post(api_upsert_rpool))
         .route("/api/v1/resource-pools/{id}", get(api_get_rpool).delete(api_delete_rpool))
+        .route("/api/v1/resource-pools/{id}/networks", get(api_list_private_networks).post(api_add_private_network))
+        .route("/api/v1/resource-pools/{id}/networks/{name}", delete(api_remove_private_network))
         .route("/api/v1/shell/ws", get(ws_shell))
         .route("/api/v1/vms", get(api_list_vms).post(api_create_vm))
         .route("/api/v1/vms/machine-types", get(api_vm_machine_types))
@@ -977,15 +980,63 @@ fn nat_guests() -> Vec<NatGuest> {
     guests
 }
 
+/// For an account with permissions on guests, or an Administrator. The other
+/// roles have never had to do with the ports of the host.
+async fn require_nat(state: &AppState, headers: &HeaderMap) -> Result<SessionInfo, (StatusCode, Json<serde_json::Value>)> {
+    let info = require_auth(state, headers).await?;
+    if info.is_limited() { Ok(info) } else { require_admin(state, headers).await }
+}
+
+fn may_nat(info: &SessionInfo, guest: Option<GuestRef>, privilege: &str) -> bool {
+    info.is_admin()
+        || guest.is_some_and(|guest| {
+            let path = match guest {
+                GuestRef::Vm(id) => format!("/vms/{id}"),
+                GuestRef::Ct(name, _) => format!("/cts/{name}"),
+            };
+            has_privilege(info, &path, privilege)
+        })
+}
+
+/// The account, if it may change this rule. Others do not learn that it exists.
+async fn require_nat_rule(state: &AppState, headers: &HeaderMap, id: &str) -> Result<SessionInfo, (StatusCode, Json<serde_json::Value>)> {
+    let info = require_nat(state, headers).await?;
+    if may_nat(&info, timely_core::nat::rule(id).and_then(|r| r.guest()), "NAT.Allocate") {
+        return Ok(info);
+    }
+    Err((StatusCode::NOT_FOUND, Json(json!({ "error": "NAT rule not found" }))))
+}
+
 async fn api_nat_overview(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
-    let data = tokio::task::spawn_blocking(|| nat_overview(nat_guests())).await.unwrap();
+    let info = match require_nat(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let data = tokio::task::spawn_blocking(move || {
+        let mut data = nat_overview(nat_guests());
+        if !info.is_admin() {
+            data.rules.retain(|r| may_nat(&info, r.guest(), "NAT.Audit"));
+            data.guests.retain(|g| may_nat(&info, Some(if g.kind == "vm" { GuestRef::Vm(g.id) } else { GuestRef::Ct(g.name.clone(), None) }), "NAT.Audit"));
+            // Where the host is in the LAN.
+            [&mut data.wan_ipv4, &mut data.iface].into_iter().for_each(String::clear);
+        }
+        data
+    }).await.unwrap();
     Json(json!({ "data": data })).into_response()
 }
 
 async fn api_nat_add(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AddNatRuleRequest>) -> impl IntoResponse {
-    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    match tokio::task::spawn_blocking(move || nat_add_rule(&req)).await.unwrap() {
+    let info = match require_nat(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let guest = match req.guest() { Ok(g) => g, Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() };
+    if guest.is_none() && !info.is_admin() {
+        return refused("Permission denied: give `vmid` or `ct`; only an Administrator can choose an address".into()).into_response();
+    }
+    if !may_nat(&info, guest.clone(), "NAT.Allocate") {
+        return refused("Permission denied: missing NAT.Allocate on the guest".into()).into_response();
+    }
+    let any_port = info.is_admin();
+    let added = tokio::task::spawn_blocking(move || match guest {
+        Some(guest) => timely_core::nat::add_for_guest(&guest, req, any_port),
+        None => nat_add_rule(&req),
+    });
+    match added.await.unwrap() {
         Ok(rule) => {
             record_audit(&info.username, "nat-add", &rule.id, true, &format!("{}:{}->{}/{}", rule.public_port, rule.proto, rule.guest_ip, rule.guest_port));
             Json(json!({ "data": rule })).into_response()
@@ -1015,7 +1066,7 @@ async fn api_nat_bundle(State(state): State<AppState>, headers: HeaderMap, Json(
 struct NatToggleRequest { enabled: bool }
 
 async fn api_nat_toggle(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(req): Json<NatToggleRequest>) -> impl IntoResponse {
-    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_nat_rule(&state, &headers, &id).await { Ok(i) => i, Err(e) => return e.into_response() };
     match tokio::task::spawn_blocking(move || nat_set_enabled(&id, req.enabled)).await.unwrap() {
         Ok(rule) => {
             record_audit(&info.username, "nat-toggle", &rule.id, true, &format!("enabled={}", rule.enabled));
@@ -1045,7 +1096,7 @@ async fn api_nat_delete_guest(State(state): State<AppState>, headers: HeaderMap,
 }
 
 async fn api_nat_delete(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
-    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_nat_rule(&state, &headers, &id).await { Ok(i) => i, Err(e) => return e.into_response() };
     let id2 = id.clone();
     match tokio::task::spawn_blocking(move || nat_delete_rule(&id2)).await.unwrap() {
         Ok(()) => {
@@ -1170,6 +1221,11 @@ type Refusal = (StatusCode, Json<serde_json::Value>);
 
 fn refused(error: String) -> Refusal {
     (StatusCode::FORBIDDEN, Json(json!({ "error": error })))
+}
+
+/// What did not work, and what the account may not do.
+fn failed(error: String) -> Refusal {
+    if error.starts_with("Permission denied") { refused(error) } else { (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))) }
 }
 
 /// A backup for a limited account; see [`timely_core::pools::may_use_backup`].
@@ -3543,7 +3599,7 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
     let made = tokio::task::spawn_blocking(move || create_vm_staged(req, &place, &|_| {})).await.unwrap_or_else(|e| Err(format!("vm-create task panicked: {e}")));
     match made {
         Ok(vm) => { state.tasks.record_result("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id)))).await; (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response() }
-        Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
+        Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; failed(e).into_response() }
     }
 }
 
@@ -3661,7 +3717,7 @@ async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
     let res = q.refuses(&format!("VM {id}"), running).and_then(|()| delete_vm(id));
     if res.is_ok() {
         if let Some((name, ip)) = vm_guest {
-            let _ = tokio::task::spawn_blocking(move || timely_core::nat::delete_rules_for_guest(&name, &ip)).await;
+            let _ = tokio::task::spawn_blocking(move || timely_core::nat::delete_rules_for_guest(&GuestRef::Vm(id), &name, &ip)).await;
         }
         let _ = tokio::task::spawn_blocking(move || timely_core::forget::guest(&GuestRef::Vm(id))).await;
     }
@@ -3875,7 +3931,7 @@ async fn api_restore_backup(
         }
         Err(e) => {
             state.tasks.finish(&tid, false, e.clone()).await;
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+            failed(e).into_response()
         }
     }
 }
@@ -3958,7 +4014,7 @@ async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(
         }
         Err(e) => {
             state.tasks.finish(&tid, false, e.clone()).await;
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+            failed(e).into_response()
         }
     }
 }
@@ -4042,7 +4098,7 @@ async fn api_clone_ct(State(state): State<AppState>, headers: HeaderMap, Path(na
     state.tasks.record_result("ct-clone", &format!("{name}->{}", req.name), &res).await;
     match res {
         Ok(msg) => (StatusCode::CREATED, Json(json!({ "ok": true, "message": msg }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => failed(e).into_response(),
     }
 }
 
@@ -4873,7 +4929,7 @@ async fn api_clone_vm(
         .await;
     match res {
         Ok(vm) => (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => failed(e).into_response(),
     }
 }
 
@@ -5250,6 +5306,37 @@ async fn api_get_rpool(State(state): State<AppState>, headers: HeaderMap, Path(i
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
     }
 }
+async fn api_list_private_networks(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_audit_host(&info) && !has_privilege(&info, &format!("/pool/{id}"), "SDN.Audit") {
+        return refused(format!("Permission denied: missing SDN.Audit on /pool/{id}")).into_response();
+    }
+    let data = tokio::task::spawn_blocking(move || timely_core::private_net::list(&id)).await.unwrap_or_default();
+    Json(json!({ "data": data })).into_response()
+}
+
+async fn api_add_private_network(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(req): Json<AddPrivateNetworkRequest>) -> impl IntoResponse {
+    let info = match require_priv(&state, &headers, &format!("/pool/{id}"), "SDN.Allocate").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let pool = id.clone();
+    let res = tokio::task::spawn_blocking(move || timely_core::private_net::add(&pool, req)).await.unwrap_or_else(|e| Err(e.to_string()));
+    record_audit(&info.username, "private-network-add", &format!("/pool/{id}"), res.is_ok(), res.as_ref().map_or_else(|e| e.as_str(), |n| n.name.as_str()));
+    match res {
+        Ok(net) => (StatusCode::CREATED, Json(json!({ "data": net }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_remove_private_network(State(state): State<AppState>, headers: HeaderMap, Path((id, name)): Path<(String, String)>) -> impl IntoResponse {
+    let info = match require_priv(&state, &headers, &format!("/pool/{id}"), "SDN.Allocate").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let (pool, net) = (id.clone(), name.clone());
+    let res = tokio::task::spawn_blocking(move || timely_core::private_net::remove(&pool, &net)).await.unwrap_or_else(|e| Err(e.to_string()));
+    record_audit(&info.username, "private-network-remove", &format!("/pool/{id}"), res.is_ok(), res.as_ref().map_or_else(|e| e.as_str(), |()| name.as_str()));
+    match res {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn api_upsert_rpool(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<UpsertResourcePoolRequest>) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match upsert_resource_pool(req) {

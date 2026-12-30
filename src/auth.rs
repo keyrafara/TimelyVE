@@ -227,6 +227,9 @@ pub(crate) fn change_resource_pools<T>(change: impl FnOnce(&mut Vec<ResourcePool
 
 pub fn delete_resource_pool(id: &str) -> Result<Vec<ResourcePool>, String> {
     let _lock = crate::state::lock();
+    if crate::private_net::owned_by(id) {
+        return Err(format!("The resource pool '{id}' has private networks. Remove them first"));
+    }
     let mut list = list_resource_pools();
     list.retain(|p| p.id != id);
     save_resource_pools(&list)?;

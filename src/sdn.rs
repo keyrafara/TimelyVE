@@ -8,7 +8,7 @@ use crate::kvm::sanitize_tag;
 const SDN_FILE: &str = "/etc/timely/sdn.json";
 const REPLICATION_FILE: &str = "/etc/timely/replication.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SdnVnet {
     pub name: String,
     pub zone: String,
@@ -28,6 +28,11 @@ pub struct SdnVnet {
     pub bgp_asn: u32,
     #[serde(default)]
     pub evpn_peers: String,
+    /// The resource pool whose private network this is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 fn default_vxlan_kind() -> String {
@@ -89,6 +94,13 @@ pub fn list_vnets() -> Vec<SdnVnet> {
 fn save_vnets(list: &[SdnVnet]) -> Result<(), String> {
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_json(SDN_FILE, &list.to_vec())
+}
+
+pub(crate) fn change_vnets(change: impl FnOnce(&mut Vec<SdnVnet>)) -> Result<(), String> {
+    let _lock = crate::state::lock();
+    let mut list = list_vnets();
+    change(&mut list);
+    save_vnets(&list)
 }
 
 fn validate_dhcp_range(raw: &str) -> Result<String, String> {
@@ -156,6 +168,9 @@ pub(crate) fn ip_matches_cidr(ip_str: &str, cidr_str: &str) -> bool {
 pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
     let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
+    if crate::private_net::is_name(&name) {
+        return Err(format!("'{name}' is a name for the private network of a resource pool. Choose another"));
+    }
     let zone_kind = match req.zone_kind.as_deref().unwrap_or("vxlan") {
         "simple" => "simple".into(),
         "vlan" => "vlan".into(),
@@ -214,6 +229,7 @@ pub fn add_vnet(req: AddVnetRequest) -> Result<SdnVnet, String> {
         snat: req.snat.unwrap_or(false),
         bgp_asn: req.bgp_asn.unwrap_or(0),
         evpn_peers,
+        ..Default::default()
     };
     list.push(item.clone());
     save_vnets(&list)?;
@@ -225,6 +241,9 @@ pub fn delete_vnet(name: &str) -> Result<(), String> {
     let clean = sanitize_tag(name)?;
     let mut list = list_vnets();
     if let Some(v) = list.iter().find(|x| x.name == clean) {
+        if !v.pool.is_empty() {
+            return crate::private_net::remove(&v.pool, &v.name);
+        }
         let _ = Command::new("ip").args(["link", "del", &v.name]).status();
         let _ = Command::new("ip")
             .args(["link", "del", &format!("vxlan{}", v.vni)])
@@ -248,7 +267,7 @@ pub fn delete_vnet(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn guest_service(v: &SdnVnet) -> crate::guest_dhcp::Service {
+pub(crate) fn guest_service(v: &SdnVnet) -> crate::guest_dhcp::Service {
     let address = v.cidr.split_once('/').and_then(|(ip, prefix)| Some((ip.parse().ok()?, prefix.parse().ok().filter(|p| *p <= 32)?)));
     crate::guest_dhcp::Service {
         bridge: v.name.clone(),
@@ -256,6 +275,8 @@ fn guest_service(v: &SdnVnet) -> crate::guest_dhcp::Service {
         range: v.dhcp_range.clone(),
         pid_file: format!("/run/timely-dnsmasq-{}.pid", v.name),
         lease_file: format!("/run/timely/dnsmasq-{}.leases", v.name),
+        closed: !v.pool.is_empty(),
+        fixed: crate::private_net::fixed(v),
     }
 }
 
@@ -295,6 +316,11 @@ fn apply_vnets() -> Result<(), String> {
     let mut nat_rules = Vec::new();
     let mut errs = Vec::new();
     for v in &vnets {
+        if !v.pool.is_empty() {
+            let made = crate::private_net::bring_up(v).and_then(|()| crate::guest_dhcp::update(&guest_service(v)));
+            errs.extend(made.err());
+            continue;
+        }
         run_sdn_cmd("ip", &["link", "add", &v.name, "type", "bridge"], &mut errs, true);
         run_sdn_cmd("ip", &["link", "set", &v.name, "up"], &mut errs, false);
         if !v.cidr.is_empty() {
@@ -849,6 +875,7 @@ mod tests {
                 snat: false,
                 bgp_asn: 0,
                 evpn_peers: String::new(),
+                ..Default::default()
             })
         };
         let (a, b) = (net("vnet0", "10.10.0.1/24"), net("vnet1", ""));
@@ -900,6 +927,7 @@ mod tests {
             snat: false,
             bgp_asn: 65010,
             evpn_peers: "10.0.0.2, 10.0.0.3".into(),
+            ..Default::default()
         }];
         let cfg = super::render_frr_config(&vnets);
         assert!(cfg.contains("router bgp 65010"));

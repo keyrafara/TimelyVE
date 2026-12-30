@@ -2956,6 +2956,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     if cfg.is_template {
         return Err(format!("VM {id} is a template; clone it before starting"));
     }
+    crate::private_net::ensure_for(&GuestRef::Vm(id))?;
     run_guest_hookscript(&cfg.hookscript, &id.to_string(), "pre-start")?;
     if !cfg.pending.is_empty() {
         cfg.pending.clear();
@@ -3261,6 +3262,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
                 "-netdev", &format!("bridge,id=net0,br={}", cfg.bridge),
                 "-device", &format!("{nic_dev},netdev=net0,mac={mac0}"),
             ]);
+        } else if crate::private_net::is_name(&cfg.bridge) {
+            return Err(format!("VM {id} could not be connected to its private network '{}'", cfg.bridge));
         } else {
             cmd.args([
                 "-netdev", "user,id=net0",
