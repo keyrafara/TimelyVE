@@ -56,6 +56,11 @@ timelyve (${VERSION}) trixie; urgency=medium
     answer no longer keeps a login waiting.
   * Speed limits for backups, restores, replication and moving guests: one for the
     host under Datacenter > Options, and one for each job. There is none by default.
+  * Restore tests under Datacenter > Backup: on a schedule a backup is restored as a
+    temporary guest without a network, started and removed again, and a notification
+    is sent if that fails. They are off until you switch them on.
+  * A VM with the network mode "none" really has no network now, from its next start.
+  * Two backups of a guest in the same second no longer get the same name.
   * A backup or move of a large virtual disk is no longer given up after ten minutes
     while it still makes progress, all disks of a running VM are copied as of the
     same moment, and its file systems are only frozen for that moment.

@@ -357,6 +357,9 @@
     {"name":"keep_monthly","in":"body","type":"integer"},
     {"name":"keep_yearly","in":"body","type":"integer"}
   ],
+  "POST /backups/restore-tests/run": [
+    {"name":"guest","in":"body","type":"string","text":"`vm:100` or `ct:web`; empty for the next ones."}
+  ],
   "POST /backups/upload": [
     {"name":"storage","in":"query","type":"string"},
     {"name":"file","in":"file","type":"file","required":true}
@@ -1123,6 +1126,17 @@
     {"name":"auto_sync","in":"body","type":"boolean"},
     {"name":"tls_verify","in":"body","type":"boolean"},
     {"name":"ca_cert_path","in":"body","type":"string"}
+  ],
+  "PUT /backups/restore-tests": [
+    {"name":"enabled","in":"body","type":"boolean","required":true},
+    {"name":"interval_hours","in":"body","type":"integer","required":true},
+    {"name":"start_time","in":"body","type":"string","required":true,"text":"\"02:00\" as in backup jobs, or empty."},
+    {"name":"storage","in":"body","type":"string","required":true,"text":"Where the backups are."},
+    {"name":"target_storage","in":"body","type":"string","required":true,"text":"Where the disks of the temporary guest go."},
+    {"name":"guests","in":"body","type":"list of string","required":true,"text":"`vm:100` or `ct:web`; empty for all that have a backup there."},
+    {"name":"guests_per_run","in":"body","type":"integer","required":true,"text":"How many of them each time. Those that were tried longest ago come first."},
+    {"name":"wait_seconds","in":"body","type":"integer","required":true,"text":"How long a guest may take to start."},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","required":true}
   ],
   "PUT /ceph/pools/{name}": [
     {"name":"name","in":"path","type":"string","required":true},

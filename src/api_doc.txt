@@ -89,6 +89,9 @@ GET /backups/{name}/download | VM.Backup on the pool of the guest, or Datastore.
 GET /backups/{name}/download-file | VM.Backup on the pool of the guest, or Datastore.Allocate on /storage/{storage} | Download one file of a backup
 POST /backups/upload | Datastore.Allocate on /storage/{storage} | Upload a backup
 POST /backups/prune | Datastore.Allocate on /storage/{storage}; Datastore.Audit to try it | Remove old backups by rules
+GET /backups/restore-tests | Sys.Audit on /nodes | Settings and results of restore tests
+PUT /backups/restore-tests | Administrator | Change the settings of restore tests
+POST /backups/restore-tests/run | Administrator | Try now whether a backup can be restored and started
 GET /schedules | VM.Audit on the guests | Backup schedules that the account may see
 POST /schedules | VM.Backup on the guest or the pool, or PVEAdmin | Add a backup schedule
 DELETE /schedules/{id} | VM.Backup on the guest or the pool, or PVEAdmin | Remove a backup schedule

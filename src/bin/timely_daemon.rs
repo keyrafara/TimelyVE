@@ -23,7 +23,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use timely_core::speed;
+use timely_core::{restore_test, speed};
 use timely_core::auth::{
     add_acl, add_webauthn_cred, can_access_object, can_audit_host, matching_user_acls, session_acl_principal, constant_time_eq, create_token, create_user,
     delete_acl, delete_group, delete_resource_pool, delete_token, delete_user,
@@ -875,6 +875,8 @@ async fn main() {
         .route("/api/v1/backups", get(api_list_backups))
         .route("/api/v1/backups/remote-config", get(api_get_remote_backup).put(api_save_remote_backup))
         .route("/api/v1/backups/prune", post(api_prune_backups))
+        .route("/api/v1/backups/restore-tests", get(api_get_restore_tests).put(api_save_restore_tests))
+        .route("/api/v1/backups/restore-tests/run", post(api_run_restore_test))
         .route("/api/v1/backups/pbs-snapshots", get(api_pbs_snapshots))
         .route("/api/v1/backups/pbs-jobs", get(api_list_pbs_jobs).post(api_add_pbs_job))
         .route("/api/v1/backups/pbs-jobs/{id}", delete(api_delete_pbs_job))
@@ -7860,6 +7862,47 @@ async fn api_set_sriov(
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
+}
+
+async fn api_get_restore_tests(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_audit_host(&info) {
+        return refused("Permission denied: this needs Sys.Audit".into()).into_response();
+    }
+    Json(json!({ "data": { "settings": restore_test::settings(), "results": restore_test::results() } })).into_response()
+}
+
+async fn api_save_restore_tests(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<restore_test::Settings>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let saved = restore_test::save(req);
+    record_audit(&info.username, "restore-tests", "datacenter", saved.is_ok(), "");
+    match saved {
+        Ok(settings) => Json(json!({ "data": settings })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RestoreTestRequest {
+    /// `vm:100` or `ct:web`; empty for the next ones.
+    #[serde(default)]
+    guest: Option<String>,
+}
+
+async fn api_run_restore_test(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<RestoreTestRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let guest = req.guest.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    let tid = state.tasks.start("restore-test", guest.as_deref().unwrap_or("next")).await;
+    record_audit(&info.username, "restore-test", guest.as_deref().unwrap_or("next"), true, "");
+    let (tasks, id) = (state.tasks.clone(), tid.clone());
+    // Not to be cancelled in between: it removes the guest at the end.
+    tokio::spawn(async move {
+        match restore_test::run_now(guest).await {
+            Ok(text) => tasks.finish(&id, true, text).await,
+            Err(e) => tasks.finish(&id, false, e).await,
+        }
+    });
+    Json(json!({ "ok": true, "task_id": tid })).into_response()
 }
 
 async fn api_prune_backups(

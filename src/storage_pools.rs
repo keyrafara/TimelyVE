@@ -989,6 +989,11 @@ pub fn parse_block_volume_uri(volume_uri: &str) -> Result<BlockVolumeRef, String
     Err("Unsupported block volume URI".into())
 }
 
+/// Whether disks of VMs are volumes there, and not files.
+pub(crate) fn is_block_storage(id: &str) -> bool {
+    load_custom_pools().iter().any(|p| p.id == id && !matches!(p.kind.as_str(), "dir" | "nfs" | "cifs" | "cephfs"))
+}
+
 pub fn provision_block_volume(storage_id: &str, vol_name: &str, size_gb: u64) -> Result<Option<String>, String> {
     let Some(pool) = load_custom_pools().into_iter().find(|p| p.id == storage_id) else {
         return Ok(None);
