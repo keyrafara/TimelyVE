@@ -23,6 +23,7 @@ on:
       - packaging/test-release.sh
       - packaging/test-login.py
       - packaging/test-disks.sh
+      - packaging/test-pool.py
       - .github/workflows/release-test.yml
 
 permissions:

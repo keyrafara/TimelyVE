@@ -64,11 +64,12 @@ the host sits behind a shared public IPv4 address.
 | **Guest networking** | Isolated guest bridge (`vmbr1`) with DHCP and NAT IPv4: guests on it are blocked from the host, the LAN, and link-local/CGNAT ranges (DNS excepted, which the host answers on the bridge). Created on new Debian installs unless a `vmbr1` already exists; TimelyVE stays off a bridge that another DHCP server serves. Guests bridged to `vmbr0` join the LAN directly, including its IPv6 |
 | **Backups** | Scheduled backups with SHA-256 verification, retention policies, restore with checksum validation and identity regeneration, failure/overdue alerting |
 | **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, and repeated failed logins — via webhook, Gotify, or SMTP, with deduplication and delivery history |
-| **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC, API tokens |
+| **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC with roles of your own, API tokens |
+| **Resource pools** | Permissions for one pool, for users and API tokens; limits for CPU, RAM and disk, storages and networks per pool, and private networks that reach only the internet |
 | **Console** | Real PTY web shell for node and containers, selection copy on desktop and mobile, light/dark design system, fully responsive layout |
 | **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
 | **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
-| **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
+| **API** | REST API under `/api/v1`, with a page in the panel that lists every route, its parameters and the privilege it needs, one-time console tickets, and an asynchronous create-job API with honest provisioning stages |
 | **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
 ## Quick install

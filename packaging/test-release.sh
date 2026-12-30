@@ -2,8 +2,8 @@
 # Tests released files in a virtual machine of its own:
 #
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
-#     an update with a running container, a mail from the panel, then a restart
-#     of the host. With
+#     an update with a running container, a mail from the panel, API tokens for
+#     one resource pool each (test-pool.py), then a restart of the host. With
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
 #     before and after it, and sees which logins last. That changes this
 #     computer (names, nginx, a CA).
@@ -20,6 +20,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-build/test-release}"
 SSH_PORT="${SSH_PORT:-2299}"
 WEB_PORT="${WEB_PORT:-18099}"
+POOL_PORT="${POOL_PORT:-18022}"
 PASSWORD=rootpw12345
 MACHINE=""
 mkdir -p "$WORK"
@@ -46,7 +47,7 @@ machine() {
   local accel=(-accel tcg,thread=multi -cpu Nehalem)
   [ -w /dev/kvm ] && accel=(-accel kvm -cpu host)
   qemu-system-x86_64 -M q35 "${accel[@]}" -smp 3 -m "${MEMORY:-3500}" \
-    -netdev "user,id=n,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:8006" \
+    -netdev "user,id=n,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:8006,hostfwd=tcp:127.0.0.1:$POOL_PORT-:2022" \
     -device virtio-net-pci,netdev=n -device virtio-rng-pci -display none \
     -qmp "unix:$WORK/qmp,server,nowait" -serial "file:$WORK/serial.log" "$@" > "$WORK/qemu.log" 2>&1 &
   MACHINE=$!
@@ -122,6 +123,9 @@ END
   sudo nginx -t -q || fail "the settings of nginx"
   sudo systemctl restart nginx || { sudo journalctl -u nginx --no-pager -n 15; sudo ss -tlnp; fail "nginx in front of the panel"; }
 }
+
+# SSH in a container of a pool, through its public port and from outside.
+pool_port() { [[ "$(timeout 10 bash -c "head -c 4 < /dev/tcp/127.0.0.1/$POOL_PORT")" = SSH- ]]; }
 
 signing_in() {
   WEB_PORT="$WEB_PORT" PASSWORD="$PASSWORD" "$BROWSER" "$HERE/test-login.py" "$1" "$WORK/login.json" || fail "signing in with Chrome: $1"
@@ -244,7 +248,8 @@ update() {
   LIMIT=60 on 'cat > /root/outside; bash /root/outside' <<'END'
 ip netns add outside; ip link add out0 type veth peer name in0 netns outside
 ip addr add 10.99.0.1/24 dev out0; ip link set out0 up
-ip -n outside addr add 10.99.0.2/24 dev in0; ip -n outside link set in0 up; ip -n outside link set lo up; ip -n outside route add default via 10.99.0.1
+ip -n outside addr add 10.99.0.2/24 dev in0; ip -n outside addr add 9.9.9.9/32 dev lo; ip route add 9.9.9.9 via 10.99.0.2 table 99; ip rule add to 9.9.9.9 table 99
+ip -n outside link set in0 up; ip -n outside link set lo up; ip -n outside route add default via 10.99.0.1
 echo 'import socketserver as s; s.ThreadingTCPServer(("", 25), s.BaseRequestHandler).serve_forever()' > /root/mail.py
 ip netns exec outside setsid python3 /root/mail.py > /dev/null 2>&1 < /dev/null &
 END
@@ -276,6 +281,12 @@ END
   ok "a new container runs"
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi
 
+  if [ -z "${NO_SSH:-}" ]; then
+    copy "$HERE/test-pool.py" /root/test-pool.py
+    LIMIT=2400 on "python3 -I /root/test-pool.py container.tar.gz '$PASSWORD' 9.9.9.9 10.99.0.2 2022" || fail "tokens for one pool"
+    until_ok 60 "the port of a pool is open to the outside" pool_port
+  fi
+
   if [ -n "${BROWSER:-}" ]; then
     signing_in stay
     check "only root reads the devices that are signed in" on '[ "$(stat -c "%a %U" /etc/timely/sessions.json)" = "600 root" ]'
@@ -284,7 +295,7 @@ END
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
   until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
-  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; fi
+  if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; until_ok 600 "and through the port of the pool" pool_port; fi
   until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
   if [ -n "${BROWSER:-}" ]; then
     signing_in stayed

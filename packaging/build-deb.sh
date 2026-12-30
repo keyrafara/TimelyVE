@@ -33,6 +33,18 @@ timelyve (${VERSION}) trixie; urgency=medium
     Passwords that exist already keep working.
   * A new user and a new API token ask for the password again when the last
     login is more than 12 hours ago, also on another host of the cluster.
+  * A permission on a resource pool, such as /pool/shop with PVEPoolAdmin, is
+    enough to create, copy, restore, change and remove guests in that pool, for
+    users and for API tokens. New guests are in the pool at once.
+  * Resource pools can have limits for CPU, RAM and disk, storages and networks
+    of their own, and private networks: guests there reach each other and the
+    internet, not other pools, the host or its network.
+  * Roles with privileges that you choose, and API tokens that have only their
+    own permissions. The roles that exist work as before.
+  * Datacenter > API lists all routes with their parameters and the privilege
+    that each one needs.
+  * For other programs: ports to guests of a private network, a ticket that
+    opens a console once, and another password or SSH keys for a container.
 
   * Timely Cloud is gone: the servers of customers that a website made on this
     host, its token and its settings. A host that has customers or servers of a
