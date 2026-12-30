@@ -1,7 +1,7 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230b";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261230b";
-import { renderShellPane } from "./console.js?v=20261230b";
-import { renderNasView } from "./nas.js?v=20261230b";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230c";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261230c";
+import { renderShellPane } from "./console.js?v=20261230c";
+import { renderNasView } from "./nas.js?v=20261230c";
 
 // What TimelyVE does for guests on a bridge, or why it does nothing.
 const GUEST_SERVICE = {

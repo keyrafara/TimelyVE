@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261230b";
-import { showLanguage } from "./i18n.js?v=20261230b";
+import { showToast } from "./components.js?v=20261230c";
+import { showLanguage } from "./i18n.js?v=20261230c";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -629,7 +629,8 @@ export function openTimelyDialog({ title = "Confirm", message = "", mode = "conf
       else finish(true);
     };
     const onCancel = () => finish(asks ? null : false);
-    const onClose = () => finish(asks ? null : false);
+    // It says so late: this may be about the question before, in the same window.
+    const onClose = () => { if (!dlg.open) finish(asks ? null : false); };
     $("#timely-dialog-form")?.addEventListener("submit", onSubmit);
     inp?.addEventListener("input", onInput);
     cancelBtn?.addEventListener("click", onCancel);

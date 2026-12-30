@@ -2407,11 +2407,11 @@ async fn ws_vnc_proxy(
     if !is_same_origin_ws(&headers) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Cross-origin WebSocket rejected" }))).into_response();
     }
+    let signed_out = state.auth.watch(cookie_token(&headers).as_deref()).await;
     let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Console").await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let signed_out = state.auth.watch(device_of(&state, &headers).await.as_ref());
     let wants_binary = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
@@ -2458,7 +2458,7 @@ async fn ws_vnc_proxy(
     }
 }
 
-async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16, mut signed_out: SignedOut) {
+async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16, signed_out: SignedOut) {
     let Ok(mut child) = tokio::process::Command::new("ssh")
         .args([
             "-o", "BatchMode=yes",
@@ -2500,7 +2500,7 @@ async fn handle_vnc_peer_socket(ws: WebSocket, host: String, vnc_port: u16, mut 
     let _ = child.kill().await;
 }
 
-async fn handle_vnc_socket(ws: WebSocket, vnc_port: u16, mut signed_out: SignedOut) {
+async fn handle_vnc_socket(ws: WebSocket, vnc_port: u16, signed_out: SignedOut) {
     let Ok(tcp) = TcpStream::connect(("127.0.0.1", vnc_port)).await else { return };
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -2535,6 +2535,7 @@ async fn ws_shell(
     if !is_same_origin_ws(&headers) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Cross-origin WebSocket rejected" }))).into_response();
     }
+    let signed_out = state.auth.watch(cookie_token(&headers).as_deref()).await;
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let target = q.target.unwrap_or_else(|| "host".into());
     if let Some(peer_rest) = target.strip_prefix("peer:") {
@@ -2570,7 +2571,6 @@ async fn ws_shell(
     } else if let Err(e) = require_recent_password(&state, &headers).await {
         return e.into_response();
     }
-    let signed_out = state.auth.watch(device_of(&state, &headers).await.as_ref());
     let (cols, rows) = console_size(q.cols.unwrap_or(100), q.rows.unwrap_or(28));
     ws.on_upgrade(move |socket| handle_shell_socket(socket, target, cols, rows, info.username.clone(), signed_out)).into_response()
 }
@@ -2992,7 +2992,7 @@ impl Drop for OwnerAttached {
     }
 }
 
-async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String, mut signed_out: SignedOut) {
+async fn handle_shell_socket(ws: WebSocket, target: String, cols: u16, rows: u16, viewer: String, signed_out: SignedOut) {
     let serial_vm = match target.strip_prefix("serial:").map(str::parse::<u32>) {
         Some(Ok(id)) => Some(id),
         Some(Err(_)) => return,
@@ -5547,20 +5547,19 @@ async fn api_update_user(
     if !info.is_admin() && !is_self_update {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required" }))).into_response();
     }
+    let mut just_entered = false;
     if !info.is_admin() && (req.password.as_deref().is_some_and(|p| !p.is_empty()) || req.enable_totp.is_some()) {
         let cur = req.current_password.as_deref().unwrap_or("");
         if cur.is_empty() || !timely_core::auth::verify_local_user_password(&username, cur) {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "Current password verification required for self-update" }))).into_response();
         }
+        just_entered = true;
     }
     let new_password = req.password.as_deref().is_some_and(|p| !p.is_empty());
-    if new_password {
+    if new_password && !just_entered {
         if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     }
-    // The panel sends the role along, also when it stays the same.
     let old_role = list_users().into_iter().find(|u| u.username == username).map(|u| u.role);
-    let role_changes = req.role.is_some() && req.role != old_role;
-    let all_out = req.enabled == Some(false) || role_changes;
     let changed = if new_password {
         state.auth.change_password(&username, cookie_token(&headers).as_deref(), || update_user(&username, req)).await
     } else {
@@ -5568,7 +5567,8 @@ async fn api_update_user(
     };
     match changed {
         Ok((user, totp_secret, recovery_codes)) => {
-            if all_out {
+            // The panel sends the role along, also when it stays the same.
+            if !user.enabled || old_role.is_some_and(|old| old != user.role) {
                 state.auth.sign_out_user(&username).await;
             }
             state.tasks.record_instant("user-update", &user.username, &Ok(())).await;

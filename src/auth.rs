@@ -1163,31 +1163,34 @@ pub struct TfaPending {
 #[derive(Clone)]
 pub struct AuthStore {
     devices: Arc<RwLock<Devices>>,
-    signed_out: tokio::sync::broadcast::Sender<String>,
+    consoles: OpenConsoles,
     oidc_states: Arc<RwLock<HashMap<String, OidcPending>>>,
     webauthn_challenges: Arc<RwLock<HashMap<String, (String, u64)>>>,
     tfa_tickets: Arc<RwLock<HashMap<String, TfaPending>>>,
 }
 
-/// Says when a device is signed out by somebody.
+/// The open consoles, each with the device it was opened on. That device stays
+/// here when its login is over, so that it can still be signed out.
+type OpenConsoles = Arc<Mutex<HashMap<String, (Device, Arc<tokio::sync::Notify>)>>>;
+
+/// Says when the device of a console is signed out by somebody.
 pub struct SignedOut {
-    key: Option<String>,
-    gone: tokio::sync::broadcast::Receiver<String>,
+    id: String,
+    ended: Arc<tokio::sync::Notify>,
+    consoles: OpenConsoles,
 }
 
 impl SignedOut {
     /// Never ends without a device, or when its time is over: who works in a
     /// console may finish.
-    pub async fn wait(&mut self) {
-        use tokio::sync::broadcast::error::RecvError;
-        while let Some(key) = &self.key {
-            match self.gone.recv().await {
-                Ok(gone) if gone == *key => return,
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-        std::future::pending().await
+    pub async fn wait(&self) {
+        self.ended.notified().await;
+    }
+}
+
+impl Drop for SignedOut {
+    fn drop(&mut self) {
+        self.consoles.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 
@@ -1215,7 +1218,7 @@ impl AuthStore {
         let _ = fs::remove_file(crate::devices::OLD_FILE);
         Self {
             devices: Arc::new(RwLock::new(Devices::load(Path::new(crate::devices::FILE), unix_now()))),
-            signed_out: tokio::sync::broadcast::channel(64).0,
+            consoles: OpenConsoles::default(),
             oidc_states: Arc::new(RwLock::new(HashMap::new())),
             webauthn_challenges: Arc::new(RwLock::new(HashMap::new())),
             tfa_tickets: Arc::new(RwLock::new(HashMap::new())),
@@ -1572,17 +1575,17 @@ impl AuthStore {
     }
 
     async fn sign_out(&self, which: impl Fn(&Device) -> bool) -> usize {
-        let gone = self.devices.write().await.sign_out(unix_now(), which);
-        self.tell_signed_out(gone)
+        let count = self.devices.write().await.sign_out(unix_now(), &which);
+        self.end_consoles(which);
+        count
     }
 
-    fn tell_signed_out(&self, keys: Vec<String>) -> usize {
-        let count = keys.len();
-        for key in keys {
-            // An error says that no console is open.
-            let _ = self.signed_out.send(key);
+    fn end_consoles(&self, which: impl Fn(&Device) -> bool) {
+        for (device, ended) in self.consoles.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            if which(device) {
+                ended.notify_one();
+            }
         }
-        count
     }
 
     /// One of the own devices.
@@ -1595,8 +1598,9 @@ impl AuthStore {
         self.sign_out(|d| d.same_person(asks) && (this_too || d.key() != asks.key())).await
     }
 
+    /// A user of this host, not somebody of the same name in a realm.
     pub async fn sign_out_user(&self, username: &str) {
-        self.sign_out(|d| d.username == username).await;
+        self.sign_out(|d| !d.external && d.username == username).await;
     }
 
     pub async fn sign_out_realm(&self, realm: &str) {
@@ -1619,15 +1623,24 @@ impl AuthStore {
         let mut devices = self.devices.write().await;
         let changed = change()?;
         let credential = credential_of(username, "", false).unwrap_or_default();
-        let gone = devices.password_changed(username, token, &credential, unix_now());
+        devices.password_changed(username, token, &credential, unix_now());
         drop(devices);
-        self.tell_signed_out(gone);
+        self.end_consoles(crate::devices::others_of(username, token));
         Ok(changed)
     }
 
-    /// For what stays open for long, such as a console.
-    pub fn watch(&self, device: Option<&Device>) -> SignedOut {
-        SignedOut { key: device.map(|d| d.key().to_string()), gone: self.signed_out.subscribe() }
+    /// For a console. Comes before the check who asks: a device that is signed
+    /// out in between is then refused, or its console ends.
+    pub async fn watch(&self, token: Option<&str>) -> SignedOut {
+        let watch = SignedOut { id: random_hex(8), ended: Arc::default(), consoles: self.consoles.clone() };
+        if let Some(token) = token {
+            // Held until it is noted, so that no sign-out comes in between.
+            let devices = self.devices.read().await;
+            if let Some(device) = devices.find(token, unix_now(), |d| credential_of(&d.username, &d.realm, d.external)) {
+                self.consoles.lock().unwrap_or_else(|e| e.into_inner()).insert(watch.id.clone(), (device, watch.ended.clone()));
+            }
+        }
+        watch
     }
 
     async fn validate_session(&self, token: &str) -> Option<SessionInfo> {

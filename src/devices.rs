@@ -141,7 +141,8 @@ impl Devices {
         // A damaged file means that everybody signs in again, nothing more.
         let list: Vec<Device> = std::fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
         let all = list.into_iter().filter(|d| !d.is_over(now)).map(|d| (d.token_hash.clone(), d)).collect();
-        Self { path: path.to_path_buf(), all, saved_at: now }
+        // The first use is written down at once: a host may never run for an hour.
+        Self { path: path.to_path_buf(), all, saved_at: 0 }
     }
 
     fn save(&mut self, now: u64) {
@@ -242,11 +243,12 @@ impl Devices {
             .collect()
     }
 
-    /// Takes away the devices that `which` picks. Returns their keys.
-    pub fn sign_out(&mut self, now: u64, which: impl Fn(&Device) -> bool) -> Vec<String> {
-        let gone: Vec<String> = self.all.values().filter(|d| which(d)).map(|d| d.token_hash.clone()).collect();
-        if !gone.is_empty() {
-            self.all.retain(|key, _| !gone.contains(key));
+    /// Takes away the devices that `which` picks. Says how many.
+    pub fn sign_out(&mut self, now: u64, which: impl Fn(&Device) -> bool) -> usize {
+        let before = self.all.len();
+        self.all.retain(|_, d| !which(d));
+        let gone = before - self.all.len();
+        if gone > 0 {
             self.save(now);
         }
         gone
@@ -254,19 +256,21 @@ impl Devices {
 
     /// After a new password of a user: all others are signed out, the device
     /// that changed it stays.
-    pub fn password_changed(&mut self, username: &str, token: Option<&str>, credential: &str, now: u64) -> Vec<String> {
-        let own = token.map(hash_secret_sha256);
-        let concerns = |d: &Device| !d.external && d.username == username;
-        if let (Some(token), Some(key)) = (token, &own) {
-            if let Some(d) = self.all.get_mut(key) {
-                if concerns(d) {
-                    d.proof = proof(token, credential);
-                    self.save(now);
-                }
+    pub fn password_changed(&mut self, username: &str, token: Option<&str>, credential: &str, now: u64) -> usize {
+        if let Some(token) = token {
+            if let Some(d) = self.all.get_mut(&hash_secret_sha256(token)).filter(|d| !d.external && d.username == username) {
+                d.proof = proof(token, credential);
+                self.save(now);
             }
         }
-        self.sign_out(now, |d| concerns(d) && own.as_deref() != Some(d.key()))
+        self.sign_out(now, others_of(username, token))
     }
+}
+
+/// The devices of a user of this host, without the one with `token`.
+pub fn others_of<'a>(username: &'a str, token: Option<&str>) -> impl Fn(&Device) -> bool + 'a {
+    let own = token.map(hash_secret_sha256);
+    move |d| !d.external && d.username == username && own.as_deref() != Some(d.key())
 }
 
 #[cfg(test)]
@@ -359,6 +363,18 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_runs_shortly_every_day_keeps_its_logins() {
+        let dir = Dir::new();
+        let token = Devices::load(&dir.file(), START).add(login("root", true), "a", START);
+        for day in 1..=20 {
+            let now = START + day * DAY;
+            let mut all = Devices::load(&dir.file(), now);
+            let key = all.find(&token, now, pw("a")).unwrap_or_else(|| panic!("day {day}")).key().to_string();
+            all.used(&key, now);
+        }
+    }
+
+    #[test]
     fn a_new_password_signs_out_all_others() {
         let dir = Dir::new();
         let mut all = Devices::load(&dir.file(), START);
@@ -369,13 +385,13 @@ mod tests {
         // Changed behind the back of the panel: nobody is in any more.
         assert!(all.find(&here, START, pw("new")).is_none());
 
-        assert_eq!(all.password_changed("alice", Some(&here), "new", START).len(), 1);
+        assert_eq!(all.password_changed("alice", Some(&here), "new", START), 1);
         assert!(all.find(&here, START, pw("new")).is_some());
         assert!(all.find(&phone, START, pw("new")).is_none() && all.find(&phone, START, pw("old")).is_none());
         assert!(all.find(&bob, START, pw("old")).is_some() && all.find(&other_alice, START, pw("corp")).is_some());
 
         // An administrator changes it for somebody: all of them, not the own one.
-        assert_eq!(all.password_changed("alice", Some(&bob), "newer", START).len(), 1);
+        assert_eq!(all.password_changed("alice", Some(&bob), "newer", START), 1);
         assert!(all.find(&here, START, pw("newer")).is_none() && all.find(&bob, START, pw("old")).is_some());
         assert!(Devices::load(&dir.file(), START).find(&bob, START, |_| None).is_none());
     }
@@ -392,7 +408,7 @@ mod tests {
         assert_eq!(list.iter().map(|d| d.current).collect::<Vec<_>>(), [true, false]);
         assert!(!serde_json::to_string(&list).unwrap().contains(me.key()));
 
-        assert_eq!(all.sign_out(START, |d| d.same_person(&me) && d.id == list[1].id).len(), 1);
+        assert_eq!(all.sign_out(START, |d| d.same_person(&me) && d.id == list[1].id), 1);
         assert_eq!(all.list(&me, START + 9).len(), 1);
         assert_eq!(all.all.len(), 2);
     }

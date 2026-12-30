@@ -1,5 +1,5 @@
 // The devices of the user who is signed in: see them, and sign them out.
-import { $, api, esc, formatDateTime, uiConfirm } from "./core.js?v=20261230b";
+import { $, api, esc, formatDateTime, uiConfirm } from "./core.js?v=20261230c";
 
 const PHONES = ["iPhone", "Android"];
 
@@ -30,13 +30,15 @@ async function show() {
 async function tried(run) {
   const error = $("#devices-error");
   error.hidden = true;
-  try {
-    await run();
-    await show();
-  } catch (err) {
-    if (err.message === "AUTH_REQUIRED") { $("#devices-modal").close(); return; }
-    error.textContent = err.message;
-    error.hidden = false;
+  // The list is read again in any case: it may be why it went wrong.
+  for (const step of [run, show]) {
+    try {
+      await step();
+    } catch (err) {
+      if (err.message === "AUTH_REQUIRED") { $("#devices-modal").close(); return; }
+      error.textContent = err.message;
+      error.hidden = false;
+    }
   }
 }
 
