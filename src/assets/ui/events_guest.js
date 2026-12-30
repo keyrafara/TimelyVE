@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230j";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230j";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230k";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230k";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -626,6 +626,7 @@ export async function handleGuestSubmit(e, formId, ctx) {
           target_name: nameRaw || null,
           bridge: brRaw || null,
           disk_gb: diskRaw ? Number(diskRaw) : null,
+          speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0),
           force: fd.get("force") === "1",
         });
         flash(res.message || res.restored || "Backup restored.");
@@ -1068,9 +1069,10 @@ export async function handleGuestSubmit(e, formId, ctx) {
       try {
         const path = kind === "vm" ? `/vms/${src}/migrate` : `/containers/${encodeURIComponent(src)}/migrate`;
         flash(`Migrating ${kind.toUpperCase()} ${src}${srcNode ? ` (${srcNode} -> ${target})` : ` -> ${target}`}...`);
+        const body = { target_node: target, online, speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0) };
         const res = srcNode && srcNode !== localHost
-          ? await api("/cluster/proxy", "POST", { node: srcNode, method: "POST", path: `/api/v1${path}`, body: { target_node: target, online } })
-          : await api(path, "POST", { target_node: target, online });
+          ? await api("/cluster/proxy", "POST", { node: srcNode, method: "POST", path: `/api/v1${path}`, body })
+          : await api(path, "POST", body);
         $("#migrate-modal")?.close();
         flash(res.message || "Migration initiated.");
         await refreshAll();

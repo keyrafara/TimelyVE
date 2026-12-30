@@ -380,6 +380,7 @@
     {"name":"bridge","in":"body","type":"string"},
     {"name":"disk_gb","in":"body","type":"integer"},
     {"name":"force","in":"body","type":"boolean"},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","text":"MB/s, 0 for that of the host."},
     {"name":"pool","in":"body","type":"string","text":"The resource pool for a new guest."}
   ],
   "POST /backups/{name}/sync": [
@@ -496,7 +497,8 @@
     {"name":"name","in":"path","type":"string","required":true},
     {"name":"storage","in":"query","type":"string"},
     {"name":"compression","in":"query","type":"string"},
-    {"name":"mode","in":"query","type":"string"}
+    {"name":"mode","in":"query","type":"string"},
+    {"name":"speed_limit_mbps","in":"query","type":"integer","text":"MB/s, 0 for that of the host."}
   ],
   "POST /containers/{name}/clone": [
     {"name":"name","in":"path","type":"string","required":true},
@@ -517,7 +519,8 @@
   "POST /containers/{name}/migrate": [
     {"name":"name","in":"path","type":"string","required":true},
     {"name":"target_node","in":"body","type":"string","required":true},
-    {"name":"online","in":"body","type":"boolean"}
+    {"name":"online","in":"body","type":"boolean"},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","text":"MB/s, 0 for that of the host."}
   ],
   "POST /containers/{name}/move-volume": [
     {"name":"name","in":"path","type":"string","required":true},
@@ -817,6 +820,7 @@
     {"name":"keep_yearly","in":"body","type":"integer"},
     {"name":"mode","in":"body","type":"string"},
     {"name":"start_time","in":"body","type":"string"},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","text":"MB/s for this job, 0 for that of the host."},
     {"name":"enabled","in":"body","type":"boolean"}
   ],
   "POST /schedules/{id}/run": [
@@ -998,7 +1002,8 @@
     {"name":"id","in":"path","type":"integer","required":true},
     {"name":"storage","in":"query","type":"string"},
     {"name":"compression","in":"query","type":"string"},
-    {"name":"mode","in":"query","type":"string"}
+    {"name":"mode","in":"query","type":"string"},
+    {"name":"speed_limit_mbps","in":"query","type":"integer","text":"MB/s, 0 for that of the host."}
   ],
   "POST /vms/{id}/cdrom": [
     {"name":"id","in":"path","type":"integer","required":true},
@@ -1053,7 +1058,8 @@
   "POST /vms/{id}/migrate": [
     {"name":"id","in":"path","type":"integer","required":true},
     {"name":"target_node","in":"body","type":"string","required":true},
-    {"name":"online","in":"body","type":"boolean"}
+    {"name":"online","in":"body","type":"boolean"},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","text":"MB/s, 0 for that of the host."}
   ],
   "POST /vms/{id}/monitor": [
     {"name":"id","in":"path","type":"integer","required":true},
@@ -1177,7 +1183,8 @@
     {"name":"mac_prefix","in":"body","type":"string"},
     {"name":"max_workers","in":"body","type":"integer"},
     {"name":"next_id_min","in":"body","type":"integer"},
-    {"name":"next_id_max","in":"body","type":"integer"}
+    {"name":"next_id_max","in":"body","type":"integer"},
+    {"name":"speed_limit_mbps","in":"body","type":"integer","text":"For each backup, restore or move on this host, 0 for none."}
   ],
   "PUT /firewall/guest-options": [
     {"name":"scope","in":"query","type":"string","required":true},

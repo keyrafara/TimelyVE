@@ -829,8 +829,8 @@ async fn replicate(job: &ReplicationJob, now: u64, only_job: bool) -> Result<(),
     run(format!("zfs snapshot '{}@{new}'", job.dataset)).await?;
     let from = base.map(|b| format!("-i '@{b}' ")).unwrap_or_default();
     let sent = run(format!(
-        "zfs send {from}'{}@{new}' | ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -- '{}' zfs recv -F '{}'",
-        job.dataset, job.target_host, job.target_dataset
+        "zfs send {from}'{}@{new}' | {}ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -- '{}' zfs recv -F '{}'",
+        job.dataset, crate::speed::now().pipe(), job.target_host, job.target_dataset
     ))
     .await;
     if sent.is_err() {

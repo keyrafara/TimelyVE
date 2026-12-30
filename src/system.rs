@@ -1585,7 +1585,12 @@ pub struct DatacenterOptions {
     pub next_id_min: u32,
     #[serde(default = "default_dc_id_max")]
     pub next_id_max: u32,
+    /// For each backup, restore or move on this host, 0 for none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed_limit_mbps: u64,
 }
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
 
 fn default_dc_keyboard() -> String { "en-us".into() }
 fn default_dc_lang() -> String { "en".into() }
@@ -1608,6 +1613,7 @@ impl Default for DatacenterOptions {
             max_workers: default_dc_workers(),
             next_id_min: default_dc_id_min(),
             next_id_max: default_dc_id_max(),
+            speed_limit_mbps: 0,
         }
     }
 }
@@ -1649,6 +1655,7 @@ pub fn validate_datacenter_options(mut opts: DatacenterOptions) -> Result<Datace
         "insecure" => "insecure".into(),
         _ => return Err("Migration type must be secure or insecure".into()),
     };
+    crate::speed::check(opts.speed_limit_mbps)?;
     let mn = opts.migration_network.trim().to_string();
     if !mn.is_empty() {
         let Some((ip_s, pfx_s)) = mn.split_once('/') else {

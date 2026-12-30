@@ -42,6 +42,7 @@ pub mod shared_files;
 pub mod smb;
 pub mod state;
 pub mod storage;
+pub mod speed;
 pub mod storage_pools;
 pub mod system;
 pub mod tasks;

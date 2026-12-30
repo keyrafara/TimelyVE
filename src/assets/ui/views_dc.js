@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230j";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230j";
-import { renderPools, renderRoles } from "./access.js?v=20261230j";
-import { renderApiDoc } from "./api_doc.js?v=20261230j";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230k";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230k";
+import { renderPools, renderRoles } from "./access.js?v=20261230k";
+import { renderApiDoc } from "./api_doc.js?v=20261230k";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -20,13 +20,16 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>Max Workers</label><input name="max_workers" type="number" min="1" max="32" value="${o.max_workers || 4}" style="width:82px;" /></div>
           <div class="field-group" style="margin:0;"><label>Next-ID Min</label><input name="next_id_min" type="number" min="100" max="999999" value="${o.next_id_min || 100}" style="width:94px;" /></div>
           <div class="field-group" style="margin:0;"><label>Next-ID Max</label><input name="next_id_max" type="number" min="100" max="999999" value="${o.next_id_max || 999999}" style="width:104px;" /></div>
+          <div class="field-group" style="margin:0;"><label>Speed limit (MB/s, 0 = none)</label><input name="speed_limit_mbps" type="number" min="0" max="100000" value="${o.speed_limit_mbps || 0}" style="width:94px;" /></div>
           <button type="submit" class="btn-primary">Save Options</button>
         </form>
+        <p class="helper-text">The speed limit is for each backup, restore, replication and move of a guest on this host. Two at the same time have it each. A single job can have a lower one.</p>
         <div class="table-wrap" style="margin-top:12px;"><table class="kv-table"><tbody>
           <tr><td>Console / Keyboard / Language</td><td><code>${esc(o.console)}</code> · <code>${esc(o.keyboard)}</code> · <code>${esc(o.language)}</code></td></tr>
           <tr><td>Migration</td><td><code>${esc(o.migration_type)}</code>${o.migration_network ? ` via <code>${esc(o.migration_network)}</code>` : " (default cluster network)"}</td></tr>
           <tr><td>Generated MAC Prefix</td><td><code>${esc(o.mac_prefix)}:XX:XX:XX</code></td></tr>
           <tr><td>Next Guest ID Range</td><td><code>${o.next_id_min} .. ${o.next_id_max}</code> · Max Workers: <code>${o.max_workers}</code></td></tr>
+          <tr><td>Speed limit</td><td>${o.speed_limit_mbps ? `<code>${o.speed_limit_mbps} MB/s</code>` : "none"}</td></tr>
         </tbody></table></div></section>`;
     } else if (state.tab === "summary") {
       const onlinePeers = (state.clusterPeers || []).filter((p) => p.online && p.telemetry);
@@ -347,6 +350,7 @@ export function renderDatacenterView(t, host, toolbar) {
             <div class="field-group" style="margin:0;"><label>Compression</label><select name="compression"><option value="zstd">zstd</option><option value="gzip">gzip</option></select></div>
             <div class="field-group" style="margin:0;"><label>Mode</label><select name="mode"><option value="snapshot">Snapshot</option><option value="suspend">Suspend</option><option value="stop">Stop</option></select></div>
             <div class="field-group" style="margin:0;"><label>Start Time</label><input name="start_time" placeholder="02:00" style="width:76px;" /></div>
+            <div class="field-group" style="margin:0;"><label>Speed limit (MB/s, 0 = none)</label><input name="speed_limit_mbps" type="number" min="0" max="100000" value="0" style="width:94px;" /></div>
             <div class="field-group" style="margin:0;"><label>Interval</label><select name="interval_hours"><option value="1">Hourly (1h)</option><option value="6">Every 6h</option><option value="24" selected>Daily (24h)</option><option value="168">Weekly (7d)</option></select></div>
             <div class="field-group" style="margin:0;"><label>Keep Last</label><input name="keep_last" type="number" min="1" max="100" value="5" style="width:72px;" /></div>
             <div class="field-group" style="margin:0;"><label>Daily</label><input name="keep_daily" type="number" min="0" max="365" value="0" style="width:68px;" /></div>
@@ -356,7 +360,7 @@ export function renderDatacenterView(t, host, toolbar) {
             <button type="submit" class="btn-primary">Add Schedule</button>
           </form>
           <div class="table-wrap"><table><thead><tr><th>ID</th><th>Node / Target</th><th>Pool / Comp / Mode</th><th>Schedule</th><th>Retention (GFS)</th><th>Last Result</th><th>Actions</th></tr></thead>
-          <tbody>${state.schedules.map((s) => `<tr><td>${s.id}</td><td><code>${esc(s.node || "all")}</code> · ${esc(s.selection_mode || "include")}: ${s.pool ? `pool ${esc(s.pool)}` : (s.vmid ? `VM ${s.vmid}` : (s.ct_name ? `CT ${esc(s.ct_name)}` : esc(s.target_type || "all")))}</td><td><code>${esc(s.target_storage || "local")}</code> (${esc(s.compression || "zstd")}, ${esc(s.mode || "snapshot")})</td><td>Every ${s.interval_hours}h${s.start_time ? ` @ ${esc(s.start_time)}` : ""}</td><td>last=${s.keep_last || 5}${s.keep_daily ? ` d=${s.keep_daily}` : ""}${s.keep_weekly ? ` w=${s.keep_weekly}` : ""}${s.keep_monthly ? ` m=${s.keep_monthly}` : ""}${s.keep_yearly ? ` y=${s.keep_yearly}` : ""}</td><td>${s.last_status === "failed" ? `<span class="status-tag status-stopped">failed</span> ${s.last_attempt ? formatTime(s.last_attempt) : ""}<br><span class="helper-text">${esc(s.last_error || "")}</span>` : (s.last_status === "ok" ? `<span class="status-tag status-running">ok</span> ${formatTime(s.last_success || s.last_run)}${(s.last_created || []).length ? `<br><span class="helper-text">${esc(s.last_created.join(", "))}</span>` : ""}` : (s.last_run ? formatTime(s.last_run) : "Pending"))}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-sched-run="${s.id}">Run Now</button><button type="button" class="btn-danger btn-xs" data-sched-del="${s.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="7">No backup schedules configured.</td></tr>`}</tbody></table></div>
+          <tbody>${state.schedules.map((s) => `<tr><td>${s.id}</td><td><code>${esc(s.node || "all")}</code> · ${esc(s.selection_mode || "include")}: ${s.pool ? `pool ${esc(s.pool)}` : (s.vmid ? `VM ${s.vmid}` : (s.ct_name ? `CT ${esc(s.ct_name)}` : esc(s.target_type || "all")))}</td><td><code>${esc(s.target_storage || "local")}</code> (${esc(s.compression || "zstd")}, ${esc(s.mode || "snapshot")})</td><td>Every ${s.interval_hours}h${s.start_time ? ` @ ${esc(s.start_time)}` : ""}${s.speed_limit_mbps ? `<br><code>${s.speed_limit_mbps} MB/s</code>` : ""}</td><td>last=${s.keep_last || 5}${s.keep_daily ? ` d=${s.keep_daily}` : ""}${s.keep_weekly ? ` w=${s.keep_weekly}` : ""}${s.keep_monthly ? ` m=${s.keep_monthly}` : ""}${s.keep_yearly ? ` y=${s.keep_yearly}` : ""}</td><td>${s.last_status === "failed" ? `<span class="status-tag status-stopped">failed</span> ${s.last_attempt ? formatTime(s.last_attempt) : ""}<br><span class="helper-text">${esc(s.last_error || "")}</span>` : (s.last_status === "ok" ? `<span class="status-tag status-running">ok</span> ${formatTime(s.last_success || s.last_run)}${(s.last_created || []).length ? `<br><span class="helper-text">${esc(s.last_created.join(", "))}</span>` : ""}` : (s.last_run ? formatTime(s.last_run) : "Pending"))}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-sched-run="${s.id}">Run Now</button><button type="button" class="btn-danger btn-xs" data-sched-del="${s.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="7">No backup schedules configured.</td></tr>`}</tbody></table></div>
         </section>
         <section class="panel">
           <div class="panel-head"><h2>GFS Prune Simulator</h2><span class="helper-text" style="margin:0;">Preview which backups are kept vs pruned</span></div>

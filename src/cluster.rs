@@ -1453,6 +1453,8 @@ async fn require_free_on_target(host: &str, node: &str, id: Option<u32>, paths: 
 async fn copy_to_node(program: &str, args: &[&str], from: &str, host: &str, to: &str) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args);
+    let limit = crate::speed::now();
+    cmd.args(if program == "rsync" { limit.rsync() } else { limit.scp() });
     if program == "rsync" {
         cmd.args(["-e", "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"]);
     } else {
@@ -1900,8 +1902,6 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         }
     }
 
-    let mut theirs: Vec<String> = vec![format!("/var/lib/timely/vms/{vmid}.json")];
-    // A volume of a block storage has to exist there; all others must not.
     if online {
         if let Some(machine) = running_machine(vmid).await {
             // A node with an earlier version does not know the question.
@@ -1911,6 +1911,8 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             }
         }
     }
+    let mut theirs: Vec<String> = vec![format!("/var/lib/timely/vms/{vmid}.json")];
+    // A volume of a block storage has to exist there; all others must not.
     theirs.extend(disk_transfers.iter().filter(|(_, dst, shared, _)| !shared && (!dst.starts_with("/dev/") || dst.starts_with("/dev/zvol/"))).map(|(_, dst, _, _)| dst.clone()));
     require_free_on_target(&host, target_node, Some(vmid), &theirs).await?;
     let bridges = crate::kvm::vm_bridges(&vm_config);
@@ -1938,8 +1940,6 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     }
 }
 
-/// Why a VM did not move, and whether nothing of it is left on the other node.
-struct Stopped {
 /// The exact machine type a VM was started with.
 async fn running_machine(vmid: u32) -> Option<String> {
     #[cfg(unix)]
@@ -1955,6 +1955,8 @@ async fn running_machine(vmid: u32) -> Option<String> {
     }
 }
 
+/// Why a VM did not move, and whether nothing of it is left on the other node.
+struct Stopped {
     why: String,
     clean: bool,
 }
@@ -2197,10 +2199,12 @@ async fn move_vm_files(
                 return Err(Stopped::from(format!("VM {vmid} QMP unavailable for live migration: {e}")));
             }
         };
+        let limit = crate::speed::now();
         if has_local_blk {
             for drv in &local_drive_ids {
                 let mirror_cmd = format!(
-                    "{{\"execute\":\"drive-mirror\",\"arguments\":{{\"device\":\"{drv}\",\"target\":\"nbd:127.0.0.1:{local_nbd_port}:exportname={drv}\",\"sync\":\"full\",\"format\":\"raw\",\"mode\":\"existing\"}}}}\n"
+                    "{{\"execute\":\"drive-mirror\",\"arguments\":{{\"device\":\"{drv}\",\"target\":\"nbd:127.0.0.1:{local_nbd_port}:exportname={drv}\",\"sync\":\"full\",\"format\":\"raw\",\"mode\":\"existing\",\"speed\":{}}}}}\n",
+                    limit.0
                 );
                 if reader.get_mut().write_all(mirror_cmd.as_bytes()).await.is_err()
                     || crate::kvm::qmp_read_reply(&mut reader, std::time::Duration::from_secs(5)).await.is_err()
@@ -2213,7 +2217,10 @@ async fn move_vm_files(
                 }
             }
             let mut mirror_ready = false;
-            for _ in 0..600 {
+            let mut copied = 0;
+            let mut moved = tokio::time::Instant::now();
+            // A large disk takes its time; only one that stands still is given up.
+            while moved.elapsed() < std::time::Duration::from_secs(300) {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 if reader.get_mut().write_all(b"{\"execute\":\"query-block-jobs\"}\n").await.is_err() {
                     break;
@@ -2226,6 +2233,10 @@ async fn move_vm_files(
                                 && j.get("ready").and_then(|r| r.as_bool()) == Some(true)
                         })
                     });
+                    let sum: u64 = jobs.iter().filter_map(|j| j["offset"].as_u64()).sum();
+                    if sum > copied {
+                        (copied, moved) = (sum, tokio::time::Instant::now());
+                    }
                     if all_ready {
                         mirror_ready = true;
                         break;
@@ -2250,13 +2261,19 @@ async fn move_vm_files(
             let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate-set-capabilities", "arguments": {
                 "capabilities": [{ "capability": "pause-before-switchover", "state": true }] } })).await;
         }
+        if limit.0 > 0 {
+            let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate-set-parameters", "arguments": { "max-bandwidth": limit.0 } })).await;
+        }
+        // As much again for memory that changes meanwhile.
+        let patience = std::time::Duration::from_secs(600) + 3 * limit.time_for(vm_config.memory_mb << 20);
         going.stage(crate::moving::Stage::Switching)?;
         let began = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate", "arguments": { "uri": qmp_uri } })).await;
         let mut done = false;
         let mut switched = false;
         // Without a new migration the state below is that of an earlier one.
         let mut failure = began.err().map(|e| format!("Live migration did not begin: {e}"));
-        for _ in 0..1200 {
+        let sending = tokio::time::Instant::now();
+        while sending.elapsed() < patience {
             if failure.is_some() {
                 break;
             }
@@ -2345,8 +2362,9 @@ async fn move_vm_files(
                 return Err(Stopped::from(format!("zfs snapshot failed ({snap}): {}", String::from_utf8_lossy(&snap_out.stderr).trim())));
             }
             let send_cmd = format!(
-                "zfs send '{}' | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} zfs recv -F '{}'",
+                "zfs send '{}' | {}ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} zfs recv -F '{}'",
                 snap.replace('\'', "'\\''"),
+                crate::speed::now().pipe(),
                 ds.replace('\'', "'\\''")
             );
             let out = tokio::process::Command::new("bash")
@@ -2400,8 +2418,8 @@ async fn move_vm_files(
                 return Err(Stopped::from(format!("Target block device {dst_p} does not exist on {target_node}; create target LV/volume first")));
             }
             let sh_cmd = format!(
-                "dd if='{}' bs=4M status=none | gzip -1 | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} \"gzip -dc | dd of='{}' bs=4M conv=sparse status=none\"",
-                src_p.display(), esc_dst
+                "dd if='{}' bs=4M status=none | {}gzip -1 | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} \"gzip -dc | dd of='{}' bs=4M conv=sparse status=none\"",
+                src_p.display(), crate::speed::now().pipe(), esc_dst
             );
             let out = match tokio::process::Command::new("bash")
                 .args(["-o", "pipefail", "-c", &sh_cmd])
@@ -2435,7 +2453,10 @@ async fn move_vm_files(
                 "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=5",
                 "-o", "StrictHostKeyChecking=accept-new",
-                &src_p.to_string_lossy(),
+            ])
+            .args(crate::speed::now().scp())
+            .args([
+                &src_p.to_string_lossy() as &str,
                 &format!("root@{host}:{dst_p}"),
             ])
             .output()
