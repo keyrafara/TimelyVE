@@ -206,12 +206,14 @@ impl Rules {
 
     fn of<'a>(&'a self, info: &SessionInfo) -> Vec<&'a AclEntry> {
         let principal = session_acl_principal(info);
-        let member_groups: Vec<String> = if info.external || info.own_permissions {
+        // `Ann` and `ann` are the same for LDAP. Names with a realm are of nobody else.
+        let same = |name: &str| if info.external { name.eq_ignore_ascii_case(&principal) } else { name == principal };
+        let member_groups: Vec<String> = if info.own_permissions {
             Vec::new()
         } else {
-            self.groups.iter().filter(|g| g.members.iter().any(|m| m == &principal)).map(|g| format!("@{}", g.name)).collect()
+            self.groups.iter().filter(|g| g.members.iter().any(|m| same(m))).map(|g| format!("@{}", g.name)).collect()
         };
-        self.acls.iter().filter(|a| a.user == principal || member_groups.contains(&a.user)).collect()
+        self.acls.iter().filter(|a| same(&a.user) || member_groups.contains(&a.user)).collect()
     }
 
     fn allow(&self, info: &SessionInfo, path: &str, ask: Ask) -> bool {

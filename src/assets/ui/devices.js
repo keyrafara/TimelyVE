@@ -1,5 +1,5 @@
 // The devices of the user who is signed in: see them, and sign them out.
-import { $, api, esc, formatDateTime, uiConfirm } from "./core.js?v=20261230i";
+import { $, api, esc, formatDateTime, uiConfirm } from "./core.js?v=20261230j";
 
 const PHONES = ["iPhone", "Android"];
 

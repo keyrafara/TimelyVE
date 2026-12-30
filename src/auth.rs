@@ -244,9 +244,9 @@ fn escape_ldap_dn_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if matches!(c, '\\' | ',' | '+' | '"' | '<' | '>' | ';' | '=' | '#' | '\0' | '(' | ')' | '*') {
-            out.push('\\');
-        }
-        if c != '\n' && c != '\r' && c != '\0' {
+            // The number is right everywhere, a backslash before the sign is not.
+            out.push_str(&format!("\\{:02X}", c as u32));
+        } else if c != '\n' && c != '\r' {
             out.push(c);
         }
     }
@@ -390,7 +390,13 @@ pub fn validate_ca_cert_path(raw: &str) -> Result<String, String> {
     Ok(p.to_string())
 }
 
+/// How `ldapwhoami` and `ldapsearch` reach the server. One that does not answer
+/// must not keep a login waiting.
 fn apply_ldap_tls_env(cmd: &mut std::process::Command, realm: &crate::enterprise::AuthRealm) {
+    cmd.env("LDAPNETWORK_TIMEOUT", "5").env("LDAPTIMEOUT", "10").args(["-o", "nettimeout=5"]);
+    if realm.starttls {
+        cmd.arg("-ZZ");
+    }
     let ca = realm.ca_cert_path.trim();
     if !ca.is_empty() {
         cmd.env("LDAPTLS_CACERT", ca).env("LDAPTLS_REQCERT", "demand");
@@ -452,6 +458,10 @@ pub fn verify_external_realm(username: &str, password: &str, realm_filter: Optio
             let _ = fs::remove_file(&pw_path);
             if let Ok(out) = out {
                 if out.status.success() {
+                    // Disabled here counts as well, whatever the server says.
+                    if load_users().iter().any(|u| !u.enabled && u.username.eq_ignore_ascii_case(username.trim())) {
+                        return None;
+                    }
                     let role = if realm.default_role.is_empty() {
                         "PVEAuditor".to_string()
                     } else {
@@ -459,6 +469,12 @@ pub fn verify_external_realm(username: &str, password: &str, realm_filter: Optio
                     };
                     return Some((role, realm.name));
                 }
+                // 49 is a wrong name or password, which is no news.
+                if out.status.code() != Some(49) {
+                    eprintln!("realm {}: {}", realm.name, String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("no answer"));
+                }
+            } else {
+                eprintln!("realm {}: ldapwhoami is missing. Install ldap-utils", realm.name);
             }
         }
     }
@@ -629,6 +645,8 @@ pub fn sync_realm(
                 .unwrap_or_default();
             let before = merged.len();
             for m in members {
+                // By the name it has when it signs in with the realm.
+                merged.insert(format!("{m}@{}", realm.name));
                 merged.insert(m.clone());
             }
             if merged.len() != before || !existing_groups.iter().any(|g| g.name == *gname) {
@@ -731,14 +749,29 @@ pub fn list_groups() -> Vec<UserGroup> {
         .unwrap_or_default()
 }
 
+/// Somebody who can get permissions: a user of this panel, or `name@realm` for
+/// one who signs in with LDAP or OpenID Connect.
+fn person(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let Some((name, realm)) = raw.rsplit_once('@') else { return sanitize_tag(raw) };
+    if name.is_empty() || name.len() > 128 || name.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '!' | '/' | '"' | '<' | '>')) {
+        return Err(format!("'{name}' is not a name"));
+    }
+    if !crate::enterprise::list_realms().iter().any(|r| r.name == realm) {
+        return Err(format!("There is no realm '{realm}'. Users of a realm are written as name@realm"));
+    }
+    Ok(raw.to_string())
+}
+
 pub fn upsert_group(req: UpsertGroupRequest) -> Result<Vec<UserGroup>, String> {
     let _lock = crate::state::lock();
     let name = sanitize_tag(&req.name)?;
     let members: Vec<String> = req
         .members
         .into_iter()
-        .filter_map(|m| sanitize_tag(&m).ok())
-        .collect();
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| person(&m))
+        .collect::<Result<_, _>>()?;
     let mut list = list_groups();
     list.retain(|g| g.name != name);
     list.push(UserGroup {
@@ -758,6 +791,25 @@ pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
     let _ = fs::create_dir_all("/etc/timely");
     crate::state::save_json(GROUPS_FILE, &list)?;
     Ok(list)
+}
+
+/// A realm is gone. Another one may get its name later, with other people.
+pub(crate) fn forget_realm(realm: &str) -> Result<(), String> {
+    let _lock = crate::state::lock();
+    let of_it = |name: &str| name.rsplit_once('@').is_some_and(|(user, r)| !user.is_empty() && r == realm);
+    let mut acls = list_acls();
+    let before = acls.len();
+    acls.retain(|a| !of_it(&a.user));
+    if acls.len() != before {
+        crate::state::save_json(ACL_FILE, &acls)?;
+    }
+    let mut groups = list_groups();
+    let before: usize = groups.iter().map(|g| g.members.len()).sum();
+    groups.iter_mut().for_each(|g| g.members.retain(|m| !of_it(m)));
+    if groups.iter().map(|g| g.members.len()).sum::<usize>() != before {
+        crate::state::save_json(GROUPS_FILE, &groups)?;
+    }
+    Ok(())
 }
 
 /// Who has the role, in words for a message.
@@ -785,7 +837,7 @@ pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
         }
         token.id
     } else {
-        sanitize_tag(raw_user)?
+        person(raw_user)?
     };
     let role = normalize_role(&req.role)?;
     let mut list = list_acls();
@@ -943,6 +995,16 @@ fn oidc_endpoint<'a>(doc: &'a serde_json::Value, name: &str, realm: &crate::ente
         .ok_or_else(|| format!("Missing or invalid {name}"))
 }
 
+/// Certificates are always checked, with the CA of the realm if it has one.
+fn oidc_curl(realm: &crate::enterprise::AuthRealm, seconds: u32) -> tokio::process::Command {
+    let mut curl = tokio::process::Command::new("curl");
+    curl.args(["-sSf", "--proto", "=http,https", "--max-time", &seconds.to_string()]);
+    if !realm.ca_cert_path.is_empty() {
+        curl.args(["--cacert", &realm.ca_cert_path]);
+    }
+    curl
+}
+
 /// What the sign-in server says about itself. Redirects are not followed, here
 /// and in the later steps: they could lead away from the server of the realm.
 async fn oidc_discovery(realm: &crate::enterprise::AuthRealm) -> Result<serde_json::Value, String> {
@@ -954,13 +1016,9 @@ async fn oidc_discovery(realm: &crate::enterprise::AuthRealm) -> Result<serde_js
     if !valid_oidc_url_for(&url, realm.tls_verify) {
         return Err("The OIDC issuer must use https:// because this realm checks certificates".into());
     }
-    let out = tokio::process::Command::new("curl")
-        .args(["-sf", "--proto", "=http,https", "--max-time", "5", "--", &url])
-        .output()
-        .await
-        .map_err(|e| format!("OIDC discovery failed: {e}"))?;
+    let out = oidc_curl(realm, 5).args(["--", &url]).output().await.map_err(|e| format!("OIDC discovery failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!("Cannot fetch OIDC discovery at {url}"));
+        return Err(format!("Cannot fetch OIDC discovery at {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     serde_json::from_slice(&out.stdout)
         .map_err(|_| format!("No OIDC discovery at {url} (redirects are not followed)"))
@@ -995,6 +1053,14 @@ fn check_id_token(token: &str, issuer: &str, client_id: &str, nonce: &str, now: 
         return Err("OIDC id_token expired".into());
     }
     Ok(())
+}
+
+/// The name that permissions are given to. An address counts only when the
+/// server has checked that it belongs to the person.
+fn oidc_name(userinfo: &serde_json::Value) -> Option<String> {
+    let text = |name: &str| userinfo.get(name).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let email = || text("email").filter(|_| userinfo.get("email_verified").and_then(|v| v.as_bool()) == Some(true));
+    text("preferred_username").or_else(email).or_else(|| text("sub")).map(String::from)
 }
 
 #[derive(Clone)]
@@ -1429,8 +1495,8 @@ impl AuthStore {
         if !realm.client_secret.is_empty() {
             form.push_str(&format!("&client_secret={}", url_encode(&realm.client_secret)));
         }
-        let mut tok_child = tokio::process::Command::new("curl")
-            .args(["-sf", "--proto", "=http,https", "--max-time", "8", "-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "--data-binary", "@-", "--", token_ep])
+        let mut tok_child = oidc_curl(&realm, 8)
+            .args(["-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "--data-binary", "@-", "--", token_ep])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1446,8 +1512,8 @@ impl AuthStore {
         let access = tok_json.get("access_token").and_then(|v| v.as_str()).ok_or("Missing access_token")?;
         let hdr = crate::cluster::curl_cfg_header("Authorization", &format!("Bearer {access}"))
             .ok_or_else(|| "Invalid OIDC access token header".to_string())?;
-        let mut ui_child = tokio::process::Command::new("curl")
-            .args(["-sf", "--proto", "=http,https", "--max-time", "5", "-K", "-", "--", userinfo_ep])
+        let mut ui_child = oidc_curl(&realm, 5)
+            .args(["-K", "-", "--", userinfo_ep])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1458,13 +1524,10 @@ impl AuthStore {
         }
         let ui_out = ui_child.wait_with_output().await.map_err(|e| format!("OIDC userinfo failed: {e}"))?;
         let ui: serde_json::Value = serde_json::from_slice(&ui_out.stdout).map_err(|_| "Invalid userinfo JSON".to_string())?;
-        let username = ui
-            .get("preferred_username")
-            .or_else(|| ui.get("email"))
-            .or_else(|| ui.get("sub"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("oidc-user")
-            .to_string();
+        let username = oidc_name(&ui).ok_or("The OIDC server does not say who that is")?;
+        if load_users().iter().any(|u| !u.enabled && u.username.eq_ignore_ascii_case(&username)) {
+            return Err("This user is disabled".into());
+        }
         let role = if realm.default_role.is_empty() { "PVEAuditor".into() } else { realm.default_role };
         record_audit(&username, "oidc-login", &realm_name, true, &format!("role={role}"));
         Ok(Login { username, role, realm: realm_name, external: true, keep: pending.keep, ..Default::default() })
@@ -2352,6 +2415,22 @@ mod tests {
         fs::write(&log, "broken\n").unwrap();
         assert!(newest_audit(&log, 3).len() == 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_name_of_somebody_from_an_oidc_server() {
+        let name = |v: serde_json::Value| oidc_name(&v);
+        assert_eq!(name(serde_json::json!({ "sub": "1", "preferred_username": "ann", "email": "a@b" })).as_deref(), Some("ann"));
+        assert_eq!(name(serde_json::json!({ "sub": "1", "email": "a@b", "email_verified": true })).as_deref(), Some("a@b"));
+        for unsure in [serde_json::json!({ "sub": "1", "email": "a@b", "email_verified": false }), serde_json::json!({ "sub": "1", "email": "a@b", "preferred_username": " " })] {
+            assert_eq!(name(unsure).as_deref(), Some("1"));
+        }
+        assert_eq!(name(serde_json::json!({ "email": "a@b" })), None);
+        // Who gets a permission is a name here, or one of a realm that is there.
+        assert_eq!(person(" ann ").unwrap(), "ann");
+        for wrong in ["", "a b", "ann@nowhere", "@nowhere", "a/b@nowhere", "ann!x"] {
+            assert!(person(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
