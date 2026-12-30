@@ -1065,10 +1065,7 @@ async fn require_auth(
                 return Ok(SessionInfo {
                     username: "@cluster".into(),
                     role: cluster_request_role(headers).into(),
-                    expires_at: 0,
-                    external: false,
-                    token_id: None,
-                    realm: String::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -1088,7 +1085,7 @@ async fn require_write(
 ) -> Result<SessionInfo, (StatusCode, Json<serde_json::Value>)> {
     let info = require_auth(state, headers).await?;
     if !info.can_write() {
-        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "Read-only role (PVEAuditor) cannot perform write operations" }))));
+        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "A read-only role cannot perform write operations" }))));
     }
     Ok(info)
 }
@@ -1217,6 +1214,9 @@ fn can_see_schedule(info: &SessionInfo, s: &timely_core::backup::BackupSchedule)
 
 /// Other nodes with what the user may see of them.
 fn peers_for(info: &SessionInfo, mut peers: Vec<ClusterPeerOverview>) -> Vec<ClusterPeerOverview> {
+    if info.is_limited() {
+        return Vec::new();
+    }
     for p in &mut peers {
         p.vms.iter_mut().for_each(hide_cloudinit_password);
         if can_audit_host(info) {
@@ -1233,7 +1233,7 @@ fn peers_for(info: &SessionInfo, mut peers: Vec<ClusterPeerOverview>) -> Vec<Clu
 
 fn can_access_storage(info: &SessionInfo, storage: Option<&str>, write: bool) -> bool {
     info.is_pve_admin()
-        || (!write && info.role == "PVEAuditor")
+        || (!write && info.reads_all())
         || can_access_object(info, &format!("/storage/{}", storage.unwrap_or("local")), write)
 }
 
@@ -1539,7 +1539,7 @@ async fn api_login(State(state): State<AppState>, in_headers: HeaderMap, Json(re
 
 async fn api_auth_me(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     match require_auth(&state, &headers).await {
-        Ok(info) => Json(json!({ "username": info.username, "role": info.role })).into_response(),
+        Ok(info) => Json(json!({ "username": info.username, "role": info.role, "token": info.token_id, "own_permissions": info.own_permissions })).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -1554,8 +1554,18 @@ async fn api_auth_session(State(state): State<AppState>, headers: HeaderMap) -> 
     }
 }
 
+/// Passkeys sign a person in, so an API token has nothing to do with them,
+/// unless it may do everything.
+async fn require_person(state: &AppState, headers: &HeaderMap) -> Result<SessionInfo, (StatusCode, Json<serde_json::Value>)> {
+    let info = require_auth(state, headers).await?;
+    if info.token_id.is_some() && !info.is_admin() {
+        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "Not possible with an API token" }))));
+    }
+    Ok(info)
+}
+
 async fn api_list_webauthn(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_person(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let filter = if info.is_admin() { None } else { Some(info.username.as_str()) };
     Json(json!({ "data": list_webauthn_creds(filter) })).into_response()
 }
@@ -1565,7 +1575,7 @@ async fn api_delete_webauthn(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_person(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let owner = if info.is_admin() { None } else { Some(info.username.as_str()) };
     match delete_webauthn_cred(&id, owner) {
         Ok(()) => {
@@ -1577,7 +1587,7 @@ async fn api_delete_webauthn(
 }
 
 async fn api_webauthn_reg_start(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_person(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     let rp_id = webauthn_host(&headers);
     let challenge = state.auth.create_webauthn_challenge(&info.username).await;
@@ -1625,7 +1635,7 @@ async fn api_webauthn_reg_finish(
     headers: HeaderMap,
     Json(req): Json<WebAuthnRegFinishReq>,
 ) -> impl IntoResponse {
-    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_person(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
     if !state.auth.consume_webauthn_challenge(&req.challenge, Some(&info.username)).await {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid or expired WebAuthn challenge" }))).into_response();
@@ -2065,7 +2075,7 @@ async fn api_cluster_resources(
         }
     };
     let want = |k: &str| filter_type.as_deref().map(|f| f == k).unwrap_or(true);
-    let priv_reader = info.is_pve_admin() || info.role == "PVEAuditor";
+    let priv_reader = info.reads_all();
     let host = local_hostname();
     let peers = state.peers_cache.read().await.clone();
     let mut items = Vec::new();
@@ -2219,7 +2229,7 @@ async fn api_cluster_resources(
 
 async fn api_get_vm_config(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !(info.is_pve_admin() || info.role == "PVEAuditor" || can_access_object(&info, &format!("/vms/{id}"), false)) {
+    if !(info.reads_all() || can_access_object(&info, &format!("/vms/{id}"), false)) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response();
     }
     match tokio::task::spawn_blocking(move || get_vm_config(id)).await {
@@ -2231,7 +2241,7 @@ async fn api_get_vm_config(State(state): State<AppState>, headers: HeaderMap, Pa
 
 async fn api_get_vm_status(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !(info.is_pve_admin() || info.role == "PVEAuditor" || can_access_object(&info, &format!("/vms/{id}"), false)) {
+    if !(info.reads_all() || can_access_object(&info, &format!("/vms/{id}"), false)) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response();
     }
     match tokio::task::spawn_blocking(list_vms).await {
@@ -2246,7 +2256,7 @@ async fn api_get_vm_status(State(state): State<AppState>, headers: HeaderMap, Pa
 
 async fn api_get_ct_config(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !(info.is_pve_admin() || info.role == "PVEAuditor" || can_access_object(&info, &format!("/cts/{name}"), false)) {
+    if !(info.reads_all() || can_access_object(&info, &format!("/cts/{name}"), false)) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response();
     }
     let target = name.clone();
@@ -2262,7 +2272,7 @@ async fn api_get_ct_config(State(state): State<AppState>, headers: HeaderMap, Pa
 
 async fn api_get_ct_status(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !(info.is_pve_admin() || info.role == "PVEAuditor" || can_access_object(&info, &format!("/cts/{name}"), false)) {
+    if !(info.reads_all() || can_access_object(&info, &format!("/cts/{name}"), false)) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response();
     }
     let target = name.clone();
@@ -2394,6 +2404,9 @@ async fn ws_vnc_proxy(
         .unwrap_or(false);
     let local_host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
     if let Some(peer_node) = q.node.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != local_host) {
+        if info.is_limited() {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": "This account has no permission on other nodes" }))).into_response();
+        }
         let host = match peer_host_by_name(peer_node) {
             Ok(h) => h,
             Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -3369,7 +3382,7 @@ async fn api_list_vms(State(state): State<AppState>, headers: HeaderMap) -> impl
     let res = tokio::task::spawn_blocking(list_vms).await;
     match res {
         Ok(Ok(vms)) => {
-            let filtered: Vec<_> = if info.is_pve_admin() || info.role == "PVEAuditor" {
+            let filtered: Vec<_> = if info.reads_all() {
                 vms
             } else {
                 vms.into_iter().filter(|v| can_access_object(&info, &format!("/vms/{}", v.config.id), false)).collect()
@@ -3818,7 +3831,7 @@ async fn api_list_cts(State(state): State<AppState>, headers: HeaderMap) -> impl
     let res = tokio::task::spawn_blocking(list_containers).await;
     match res {
         Ok(Ok(cts)) => {
-            let filtered: Vec<_> = if info.is_pve_admin() || info.role == "PVEAuditor" {
+            let filtered: Vec<_> = if info.reads_all() {
                 cts
             } else {
                 cts.into_iter().filter(|c| can_access_object(&info, &format!("/cts/{}", c.name), false)).collect()
@@ -3986,7 +3999,7 @@ async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((
 async fn api_list_isos(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, false) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     match list_isos_in(q.storage.as_deref()) {
@@ -4057,7 +4070,7 @@ struct SaveSnippetReq {
 async fn api_list_pool_volumes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, false) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     Json(json!({ "data": list_pool_volumes_in(q.storage.as_deref()) })).into_response()
@@ -4076,7 +4089,7 @@ async fn api_delete_orphan_volume(State(state): State<AppState>, headers: Header
 async fn api_list_snippets(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, false) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     Json(json!({ "data": list_snippets_in(q.storage.as_deref()) })).into_response()
@@ -4085,7 +4098,7 @@ async fn api_list_snippets(State(state): State<AppState>, headers: HeaderMap, Qu
 async fn api_read_snippet(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.is_pve_admin() && info.role != "PVEAuditor" && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, false) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     match read_snippet_in(q.storage.as_deref(), &name) {
@@ -4521,7 +4534,7 @@ async fn api_list_roles(State(state): State<AppState>, headers: HeaderMap) -> im
 
 async fn api_list_users(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let users: Vec<_> = if info.is_pve_admin() || info.role == "PVEAuditor" {
+    let users: Vec<_> = if info.reads_all() {
         list_users()
     } else {
         list_users().into_iter().filter(|u| u.username == info.username).collect()
@@ -4640,7 +4653,7 @@ async fn api_delete_acl(
 
 async fn api_list_tokens(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let toks: Vec<_> = if info.is_pve_admin() || info.role == "PVEAuditor" {
+    let toks: Vec<_> = if info.reads_all() {
         list_tokens()
     } else {
         list_tokens().into_iter().filter(|t| t.user == info.username).collect()
@@ -6255,6 +6268,9 @@ fn peer_proxy_path_allowed(info: &SessionInfo, method: &str, path: &str) -> bool
     if info.is_admin() {
         return true;
     }
+    if info.is_limited() {
+        return false;
+    }
     let base_path = path.split('?').next().unwrap_or(path);
     let rel = base_path.strip_prefix("/api/v1/").unwrap_or("");
     let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
@@ -7542,7 +7558,7 @@ async fn api_cluster_tasks(State(state): State<AppState>, headers: HeaderMap) ->
     // Peers do not know who asks. They hand out all tasks to this node, and
     // it leaves out what the user may not see.
     let audit = can_audit_host(&info);
-    let peer_role = if audit { info.role.as_str() } else { "PVEAuditor" };
+    let peer_role = if audit && !info.is_limited() { info.role.as_str() } else { "PVEAuditor" };
     for t in state.tasks.list().await {
         if !audit && !can_see_task(&info, &t.user, &t.action, &t.target) {
             continue;
@@ -7818,10 +7834,7 @@ mod tests {
         SessionInfo {
             username: username.into(),
             role: role.into(),
-            expires_at: 0,
-            external: false,
-            token_id: None,
-            realm: String::new(),
+            ..Default::default()
         }
     }
 
@@ -7931,7 +7944,7 @@ mod tests {
     #[test]
     fn a_limited_user_sees_own_tasks_and_no_host() {
         let who = |name: &str, role: &str, external: bool| SessionInfo {
-            username: name.into(), role: role.into(), expires_at: 0, external, token_id: None, realm: "corp".into(),
+            username: name.into(), role: role.into(), external, realm: "corp".into(), ..Default::default()
         };
         for role in ["Administrator", "PVEAdmin", "PVEAuditor"] {
             assert!(can_audit_host(&who("zz-test", role, false)), "{role}");
