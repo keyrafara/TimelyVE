@@ -2111,6 +2111,11 @@ fn cfg_has_mac(name: &str, mac: &str) -> bool {
     ct_net_values(name, ".hwaddr").iter().any(|m| m.eq_ignore_ascii_case(mac))
 }
 
+/// Bridges it is connected to.
+pub fn ct_bridges(name: &str) -> Vec<String> {
+    ct_net_values(name, ".link")
+}
+
 fn ct_uses_bridge(name: &str, bridge: &str) -> bool {
     ct_net_values(name, ".link").iter().any(|b| b == bridge)
 }
@@ -3822,6 +3827,11 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     if action == "destroy" && read_ct_extended_meta(&clean).0 {
         return Err(format!("CT '{clean}' is protected: disable Protection in Options before removing"));
     }
+    if action == "start" {
+        let guest = GuestRef::Ct(clean.clone(), ct_id(&clean));
+        crate::moving::may_start(&guest)?;
+        crate::ha::may_run_here(&guest)?;
+    }
     let mut applied_cpuset = false;
     let hook = read_ct_view_extras(&clean).4;
     if action == "start" {
@@ -4059,6 +4069,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
     }
     if action == "destroy" {
         crate::ct_volumes::forget(&clean);
+        crate::moving::forget(&GuestRef::Ct(clean.clone(), None));
         // Auto-delete the guest's managed port-forward package.
         crate::nat::delete_rules_for_guest(&GuestRef::Ct(clean.clone(), destroy_ctid), &clean, &destroy_guest_ip);
         let _ = fs::remove_dir_all(ct_snaps_dir(&clean));

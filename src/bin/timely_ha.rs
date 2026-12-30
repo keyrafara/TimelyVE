@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use timely_core::backup::{run_due_pbs_jobs, run_due_schedules};
-use timely_core::cluster::{load_cluster, run_ha_watchdog, sync_cluster_configs};
+use timely_core::cluster::{load_cluster, sync_cluster_configs};
 use timely_core::sdn::run_due_replications;
 use timely_core::system::run_alert_watchdog;
 
@@ -22,6 +22,7 @@ async fn main() {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             interval.tick().await;
+            timely_core::moving::settle().await;
             run_due_schedules().await;
             run_alert_watchdog().await;
             run_due_pbs_jobs().await;
@@ -33,5 +34,5 @@ async fn main() {
             }
         }
     });
-    run_ha_watchdog().await;
+    timely_core::ha::run().await;
 }

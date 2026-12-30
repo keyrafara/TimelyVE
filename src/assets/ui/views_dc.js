@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230h";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230h";
-import { renderPools, renderRoles } from "./access.js?v=20261230h";
-import { renderApiDoc } from "./api_doc.js?v=20261230h";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230i";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230i";
+import { renderPools, renderRoles } from "./access.js?v=20261230i";
+import { renderApiDoc } from "./api_doc.js?v=20261230i";
 
 export function renderDatacenterView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -219,8 +219,9 @@ export function renderDatacenterView(t, host, toolbar) {
         </section>
         <section class="panel">
           <div class="panel-head"><h2>HA Node Maintenance Mode</h2></div>
-          <div class="table-wrap"><table><thead><tr><th>Node</th><th>Maintenance Status</th><th>Action</th></tr></thead>
-          <tbody>${allHaNodes.map((n) => { const inMaint = maintSet.has(n); return `<tr><td><strong>${esc(n)}</strong></td><td><span class="status-tag status-${inMaint ? "stopped" : "running"}">${inMaint ? "Maintenance" : "Active"}</span></td><td><button type="button" class="btn-secondary btn-xs" data-ha-maint="${esc(n)}|${inMaint ? "0" : "1"}">${inMaint ? "Exit Maintenance" : "Enter Maintenance"}</button></td></tr>`; }).join("")}</tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>Node</th><th>Last heard</th><th>Watchdog</th><th>Maintenance Status</th><th>Action</th></tr></thead>
+          <tbody>${allHaNodes.map((n) => { const inMaint = maintSet.has(n); const h = state.heard[n]; return `<tr><td><strong>${esc(n)}</strong></td><td>${h ? `${h.silent_for} s` : "-"}</td><td>${h ? `<span class="status-tag status-${h.armed ? "running" : "stopped"}">${h.armed ? "Armed" : "Not armed"}</span>` : "-"}</td><td><span class="status-tag status-${inMaint ? "stopped" : "running"}">${inMaint ? "Maintenance" : "Active"}</span></td><td><button type="button" class="btn-secondary btn-xs" data-ha-maint="${esc(n)}|${inMaint ? "0" : "1"}">${inMaint ? "Exit Maintenance" : "Enter Maintenance"}</button></td></tr>`; }).join("")}</tbody></table></div>
+          <p class="helper-text">Another node takes over a guest a minute after its node was heard for the last time, and only when the watchdog of that node was armed. More than half of all nodes have to agree, so this needs three nodes or more, and disks on a storage that all of them have.</p>
         </section>
         <section class="panel">
           <div class="panel-head"><h2>HA Groups (Node Priority, NoFailback &amp; Affinity)</h2></div>

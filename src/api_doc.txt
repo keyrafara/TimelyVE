@@ -281,6 +281,9 @@ POST /esxi/sources/{name}/import | Administrator | Import a VM from an ESXi host
 == Datacenter and cluster
 GET /cluster | Sys.Audit on /nodes | Nodes and settings of the cluster
 GET /cluster/status | Sys.Audit on /nodes | State of the cluster
+GET /cluster/heard | Sys.Audit on /nodes | How long ago each node was heard of, and whether its watchdog is armed
+POST /cluster/beat | the nodes of the cluster | A node says that it is there
+POST /cluster/agree | the nodes of the cluster | A node asks whether another one may take over a guest
 GET /cluster/resources | VM.Audit on the guests | Guests, storages and nodes that the account may see
 GET /cluster/peers | signed in | Guests on the other nodes
 POST /cluster/bulk | VM.PowerMgmt on the guests; VM.Migrate to move them | One action for many guests

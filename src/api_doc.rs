@@ -229,7 +229,7 @@ mod tests {
             "bool" => "boolean".into(),
             "f32" | "f64" => "number".into(),
             "u8" | "u16" | "u32" | "u64" | "i32" | "i64" | "usize" => "integer".into(),
-            t if t.contains("Map<") || t.ends_with("Value") => "object".into(),
+            t if t.contains("Map<") || t.ends_with("Value") || t.ends_with("Claims") => "object".into(),
             t => {
                 let name = t.rsplit("::").next().unwrap();
                 let Some(_) = body_of(sources, name) else {

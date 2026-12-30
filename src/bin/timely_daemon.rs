@@ -587,6 +587,7 @@ async fn main() {
         spice_tickets: Arc::new(Mutex::new(HashMap::new())),
         console_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
+    timely_core::ha::begin_to_listen();
     timely_core::set_aside::recover();
     timely_core::lxc::ensure_guest_dmi();
     timely_core::lxc::repair_ct_configs();
@@ -733,6 +734,9 @@ async fn main() {
         .route("/api/v1/tasks/{id}/cancel", post(api_task_cancel))
         .route("/api/v1/cluster", get(api_get_cluster))
         .route("/api/v1/cluster/status", get(api_cluster_status))
+        .route("/api/v1/cluster/beat", post(api_cluster_beat))
+        .route("/api/v1/cluster/agree", post(api_cluster_agree))
+        .route("/api/v1/cluster/heard", get(api_cluster_heard))
         .route("/api/v1/cluster/resources", get(api_cluster_resources))
         .route("/api/v1/cluster/peers", get(api_cluster_peers))
         .route("/api/v1/cluster/bulk", post(api_cluster_bulk))
@@ -2265,6 +2269,34 @@ async fn api_cluster_status(State(state): State<AppState>, headers: HeaderMap) -
             "quorum": quorum,
         }
     })).into_response()
+}
+
+/// Only the nodes talk to each other here.
+async fn require_node(state: &AppState, headers: &HeaderMap) -> Result<(), Refusal> {
+    let info = require_admin(state, headers).await?;
+    if info.username == "@cluster" { Ok(()) } else { Err((StatusCode::FORBIDDEN, Json(json!({ "error": "This is for the nodes of the cluster" })))) }
+}
+
+async fn api_cluster_beat(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<timely_core::lease::Beat>) -> impl IntoResponse {
+    if let Err(e) = require_node(&state, &headers).await { return e.into_response(); }
+    match timely_core::ha::answer_beat(&req) {
+        Ok(beat) => Json(json!({ "data": beat })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_cluster_agree(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<timely_core::lease::Ask>) -> impl IntoResponse {
+    if let Err(e) = require_node(&state, &headers).await { return e.into_response(); }
+    match timely_core::ha::answer_ask(&req) {
+        Ok(Ok(known)) => Json(json!({ "data": { "agreed": true, "known": known } })).into_response(),
+        Ok(Err((why, known))) => Json(json!({ "data": { "agreed": false, "why": why, "known": known } })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_cluster_heard(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
+    Json(json!({ "data": timely_core::ha::node_states() })).into_response()
 }
 
 async fn api_cluster_resources(
@@ -4435,6 +4467,14 @@ async fn api_join_cluster(State(state): State<AppState>, headers: HeaderMap, Jso
         Ok(c) => {
             refresh_peers_cache_now(Arc::clone(&state.peers_cache)).await;
             state.tasks.record_instant("cluster-join", &n, &Ok(())).await;
+            // The new node gets the common settings at once. What is changed there
+            // before that would be lost.
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Err(e) = sync_cluster_configs().await {
+                    eprintln!("Cluster: {e}");
+                }
+            });
             Json(json!({ "data": c })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -8254,7 +8294,7 @@ mod tests {
 
     #[test]
     fn join_token_is_visible_to_a_real_administrator_only() {
-        let cl = ClusterState { cluster_name: "c".into(), join_token: "secret".into(), nodes: Vec::new() };
+        let cl = ClusterState { cluster_name: "c".into(), join_token: "secret".into(), nodes: Vec::new(), term: 0 };
         let token = |info: SessionInfo| cluster_view_for(&info, Some(cl.clone())).unwrap().join_token;
         assert_eq!(token(session("root", "Administrator")), "secret");
         for (u, r) in [("a", "PVEAdmin"), ("b", "PVEAuditor"), ("c", "PVEVMUser"), ("@cluster", "Administrator")] {

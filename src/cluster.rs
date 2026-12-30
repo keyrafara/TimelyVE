@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::kvm::{
-    ensure_dirs, list_vms, sanitize_tag, start_vm, vm_config_path, DATA_ROOT,
+    ensure_dirs, list_vms, sanitize_tag, vm_config_path, DATA_ROOT,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -27,6 +27,26 @@ pub struct ClusterState {
     pub cluster_name: String,
     pub join_token: String,
     pub nodes: Vec<ClusterNode>,
+    /// Higher whenever another node becomes the primary one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub term: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl ClusterState {
+    pub fn primary(&self) -> String {
+        self.nodes.iter().find(|n| n.role == "primary").map(|n| n.name.clone()).unwrap_or_default()
+    }
+
+    fn set_primary(&mut self, name: &str, term: u64) {
+        self.term = term;
+        for node in &mut self.nodes {
+            node.role = if node.name == name { "primary".into() } else { "member".into() };
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -444,20 +464,19 @@ fn detect_primary_endpoint(requested: Option<&str>, peer_hosts: &[String]) -> St
     "https://127.0.0.1:8006".into()
 }
 
-fn evaluate_cluster_quorum(
-    total_nodes: usize,
-    reachable_peers: usize,
-    corosync_installed: bool,
-    corosync_quorate: bool,
-) -> bool {
-    if total_nodes <= 1 {
-        return true;
-    }
-    if corosync_installed {
-        return corosync_quorate;
-    }
-    // Majority peer-heartbeat fallback when Corosync package is not installed
-    (reachable_peers + 1) * 2 > total_nodes
+/// Names of the containers on every node, from the last sync. Permissions and
+/// pools know a container by its name only.
+const CT_NAMES: &str = "/var/lib/timely/cluster-containers.json";
+
+fn ct_names() -> std::collections::BTreeMap<String, Vec<String>> {
+    fs::read_to_string(CT_NAMES).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+}
+
+/// The other node that has a container with this name.
+pub fn ct_name_elsewhere(name: &str) -> Option<String> {
+    let nodes = load_cluster()?.nodes;
+    let me = local_node_name();
+    ct_names().into_iter().find(|(node, list)| *node != me && nodes.iter().any(|n| n.name == *node) && list.iter().any(|n| n == name)).map(|(node, _)| node)
 }
 
 pub fn unregister_cluster_guest_id(id: u32) {
@@ -512,6 +531,7 @@ pub fn create_cluster(req: CreateClusterRequest) -> Result<ClusterState, String>
             added_at: now,
             tls_pin: local_tls_pin().unwrap_or_default(),
         }],
+        term: 0,
     };
     save_cluster(&state)?;
     Ok(state)
@@ -824,27 +844,35 @@ pub fn upsert_ha_resource(req: UpsertHaRequest) -> Result<Vec<HaResource>, Strin
         enabled,
     };
     if let Some(existing) = list.iter_mut().find(|r| r.vmid == req.vmid && r.resource_type == entry.resource_type) {
-        *existing = entry;
+        // Who has it does not change here.
+        *existing = HaResource { owner_node: existing.owner_node.clone(), ..entry };
     } else {
         list.push(entry);
     }
     crate::state::save_json(ha_path(), &list)?;
+    crate::ha::note_owners()?;
     Ok(list)
 }
 
-/// Record on which node a guest runs now. `false` if HA does not know it.
-fn set_ha_owner(kind: &str, vmid: u32, owner: &str) -> bool {
+/// For the list in the panel. What counts is in `ha.rs`.
+pub(crate) fn show_ha_owners(claims: &crate::lease::Claims) {
     let _lock = crate::state::lock();
     let mut list = list_ha_resources();
-    let Some(entry) = list.iter_mut().find(|r| r.vmid == vmid && r.resource_type == kind) else { return false };
-    entry.owner_node = owner.to_string();
-    crate::state::save_json_or_log(ha_path(), &list);
-    true
+    let mut changed = false;
+    for entry in &mut list {
+        if let Some(claim) = claims.get(&crate::ha::key(entry)).filter(|c| !c.owner.is_empty() && c.owner != entry.owner_node) {
+            entry.owner_node = claim.owner.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        crate::state::save_json_or_log(ha_path(), &list);
+    }
 }
 
 /// What HA wants now, not what it wanted when a round began: a round can take
 /// long, and somebody may have stopped the guest since.
-fn ha_still_wants(old: &HaResource, state: &str) -> bool {
+pub(crate) fn ha_still_wants(old: &HaResource, state: &str) -> bool {
     list_ha_resources()
         .iter()
         .any(|r| r.vmid == old.vmid && r.resource_type == old.resource_type && r.enabled && r.desired_state == state)
@@ -856,7 +884,7 @@ pub fn started_by_ha(guest: &crate::forget::GuestRef) -> bool {
     load_cluster().is_some_and(|c| c.nodes.len() > 1) && list_ha_resources().iter().any(|r| r.enabled && is_ha_entry_of(r, guest))
 }
 
-fn is_ha_entry_of(entry: &HaResource, guest: &crate::forget::GuestRef) -> bool {
+pub(crate) fn is_ha_entry_of(entry: &HaResource, guest: &crate::forget::GuestRef) -> bool {
     use crate::forget::GuestRef;
     match guest {
         GuestRef::Vm(id) => entry.resource_type != "ct" && entry.vmid == *id,
@@ -890,12 +918,12 @@ fn change_ha_state(guest: &crate::forget::GuestRef, wanted: &str) -> bool {
     changed && crate::state::save_json(ha_path(), &list).map_err(|e| eprintln!("{e}")).is_ok()
 }
 
-fn local_node_name() -> String {
+pub(crate) fn local_node_name() -> String {
     fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "timelyve".into())
 }
 
 /// A guest that is being restored, moved or removed is not for HA to start.
-fn lock_for_ha_start(ha: &HaResource, ct_name: &str) -> Option<crate::busy::GuestLock> {
+pub(crate) fn lock_for_ha_start(ha: &HaResource, ct_name: &str) -> Option<crate::busy::GuestLock> {
     let guest = if ha.resource_type == "ct" {
         crate::forget::GuestRef::Ct(ct_name.to_string(), None)
     } else {
@@ -935,46 +963,25 @@ pub fn forget_ha_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether no other live node runs the guest. This node may have been down and
-/// not know yet that another one took it over.
-async fn free_to_start(ha: &HaResource, nodes: &[ClusterNode], local_host: &str, fenced: &[String], token: &str) -> bool {
-    let list = if ha.resource_type == "ct" { "/api/v1/containers" } else { "/api/v1/vms" };
-    let mut unanswered = false;
-    for peer in nodes {
-        if peer.name == local_host || fenced.contains(&peer.name) || is_loopback_host(&extract_host(&peer.endpoint)) {
-            continue;
-        }
-        let Some(answer) = peer_http_get(peer, list, token, PeerCreds::default()).await else {
-            unanswered = true;
-            continue;
-        };
-        if answer.get("data").and_then(|d| d.as_array()).is_some_and(|guests| guests.iter().any(|g| runs_guest_of(ha, g))) {
-            set_ha_owner(&ha.resource_type, ha.vmid, &peer.name);
-            return false;
-        }
+/// `guest` is an entry of the list of a node.
+pub(crate) fn is_guest_of(ha: &HaResource, guest: &serde_json::Value) -> bool {
+    let id = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_u64()) == Some(ha.vmid as u64);
+    if ha.resource_type == "ct" {
+        return id(guest.get("ctid")) || (!ha.ct_name.is_empty() && guest.get("name").and_then(|v| v.as_str()) == Some(&ha.ct_name));
     }
-    if unanswered {
-        // A second copy could corrupt the disk. A node that is really gone gets
-        // fenced and does not count in a later round.
-        eprintln!("HA start of {}:{} postponed: a live node did not answer", ha.resource_type, ha.vmid);
-    }
-    !unanswered
+    id(guest.get("id").or_else(|| guest.get("config")?.get("id")))
 }
 
-/// `guest` is an entry of the list of a node.
-fn runs_guest_of(ha: &HaResource, guest: &serde_json::Value) -> bool {
-    let id = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_u64()) == Some(ha.vmid as u64);
-    let text = |key: &str| guest.get(key).and_then(|v| v.as_str()).unwrap_or("");
-    if ha.resource_type == "ct" {
-        return (id(guest.get("ctid")) || (!ha.ct_name.is_empty() && text("name") == ha.ct_name)) && text("state") == "running";
-    }
-    id(guest.get("id").or_else(|| guest.get("config")?.get("id"))) && text("status") == "running"
+/// Paused, or just starting, counts as well.
+pub(crate) fn runs_guest_of(ha: &HaResource, guest: &serde_json::Value) -> bool {
+    let state = guest.get(if ha.resource_type == "ct" { "state" } else { "status" }).and_then(|v| v.as_str()).unwrap_or("");
+    is_guest_of(ha, guest) && !state.eq_ignore_ascii_case("stopped")
 }
 
 /// After a failover the node that was down still has the settings of the guest,
 /// which would be listed twice and could be started twice. The disks are on
 /// shared storage and belong to the other node now.
-async fn drop_taken_over_guest(ha: &HaResource, nodes: &[ClusterNode], token: &str) {
+pub(crate) async fn drop_taken_over_guest(ha: &HaResource, owner: &str, nodes: &[ClusterNode], token: &str) {
     let ct_dir = Path::new("/var/lib/lxc").join(&ha.ct_name);
     let is_ct = ha.resource_type == "ct";
     let settings = if is_ct { ct_dir.join("config") } else { vm_config_path(ha.vmid) };
@@ -983,7 +990,7 @@ async fn drop_taken_over_guest(ha: &HaResource, nodes: &[ClusterNode], token: &s
     if (is_ct && ha.ct_name.is_empty()) || !is_old {
         return;
     }
-    let Some(owner) = nodes.iter().find(|n| n.name == ha.owner_node) else { return };
+    let Some(owner) = nodes.iter().find(|n| n.name == owner) else { return };
     let list = if is_ct { "/api/v1/containers" } else { "/api/v1/vms" };
     let there = peer_http_get(owner, list, token, PeerCreds::default()).await;
     if !there.as_ref().and_then(|v| v.get("data")?.as_array()).is_some_and(|guests| guests.iter().any(|g| runs_guest_of(ha, g))) {
@@ -1013,388 +1020,92 @@ async fn drop_taken_over_guest(ha: &HaResource, nodes: &[ClusterNode], token: &s
         }
         let _ = fs::remove_file(&settings);
     }
-    println!("HA: {}:{} runs on {} now, its settings were removed here", ha.resource_type, ha.vmid, ha.owner_node);
+    println!("HA: {}:{} runs on {} now, its settings were removed here", ha.resource_type, ha.vmid, owner.name);
 }
 
-/// Background HA watchdog: checks cluster quorum, optionally pets /dev/watchdog (softdog),
-/// enforces HA Groups + PVE 9 Affinity Rules + CRS load-aware peer selection,
-/// auto-restarts local HA VMs & LXC CTs, and performs cross-node failover for dead peers.
-pub async fn run_ha_watchdog() {
-    use std::io::Write;
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
-    let mut dead_streaks: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
-    let mut restart_counts: std::collections::HashMap<(String, u32), u32> = std::collections::HashMap::new();
-    let mut relocate_counts: std::collections::HashMap<(String, u32), u32> = std::collections::HashMap::new();
-    let mut wdt_fd: Option<fs::File> = None;
-    loop {
-        interval.tick().await;
-        let _ = tokio::task::spawn_blocking(crate::storage_pools::ensure_remote_pools_mounted).await;
-        let ha_list = list_ha_resources();
-        let local_host = fs::read_to_string("/etc/hostname")
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "timelyve".into());
+/// Whether a guest of another node could start here: `known` when its settings
+/// are here, otherwise with the copy from the last sync.
+pub(crate) fn check_shadow(ha: &HaResource, known: bool) -> Result<(), String> {
+    let missing = |what: &str| format!("{what} is not on this node");
+    if ha.resource_type == "ct" {
+        let own = Path::new("/var/lib/lxc").join(&ha.ct_name).join("config");
+        let path = if known { own } else { ha_config_cache_dir().join(format!("ct-{}.conf", ha.vmid)) };
+        let config = fs::read_to_string(path).map_err(|_| missing("a copy of its settings"))?;
+        let values = |key: &str| config.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()).collect::<Vec<_>>();
+        let disks = values("lxc.rootfs.path").into_iter().map(|p| p.trim_start_matches("loop:").to_string());
+        let volumes = values("lxc.mount.entry").into_iter().filter_map(|v| v.split_whitespace().next().map(String::from)).filter(|v| v.ends_with(".raw"));
+        for disk in disks.chain(volumes) {
+            if !crate::storage_pools::is_shared_volume_path(&disk) || !Path::new(&disk).exists() {
+                return Err(missing(&format!("its disk {disk}")));
+            }
+        }
+        return values("lxc.net.0.link").iter().try_for_each(|b| crate::known::bridge(b));
+    }
+    let path = if known { vm_config_path(ha.vmid) } else { ha_config_cache_dir().join(format!("vm-{}.json", ha.vmid)) };
+    let config = fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str::<crate::kvm::VmConfig>(&raw).ok()).ok_or_else(|| missing("a copy of its settings"))?;
+    let own = std::iter::once((config.storage.clone(), config.volume_uri.clone(), crate::kvm::vm_disk_path_for(ha.vmid, &config.storage)));
+    let extra = (0..config.extra_disks.len()).map(|i| {
+        let (storage, _) = crate::kvm::extra_disk_storage_and_bus(&config, i);
+        let path = crate::kvm::vm_extra_disk_path_for(ha.vmid, i + 1, &storage);
+        (storage, config.extra_disk_meta.get(i).map(|m| m.volume_uri.clone()).unwrap_or_default(), path)
+    });
+    for (storage, volume, path) in own.chain(extra) {
+        let path = if volume.trim().is_empty() { path } else { PathBuf::from(volume.trim()) };
+        let shared = volume.starts_with("rbd:") || crate::storage_pools::is_shared_storage(&storage) || crate::storage_pools::is_shared_volume_path(&path.to_string_lossy());
+        if !shared || (!volume.starts_with("rbd:") && !path.exists()) {
+            return Err(missing(&format!("its disk {}", path.display())));
+        }
+    }
+    if config.net_mode == "bridge" { crate::known::bridge(&config.bridge) } else { Ok(()) }
+}
 
-        let mut fenced_peers: Vec<String> = Vec::new();
-        let mut peer_loads: Vec<(String, f64)> = Vec::new();
-        let mut cluster_nodes: Vec<ClusterNode> = Vec::new();
-        let mut cluster_token = String::new();
-        let mut has_quorum = true;
-        let local_tel = crate::telemetry::collect_telemetry();
-        let local_mem_pct = if local_tel.mem_total_bytes > 0 {
-            (local_tel.mem_used_bytes as f64 / local_tel.mem_total_bytes as f64) * 100.0
-        } else {
-            0.0
-        };
-        let local_load_score = local_tel.cpu_usage_pct as f64 + local_mem_pct;
+/// Make the guest known here with the copy of its settings.
+pub(crate) fn use_shadow(ha: &HaResource) -> Result<(), String> {
+    let copy = |from: PathBuf, to: PathBuf| fs::copy(&from, &to).map(|_| ()).map_err(|e| format!("{} could not be copied: {e}", from.display()));
+    if ha.resource_type == "ct" {
+        let dir = Path::new("/var/lib/lxc").join(&ha.ct_name);
+        fs::create_dir_all(dir.join("rootfs")).map_err(|e| e.to_string())?;
+        return copy(ha_config_cache_dir().join(format!("ct-{}.conf", ha.vmid)), dir.join("config"));
+    }
+    ensure_dirs()?;
+    let efi = ha_config_cache_dir().join(format!("vm-{}-efivars.qcow2", ha.vmid));
+    if efi.exists() {
+        copy(efi, crate::kvm::vm_efivars_path(ha.vmid))?;
+    }
+    copy(ha_config_cache_dir().join(format!("vm-{}.json", ha.vmid)), vm_config_path(ha.vmid))
+}
 
-        if let Some(mut cl) = load_cluster() {
-            cluster_nodes = cl.nodes.clone();
-            cluster_token = cl.join_token.clone();
-            if cl.nodes.len() > 1 {
-                let qs = crate::enterprise::quorum_status();
-                let ctok = cl.join_token.clone();
-                let mut reachable_peers = 0usize;
-                for peer in &cl.nodes {
-                    if peer.name == local_host || is_loopback_host(&extract_host(&peer.endpoint)) {
-                        continue;
-                    }
-                    let alive_tel = peer_http_get(peer, "/api/v1/node/telemetry", &ctok, PeerCreds::default()).await;
-                    let alive = alive_tel.is_some()
-                        || peer_is_healthy(peer).await;
-                    if alive {
-                        reachable_peers += 1;
-                        dead_streaks.insert(peer.name.clone(), 0);
-                        let p_cpu = alive_tel
-                            .as_ref()
-                            .and_then(|v| v.get("telemetry"))
-                            .and_then(|d| d.get("cpu_usage_pct"))
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(50.0);
-                        let p_mem_u = alive_tel
-                            .as_ref()
-                            .and_then(|v| v.get("telemetry"))
-                            .and_then(|d| d.get("mem_used_bytes"))
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(0.0);
-                        let p_mem_t = alive_tel
-                            .as_ref()
-                            .and_then(|v| v.get("telemetry"))
-                            .and_then(|d| d.get("mem_total_bytes"))
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(1.0);
-                        let score = p_cpu + (p_mem_u / p_mem_t.max(1.0)) * 100.0;
-                        peer_loads.push((peer.name.clone(), score));
-                    } else {
-                        let cnt = dead_streaks.entry(peer.name.clone()).or_insert(0);
-                        *cnt = cnt.saturating_add(1);
-                        if *cnt == 3 {
-                            println!("HA watchdog: fenced dead peer {}", peer.name);
-                        }
-                        if *cnt >= 3 {
-                            fenced_peers.push(peer.name.clone());
-                        }
-                    }
-                }
-                has_quorum = evaluate_cluster_quorum(
-                    cl.nodes.len(),
-                    reachable_peers,
-                    qs.corosync_installed,
-                    qs.quorate,
-                );
-                if has_quorum {
-                    // Automatic primary promotion if primary is fenced and this node is first surviving member
-                    if let Some(prim) = cl.nodes.iter().find(|n| n.role == "primary").map(|n| n.name.clone()) {
-                        if fenced_peers.contains(&prim) {
-                            if let Some(first_alive) = cl.nodes.iter().find(|n| !fenced_peers.contains(&n.name)).map(|n| n.name.clone()) {
-                                if first_alive == local_host {
-                                    let _lock = crate::state::lock();
-                                    cl = load_cluster().unwrap_or(cl);
-                                    for n in &mut cl.nodes {
-                                        n.role = if n.name == local_host { "primary".into() } else { "member".into() };
-                                    }
-                                    let _ = save_cluster(&cl);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let _ = tokio::task::spawn_blocking(load_softdog).await;
-        if has_quorum && load_watchdog_cfg().softdog_enabled && Path::new("/dev/watchdog").exists() {
-            if wdt_fd.is_none() {
-                wdt_fd = fs::OpenOptions::new().write(true).open("/dev/watchdog").ok();
-            }
-            if let Some(ref mut f) = wdt_fd {
-                let _ = f.write_all(b"1");
-            }
-        }
-        if !has_quorum || ha_list.is_empty() {
-            continue;
-        }
+/// The primary node is gone: the first of the others takes its place, so that
+/// changes of settings go on.
+pub(crate) fn promote_first_node(nodes: &std::collections::BTreeMap<String, crate::ha::NodeState>) {
+    let silent = |name: &str| nodes.get(name).is_some_and(|n| n.silent_for >= crate::lease::FENCE_AFTER);
+    let Some(state) = load_cluster().filter(|c| c.nodes.len() > 1 && silent(&c.primary())) else { return };
+    let me = local_node_name();
+    if state.nodes.iter().find(|n| !silent(&n.name)).is_none_or(|n| n.name != me) {
+        return;
+    }
+    let _lock = crate::state::lock();
+    let Some(mut state) = load_cluster() else { return };
+    println!("Cluster: {me} is the primary node now, because {} is gone", state.primary());
+    state.set_primary(&me, state.term + 1);
+    let _ = save_cluster(&state);
+}
 
-        let ha_maint = get_ha_maintenance();
-        if ha_maint.maintenance_nodes.contains(&local_host) {
-            continue;
-        }
-        let groups = list_ha_groups();
-        let affinity_rules = list_ha_affinity();
-        let vms = list_vms().unwrap_or_default();
-        let cts = crate::lxc::list_containers().unwrap_or_default();
-        let running_keys: Vec<String> = vms
-            .iter()
-            .filter(|v| v.status == "running")
-            .map(|v| format!("vm:{}", v.config.id))
-            .chain(
-                cts.iter()
-                    .filter(|c| c.state == "running")
-                    .map(|c| format!("ct:{}", c.ctid)),
-            )
-            .collect();
-
-        for ha in ha_list.iter().filter(|h| !h.owner_node.is_empty() && h.owner_node != local_host) {
-            drop_taken_over_guest(ha, &cluster_nodes, &cluster_token).await;
-        }
-
-        for ha in ha_list.iter().filter(|h| h.enabled && h.desired_state == "stopped") {
-            let is_mine = ha.owner_node.is_empty() || ha.owner_node == local_host;
-            if !is_mine {
-                continue;
-            }
-            if ha.resource_type == "vm" {
-                if vms.iter().any(|v| v.config.id == ha.vmid && v.status == "running") && ha_still_wants(ha, "stopped") {
-                    let _ = crate::kvm::stop_vm(ha.vmid, false);
-                }
-            } else if ha.resource_type == "ct" {
-                let target_ct = if !ha.ct_name.is_empty() {
-                    cts.iter().find(|c| c.name == ha.ct_name)
-                } else {
-                    cts.iter().find(|c| c.ctid == ha.vmid)
-                };
-                if let Some(ct) = target_ct.filter(|c| c.state == "running" && ha_still_wants(ha, "stopped")) {
-                    let _ = crate::lxc::container_action(&ct.name, "stop");
-                }
-            }
-        }
-
-        for ha in ha_list.iter().filter(|h| h.enabled && h.desired_state == "started") {
-            let group_ref = groups.iter().find(|g| g.name == ha.group);
-            let group_allows = group_ref
-                .map(|g| !g.restricted || g.nodes.contains(&local_host))
-                .unwrap_or(true);
-            if !group_allows {
-                continue;
-            }
-            let res_key = format!("{}:{}", ha.resource_type, ha.vmid);
-            let owner_in_maint = !ha.owner_node.is_empty() && ha_maint.maintenance_nodes.contains(&ha.owner_node);
-            let owner_alive = !ha.owner_node.is_empty() && peer_loads.iter().any(|(p, _)| p == &ha.owner_node);
-            if group_ref.map(|g| g.nofailback).unwrap_or(false) && !ha.owner_node.is_empty() && ha.owner_node != local_host && owner_alive && !owner_in_maint {
-                continue;
-            }
-            let is_failover = !ha.owner_node.is_empty()
-                && ha.owner_node != local_host
-                && (fenced_peers.contains(&ha.owner_node) || owner_in_maint);
-            if is_failover && !owner_in_maint && !load_watchdog_cfg().softdog_enabled {
-                eprintln!(
-                    "HA failover skipped for {}:{} (enable softdog watchdog or maintenance mode to avoid split-brain)",
-                    ha.resource_type, ha.vmid
-                );
-                continue;
-            }
-            let is_mine = ha.owner_node.is_empty() || ha.owner_node == local_host || is_failover;
-            if !is_mine {
-                continue;
-            }
-            if is_failover && !peer_loads.is_empty() {
-                // Respect HA Group per-node priorities during failover (higher wins).
-                let local_prio = group_ref.and_then(|g| g.priorities.get(&local_host).copied()).unwrap_or(0);
-                let higher_prio_alive = peer_loads.iter().any(|(pname, _)| {
-                    if ha_maint.maintenance_nodes.contains(pname) {
-                        return false;
-                    }
-                    let allowed = group_ref.map(|g| !g.restricted || g.nodes.contains(pname)).unwrap_or(true);
-                    allowed && group_ref.and_then(|g| g.priorities.get(pname).copied()).unwrap_or(0) > local_prio
-                });
-                if higher_prio_alive {
-                    continue;
-                }
-                // Enforce negative/positive affinity & CRS load score during failover
-                let neg_conflict = affinity_rules.iter().any(|r| {
-                    r.kind == "negative"
-                        && r.resources.contains(&res_key)
-                        && r.resources.iter().any(|other| other != &res_key && running_keys.contains(other))
-                });
-                let pos_bonus = affinity_rules.iter().any(|r| {
-                    r.kind == "positive"
-                        && r.resources.contains(&res_key)
-                        && r.resources.iter().any(|other| other != &res_key && running_keys.contains(other))
-                });
-                if neg_conflict {
-                    continue;
-                }
-                if !pos_bonus {
-                    let better_peer_exists = peer_loads.iter().any(|(pname, pscore)| {
-                        if ha_maint.maintenance_nodes.contains(pname) {
-                            return false;
-                        }
-                        let same_or_higher = group_ref.and_then(|g| g.priorities.get(pname).copied()).unwrap_or(0) >= local_prio;
-                        same_or_higher && (*pscore + 1.0 < local_load_score
-                            || ((*pscore - local_load_score).abs() <= 1.0 && pname < &local_host))
-                    });
-                    if better_peer_exists {
-                        continue;
-                    }
-                }
-            }
-            let rk = (ha.resource_type.clone(), ha.vmid);
-            if ha.resource_type == "ct" {
-                let target_ct = if !ha.ct_name.is_empty() {
-                    cts.iter().find(|c| c.name == ha.ct_name)
-                } else {
-                    cts.iter().find(|c| c.ctid == ha.vmid)
-                };
-                if let Some(ct) = target_ct {
-                    if ct.state == "running" {
-                        restart_counts.remove(&rk);
-                    } else {
-                        if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
-                            continue;
-                        }
-                        let Some(_lock) = lock_for_ha_start(ha, &ct.name) else { continue };
-                        let cnt = restart_counts.entry(rk.clone()).or_insert(0);
-                        if *cnt < ha.max_restart.max(1) {
-                            *cnt += 1;
-                            if crate::lxc::container_action(&ct.name, "start").is_ok() {
-                                if is_failover {
-                                    set_ha_owner("ct", ha.vmid, &local_host);
-                                }
-                                if crate::system::get_notification_config().notify_on_ha {
-                                    let _ = crate::system::dispatch_notification(
-                                        "HA Auto-Recovery",
-                                        &format!("Started CT {} ({}) on {}", ct.name, ct.ctid, local_host),
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if let Some(vm) = vms.iter().find(|v| v.config.id == ha.vmid) {
-                if vm.status == "running" {
-                    restart_counts.remove(&rk);
-                } else if vm.status == "stopped" {
-                    if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
-                        continue;
-                    }
-                    let Some(_lock) = lock_for_ha_start(ha, "") else { continue };
-                    let cnt = restart_counts.entry(rk.clone()).or_insert(0);
-                    if *cnt < ha.max_restart.max(1) {
-                        *cnt += 1;
-                        if start_vm(ha.vmid).is_ok() {
-                            if is_failover {
-                                println!(
-                                    "HA failover: started VM {} ({}) on {} (from dead peer {})",
-                                    vm.config.name, vm.config.id, local_host, ha.owner_node
-                                );
-                                set_ha_owner("vm", ha.vmid, &local_host);
-                                push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
-                            }
-                            if crate::system::get_notification_config().notify_on_ha {
-                                let _ = crate::system::dispatch_notification(
-                                    "HA Auto-Recovery",
-                                    &format!("Started VM {} ({}) on {}", vm.config.name, vm.config.id, local_host),
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
-            } else if is_failover && ha.resource_type == "vm" {
-                if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
-                    continue;
-                }
-                let shadow_cfg_path = ha_config_cache_dir().join(format!("vm-{}.json", ha.vmid));
-                let Ok(raw_cfg) = fs::read_to_string(&shadow_cfg_path) else { continue };
-                let Ok(shadow_vm) = serde_json::from_str::<crate::kvm::VmConfig>(&raw_cfg) else { continue };
-                let disk_ok = if !shadow_vm.volume_uri.is_empty() {
-                    shadow_vm.volume_uri.starts_with("rbd:") || Path::new(&shadow_vm.volume_uri).exists()
-                } else {
-                    crate::kvm::vm_disk_path_for(ha.vmid, &shadow_vm.storage).exists()
-                };
-                if !disk_ok {
-                    continue;
-                }
-                let Some(_lock) = lock_for_ha_start(ha, "") else { continue };
-                let cnt = relocate_counts.entry(rk.clone()).or_insert(0);
-                if *cnt < ha.max_relocate.max(1) {
-                    *cnt += 1;
-                    let _ = ensure_dirs();
-                    let dst_cfg = vm_config_path(ha.vmid);
-                    if fs::copy(&shadow_cfg_path, &dst_cfg).is_ok() {
-                        let shadow_efi = ha_config_cache_dir().join(format!("vm-{}-efivars.qcow2", ha.vmid));
-                        if shadow_efi.exists() {
-                            let _ = fs::copy(&shadow_efi, crate::kvm::vm_efivars_path(ha.vmid));
-                        }
-                        match start_vm(ha.vmid) {
-                            Ok(()) => {
-                                println!(
-                                    "HA failover: started VM {} ({}) on {} (from dead peer {})",
-                                    shadow_vm.name, ha.vmid, local_host, ha.owner_node
-                                );
-                                set_ha_owner("vm", ha.vmid, &local_host);
-                                push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
-                                if crate::system::get_notification_config().notify_on_ha {
-                                    let _ = crate::system::dispatch_notification(
-                                        "HA Auto-Recovery",
-                                        &format!("Failover started VM {} ({}) on {}", shadow_vm.name, ha.vmid, local_host),
-                                    )
-                                    .await;
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("HA failover: failed starting VM {} on {}: {}", ha.vmid, local_host, e);
-                                let _ = fs::remove_file(&dst_cfg);
-                            }
-                        }
-                    }
-                }
-            } else if is_failover && ha.resource_type == "ct" && !ha.ct_name.is_empty() {
-                if !free_to_start(ha, &cluster_nodes, &local_host, &fenced_peers, &cluster_token).await {
-                    continue;
-                }
-                let shadow_ct_cfg = ha_config_cache_dir().join(format!("ct-{}.conf", ha.vmid));
-                let Ok(raw_ct_cfg) = fs::read_to_string(&shadow_ct_cfg) else { continue };
-                let rootfs_line = raw_ct_cfg
-                    .lines()
-                    .find_map(|l| l.trim().strip_prefix("lxc.rootfs.path = "))
-                    .map(str::trim)
-                    .unwrap_or("");
-                let rootfs_clean = rootfs_line.strip_prefix("loop:").unwrap_or(rootfs_line);
-                if rootfs_clean.is_empty() || !crate::storage_pools::is_shared_volume_path(rootfs_clean) || !Path::new(rootfs_clean).exists() {
-                    continue;
-                }
-                let Some(_lock) = lock_for_ha_start(ha, &ha.ct_name) else { continue };
-                let cnt = relocate_counts.entry(rk.clone()).or_insert(0);
-                if *cnt < ha.max_relocate.max(1) {
-                    *cnt += 1;
-                    let ct_dir = Path::new("/var/lib/lxc").join(&ha.ct_name);
-                    let _ = fs::create_dir_all(&ct_dir);
-                    if fs::copy(&shadow_ct_cfg, ct_dir.join("config")).is_ok() {
-                        match crate::lxc::container_action(&ha.ct_name, "start") {
-                            Ok(()) => {
-                                println!("HA failover: started CT {} ({}) on {} (from peer {})", ha.ct_name, ha.vmid, local_host, ha.owner_node);
-                                set_ha_owner("ct", ha.vmid, &local_host);
-                                push_ha_state_to_alive_peers(&cluster_nodes, &local_host, &fenced_peers).await;
-                            }
-                            Err(e) => {
-                                eprintln!("HA failover: failed starting CT {} on {}: {}", ha.ct_name, local_host, e);
-                                let _ = fs::remove_dir_all(&ct_dir);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+/// Another node knows of a newer primary one. The settings of this one may be
+/// old then, so those of the primary count.
+pub(crate) fn follow_primary(known: &ClusterState, primary: &str, term: u64) {
+    let newer = term > known.term || (term == known.term && term > 0 && primary > known.primary().as_str());
+    if !newer || !known.nodes.iter().any(|n| n.name == primary) {
+        return;
+    }
+    let _lock = crate::state::lock();
+    let Some(mut state) = load_cluster().filter(|c| c.term <= term) else { return };
+    let was_primary = state.primary() == local_node_name();
+    state.set_primary(primary, term);
+    if save_cluster(&state).is_ok() && was_primary && primary != local_node_name() {
+        println!("Cluster: {primary} is the primary node now");
+        let _ = fs::remove_file("/etc/timely/cluster.version");
+        crate::shared_files::forget_agreement();
     }
 }
 
@@ -1482,7 +1193,18 @@ fn peer_curl_error(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).trim().to_string()
 }
 
-async fn peer_http_get(peer: &ClusterNode, path: &str, token: &str, creds: PeerCreds<'_>) -> Option<serde_json::Value> {
+/// Returns the status and the text of the answer.
+pub(crate) async fn peer_http_post(peer: &ClusterNode, path: &str, token: &str, body: &serde_json::Value, seconds: u32) -> Option<(u16, String)> {
+    let mut req = peer_request(peer, path, token, PeerCreds::default()).ok()?;
+    req.headers.push_str("header = \"Content-Type: application/json\"\n");
+    req.headers.push_str(&format!("data = {}\n", serde_json::to_string(&body.to_string()).ok()?));
+    let out = run_peer_curl(&req, &["-s", "--max-time", &seconds.to_string(), "-w", "\n%{http_code}"]).await.ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (body, status) = text.rsplit_once('\n')?;
+    Some((status.parse().ok().filter(|s| *s > 0)?, body.to_string()))
+}
+
+pub(crate) async fn peer_http_get(peer: &ClusterNode, path: &str, token: &str, creds: PeerCreds<'_>) -> Option<serde_json::Value> {
     let req = peer_request(peer, path, token, creds).ok()?;
     let out = run_peer_curl(&req, &["-sf", "--max-time", "3"]).await.ok()?;
     if !out.status.success() {
@@ -1751,7 +1473,8 @@ async fn write_to_disk_on(host: &str, paths: &[String]) -> Result<(), String> {
 }
 
 /// Stop the container here, copy it and start it there.
-async fn move_ct_files(name: &str, host: &str, volumes: &[String], start_there: bool) -> Result<(), String> {
+async fn move_ct_files(guest: &crate::forget::GuestRef, id: u32, node: &str, host: &str, volumes: &[String], start_there: bool, going: &mut crate::moving::Move) -> Result<(), String> {
+    let crate::forget::GuestRef::Ct(name, _) = guest else { return Err("not a container".into()) };
     let _ = tokio::process::Command::new("lxc-stop").args(["-n", name, "-t", "10"]).status().await;
     let dir = format!("/var/lib/lxc/{name}/");
     copy_to_node("rsync", &["-aHAX", "--numeric-ids"], &dir, host, &dir).await?;
@@ -1769,10 +1492,109 @@ async fn move_ct_files(name: &str, host: &str, volumes: &[String], start_there: 
     copied.extend(volumes.iter().cloned());
     write_to_disk_on(host, &copied).await?;
     let _ = ssh_quiet(host, "grep -q '^root:' /etc/subuid 2>/dev/null || echo 'root:100000:65536' >> /etc/subuid; grep -q '^root:' /etc/subgid 2>/dev/null || echo 'root:100000:65536' >> /etc/subgid").await;
+    // From here on it is there, whatever happens to this host.
+    crate::ha::hand_over(guest, id, node).await?;
     if start_there {
-        ssh_quiet(host, &format!("timely ct start {name}")).await.map_err(|e| format!("The container did not start there: {e}"))?;
+        going.starts_there();
+    }
+    going.stage(crate::moving::Stage::Complete)?;
+    going.arrived().await?;
+    if start_there {
+        if let Err(e) = ssh_quiet(host, &format!("timely ct start {name}")).await {
+            going.stage(crate::moving::Stage::Copying)?;
+            return Err(format!("The container did not start there: {e}"));
+        }
     }
     Ok(())
+}
+
+/// Public ports of a guest that moved, made again on its new host.
+async fn ports_there(host: &str, guest: &crate::forget::GuestRef, ports: Vec<crate::nat::Port>) -> String {
+    if ports.is_empty() {
+        return String::new();
+    }
+    let what = match guest {
+        crate::forget::GuestRef::Vm(id) => format!("vm:{id}"),
+        crate::forget::GuestRef::Ct(name, _) => format!("ct:{name}"),
+    };
+    let list = serde_json::to_string(&ports).unwrap_or_default();
+    match ssh_quiet(host, &format!("timely nat bring {what} {}", sh_quote(&list))).await {
+        // Other lines are what was done for that.
+        Ok(said) => format!(". {}", said.lines().last().unwrap_or("")),
+        Err(e) => format!(". Its public ports were removed, and could not be made there: {e}"),
+    }
+}
+
+/// The disks of a container, and whether each is on a shared storage.
+fn ct_volumes(c: &crate::lxc::ContainerView) -> Vec<(String, bool)> {
+    let more = c.mp_volumes.iter().filter_map(|row| row.split('|').nth(1));
+    let all = std::iter::once(c.rootfs_path.as_str()).chain(more).filter(|p| p.ends_with(".raw") && Path::new(p).exists());
+    all.map(|p| (p.to_string(), crate::storage_pools::is_shared_volume_path(p))).collect()
+}
+
+/// Ask the other node whether a guest with these networks and disks can run
+/// there: a missing storage would otherwise become a directory on its system disk.
+async fn require_place_on_target(host: &str, node: &str, bridges: &[String], disks: &[String]) -> Result<(), String> {
+    let list = |items: &[String]| items.iter().map(|i| sh_quote(i)).collect::<Vec<_>>().join(" ");
+    match ssh_quiet(host, &format!("timely cluster can-come {} -- {}", list(bridges), list(disks))).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.contains("Usage") || e.contains("Unknown") => Ok(()),
+        Err(e) => Err(format!("{node}: {e}. Nothing was moved")),
+    }
+}
+
+/// The answer to that. Disks are where a storage of this host is.
+pub fn can_come(bridges: &[String], disks: &[String]) -> Result<(), String> {
+    bridges.iter().try_for_each(|b| crate::known::bridge(b))?;
+    let roots = crate::storage_pools::file_roots();
+    match disks.iter().find(|d| !d.starts_with("/dev/") && !roots.iter().any(|r| Path::new(d).starts_with(&r.path))) {
+        Some(disk) => Err(format!("There is no storage for {disk} on this host, or it is not mounted")),
+        None => Ok(()),
+    }
+}
+
+/// What a move that was interrupted left on the other node.
+pub(crate) async fn remove_partial_copy(host: &str, guest: &crate::forget::GuestRef, theirs: &[String]) -> Result<(), String> {
+    match guest {
+        crate::forget::GuestRef::Vm(id) => {
+            cleanup_remote_vm_migration(host, *id, theirs).await;
+            Ok(())
+        }
+        crate::forget::GuestRef::Ct(name, _) => {
+            let list = theirs.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
+            ssh_quiet(host, &format!("lxc-stop -k -n {name} >/dev/null 2>&1; umount /var/lib/lxc/{name}/rootfs >/dev/null 2>&1; rm -rf --one-file-system {list}")).await.map(|_| ())
+        }
+    }
+}
+
+/// The guest is complete on another node. Shared disks are its disks there.
+pub(crate) async fn remove_moved_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
+    match guest {
+        crate::forget::GuestRef::Vm(id) => {
+            if let Ok(config) = crate::kvm::get_vm_config(*id) {
+                remove_moved_vm(*id, &vm_disks(*id, &config)).await;
+            }
+        }
+        crate::forget::GuestRef::Ct(name, _) => {
+            if let Some(ct) = crate::lxc::list_containers()?.into_iter().find(|c| c.name == *name) {
+                remove_moved_ct(name, &ct_volumes(&ct));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_moved_ct(name: &str, volumes: &[(String, bool)]) {
+    if volumes.iter().any(|(_, shared)| *shared) {
+        // Keep shared .raw volume intact; remove only source node container config and local volumes
+        let _ = fs::remove_dir_all(format!("/var/lib/lxc/{name}"));
+        let _ = fs::remove_dir_all(format!("/var/lib/timely/snapshots/ct-{name}"));
+        for (volume, _) in volumes.iter().filter(|(_, shared)| !shared) {
+            let _ = fs::remove_file(volume);
+        }
+    } else if let Err(e) = crate::lxc::container_action(name, "destroy") {
+        eprintln!("CT {name} has moved, but was not removed here: {e}");
+    }
 }
 
 /// Migrate an LXC container to a cluster peer node via rsync over SSH.
@@ -1802,21 +1624,7 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
         .into_iter()
         .find(|c| c.name == clean);
     let was_running = ct_info.as_ref().map(|c| c.state == "running").unwrap_or(false);
-    let mut raw_vols: Vec<(String, bool)> = Vec::new();
-    if let Some(ref c) = ct_info {
-        if c.rootfs_path.ends_with(".raw") && Path::new(&c.rootfs_path).exists() {
-            let shared = crate::storage_pools::is_shared_volume_path(&c.rootfs_path);
-            raw_vols.push((c.rootfs_path.clone(), shared));
-        }
-        for row in &c.mp_volumes {
-            if let Some(mp_p) = row.split('|').nth(1) {
-                if mp_p.ends_with(".raw") && Path::new(mp_p).exists() {
-                    let shared = crate::storage_pools::is_shared_volume_path(mp_p);
-                    raw_vols.push((mp_p.to_string(), shared));
-                }
-            }
-        }
-    }
+    let raw_vols = ct_info.as_ref().map(ct_volumes).unwrap_or_default();
     let has_shared_vol = raw_vols.iter().any(|(_, sh)| *sh);
     if has_shared_vol {
         let _ = tokio::process::Command::new("ssh")
@@ -1856,36 +1664,32 @@ pub async fn migrate_ct_to_peer(name: &str, target_node: &str, restart_on_target
     theirs.extend(local_vols.iter().cloned());
     require_free_on_target(&host, target_node, ct_info.as_ref().map(|c| c.ctid), &theirs).await?;
     theirs.push(format!("/var/lib/timely/snapshots/ct-{clean}"));
-    if let Err(e) = move_ct_files(&clean, &host, &local_vols, restart_on_target && was_running).await {
+    let bridges = crate::lxc::ct_bridges(&clean);
+    let disks: Vec<String> = raw_vols.iter().map(|(v, _)| v.clone()).collect();
+    require_place_on_target(&host, target_node, &bridges, &disks).await?;
+    let guest = crate::forget::GuestRef::Ct(clean.clone(), ct_info.as_ref().map(|c| c.ctid));
+    let id = ct_info.as_ref().map_or(0, |c| c.ctid);
+    let mut going = crate::moving::Move::begin(&guest, target_node, &host, &theirs).await?;
+    if let Err(e) = move_ct_files(&guest, id, target_node, &host, &local_vols, restart_on_target && was_running, &mut going).await {
         // Nothing of it was there before, and a second copy must not stay.
-        let list = theirs.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
-        let removed = ssh_quiet(&host, &format!("lxc-stop -k -n {clean} >/dev/null 2>&1; umount /var/lib/lxc/{clean}/rootfs >/dev/null 2>&1; rm -rf --one-file-system {list}")).await;
-        if removed.is_err() && has_shared_vol {
+        let removed = remove_partial_copy(&host, &guest, &theirs).await;
+        if removed.is_err() {
             return Err(format!("{e}. The container stays stopped here, because it could not be checked that it does not run on {target_node}"));
+        }
+        going.end().await;
+        if let Err(e) = crate::ha::hand_over(&guest, id, &local_host).await {
+            eprintln!("{e}");
         }
         if was_running {
             crate::lxc::container_action(&clean, "start").map_err(|s| format!("{e}. The container is still here, but did not start again: {s}"))?;
         }
         return Err(format!("{e}. The container is still here"));
     }
-    if has_shared_vol {
-        // Keep shared .raw volume intact; remove only source node container config and local volumes
-        let _ = fs::remove_dir_all(format!("/var/lib/lxc/{clean}"));
-        let _ = fs::remove_dir_all(format!("/var/lib/timely/snapshots/ct-{clean}"));
-        for (rv, is_shared) in &raw_vols {
-            if !*is_shared {
-                let _ = fs::remove_file(rv);
-            }
-        }
-    } else {
-        let _ = crate::lxc::container_action(&clean, "destroy");
-    }
-    if let Some(ref c) = ct_info {
-        if set_ha_owner("ct", c.ctid, target_node) {
-            push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
-    }
-    }
-    Ok(format!("CT '{clean}' ({} volume(s)) migrated to {target_node} ({host})", raw_vols.len() + 1))
+    let ports = crate::nat::take_along(&guest, &clean);
+    remove_moved_ct(&clean, &raw_vols);
+    going.end().await;
+    let ports = ports_there(&host, &guest, ports).await;
+    Ok(format!("CT '{clean}' ({} volume(s)) migrated to {target_node} ({host}){ports}", raw_vols.len() + 1))
 }
 
 fn extract_host(endpoint: &str) -> String {
@@ -1951,7 +1755,7 @@ async fn finish_mirrors(reader: &mut tokio::io::BufReader<tokio::net::UnixStream
     Err("The copy of the disks did not finish".into())
 }
 
-async fn ssh_quiet(host: &str, command: &str) -> Result<String, String> {
+pub(crate) async fn ssh_quiet(host: &str, command: &str) -> Result<String, String> {
     let out = tokio::process::Command::new("ssh")
         .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", &format!("root@{host}"), command])
         .output()
@@ -1978,6 +1782,59 @@ async fn guest_took_over(host: &str, vmid: u32, runs: bool) -> Result<(), String
     }
 }
 
+/// Its disks: here, there, whether they are on a shared storage, and what QEMU
+/// calls them.
+fn vm_disks(vmid: u32, c: &crate::kvm::VmConfig) -> Vec<(PathBuf, String, bool, String)> {
+    let drive = match c.disk_bus.as_str() {
+        "scsi" => "drive-scsi0",
+        "sata" => "drive-sata0",
+        _ => "drive-virtio0",
+    };
+    let shared = |storage: &str, path: &Path| crate::storage_pools::is_shared_storage(storage) || crate::storage_pools::is_shared_volume_path(&path.to_string_lossy());
+    let mut list = Vec::new();
+    let volume = c.volume_uri.trim();
+    if !volume.starts_with("rbd:") {
+        let path = if volume.is_empty() { crate::kvm::vm_disk_path_for(vmid, &c.storage) } else { PathBuf::from(volume) };
+        // The path of the file says it as well, for a disk that was moved by hand.
+        let is_shared = shared(&c.storage, &path) || crate::storage_pools::is_shared_volume_path(&crate::kvm::vm_disk_path_for(vmid, &c.storage).to_string_lossy());
+        list.push((path.clone(), path.to_string_lossy().to_string(), is_shared, drive.to_string()));
+    }
+    for idx in 0..c.extra_disks.len() {
+        let (storage, _) = crate::kvm::extra_disk_storage_and_bus(c, idx);
+        let volume = c.extra_disk_meta.get(idx).map(|m| m.volume_uri.trim()).unwrap_or("");
+        let path = if !volume.is_empty() && !volume.starts_with("rbd:") { PathBuf::from(volume) } else { crate::kvm::vm_extra_disk_path_for(vmid, idx + 1, &storage) };
+        if path.exists() {
+            list.push((path.clone(), path.to_string_lossy().to_string(), shared(&storage, &path), format!("drive-extra{}", idx + 1)));
+        }
+    }
+    list
+}
+
+/// Shared disks stay, they are those of the VM on its new host.
+async fn remove_moved_vm(vmid: u32, disks: &[(PathBuf, String, bool, String)]) {
+    let _ = fs::remove_file(vm_config_path(vmid));
+    let _ = fs::remove_file(crate::kvm::vm_efivars_path(vmid));
+    let _ = fs::remove_file(crate::kvm::vm_efivars_legacy_path(vmid));
+    let _ = fs::remove_file(Path::new(DATA_ROOT).join("vms").join(format!("{vmid}.snaps.json")));
+    let _ = fs::remove_dir_all(Path::new(DATA_ROOT).join("tpm").join(format!("vm-{vmid}")));
+    for (path, name, _, _) in disks.iter().filter(|(_, _, shared, _)| !shared) {
+        if let Some(dataset) = name.strip_prefix("/dev/zvol/") {
+            let _ = tokio::process::Command::new("zfs").args(["destroy", "-r", dataset]).status().await;
+        } else if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The VM is on the other node. HA has to know; if the others do not answer
+/// now, it finds out itself.
+async fn vm_has_moved(vmid: u32, node: &str) -> String {
+    match crate::ha::hand_over(&crate::forget::GuestRef::Vm(vmid), vmid, node).await {
+        Ok(()) => String::new(),
+        Err(e) => format!(". {e}"),
+    }
+}
+
 pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> Result<String, String> {
     let state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = state
@@ -1995,71 +1852,14 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     require_current_node(&host, target_node).await?;
     crate::foreign::ensure_vm_file(&format!("The configuration of VM {vmid}"), &vm_config_path(vmid))?;
 
-    let cfg = vm_config_path(vmid);
-    let vm_cfg = crate::kvm::get_vm_config(vmid).ok();
-    let vm_storage = vm_cfg
-        .as_ref()
-        .map(|c| c.storage.clone())
-        .unwrap_or_else(|| "local".into());
-    let disk = crate::kvm::vm_disk_path_for(vmid, &vm_storage);
-    let primary_vol_uri = vm_cfg
-        .as_ref()
-        .map(|c| c.volume_uri.trim().to_string())
-        .unwrap_or_default();
-    let primary_is_rbd = primary_vol_uri.starts_with("rbd:");
-    let primary_has_block = !primary_vol_uri.is_empty() && !primary_is_rbd;
-    let primary_shared = primary_is_rbd
-        || crate::storage_pools::is_shared_storage(&vm_storage)
-        || crate::storage_pools::is_shared_volume_path(&disk.to_string_lossy());
-    if !cfg.exists() || (!primary_is_rbd && !primary_has_block && !disk.exists())
-        || (primary_has_block && !Path::new(&primary_vol_uri).exists())
-    {
-        return Err(format!("VM {vmid} files not found"));
+    let vm_config = crate::kvm::get_vm_config(vmid)?;
+    let disk_transfers = vm_disks(vmid, &vm_config);
+    if let Some((path, ..)) = disk_transfers.iter().find(|(path, ..)| !path.exists()) {
+        return Err(format!("The disk {} of VM {vmid} was not found", path.display()));
     }
 
-    // Build list of disks (primary + extra disks) with shared-storage flags & QEMU drive IDs
-    let primary_drive_id = match vm_cfg.as_ref().map(|c| c.disk_bus.as_str()).unwrap_or("virtio") {
-        "scsi" => "drive-scsi0",
-        "sata" => "drive-sata0",
-        _ => "drive-virtio0",
-    }
-    .to_string();
-    let mut disk_transfers: Vec<(std::path::PathBuf, String, bool, String)> = Vec::new();
-    if !primary_is_rbd {
-        let src_p = if primary_has_block {
-            std::path::PathBuf::from(&primary_vol_uri)
-        } else {
-            disk.clone()
-        };
-        let dst_p = src_p.to_string_lossy().to_string();
-        disk_transfers.push((src_p, dst_p, primary_shared, primary_drive_id));
-    }
-    if let Some(ref c) = vm_cfg {
-        for (idx, _) in c.extra_disks.iter().enumerate() {
-            let (st, _) = crate::kvm::extra_disk_storage_and_bus(c, idx);
-            let vol = c.extra_disk_meta.get(idx).map(|m| m.volume_uri.trim()).unwrap_or("");
-            let p = if !vol.is_empty() && !vol.starts_with("rbd:") {
-                std::path::PathBuf::from(vol)
-            } else {
-                crate::kvm::vm_extra_disk_path_for(vmid, idx + 1, &st)
-            };
-            if p.exists() {
-                let ps = p.to_string_lossy().to_string();
-                let is_sh = crate::storage_pools::is_shared_storage(&st)
-                    || crate::storage_pools::is_shared_volume_path(&ps);
-                disk_transfers.push((p, ps, is_sh, format!("drive-extra{}", idx + 1)));
-            }
-        }
-    }
-
-    if online {
-        if let Some(ref c) = vm_cfg {
-            if !c.pci_devices.is_empty() || !c.usb_devices.is_empty() || !c.virtiofs_shares.is_empty() {
-                return Err(format!(
-                    "Online migration of VM {vmid} blocked: detach host PCI/USB/virtiofs devices or use offline migration"
-                ));
-            }
-        }
+    if online && !(vm_config.pci_devices.is_empty() && vm_config.usb_devices.is_empty() && vm_config.virtiofs_shares.is_empty()) {
+        return Err(format!("Online migration of VM {vmid} blocked: detach host PCI/USB/virtiofs devices or use offline migration"));
     }
 
     if !online && list_vms().unwrap_or_default().iter().any(|v| v.config.id == vmid && v.status == "running") {
@@ -2104,7 +1904,56 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
     // A volume of a block storage has to exist there; all others must not.
     theirs.extend(disk_transfers.iter().filter(|(_, dst, shared, _)| !shared && (!dst.starts_with("/dev/") || dst.starts_with("/dev/zvol/"))).map(|(_, dst, _, _)| dst.clone()));
     require_free_on_target(&host, target_node, Some(vmid), &theirs).await?;
+    let bridges = crate::kvm::vm_bridges(&vm_config);
+    let files: Vec<String> = disk_transfers.iter().map(|(_, dst, _, _)| dst.clone()).collect();
+    require_place_on_target(&host, target_node, &bridges, &files).await?;
+    let guest = crate::forget::GuestRef::Vm(vmid);
+    // Not the settings: they are removed with the others in any case.
+    let mut going = crate::moving::Move::begin(&guest, target_node, &host, &theirs[1..]).await?;
+    match move_vm_files(vmid, target_node, &host, online, &vm_config, &disk_transfers, &mut going).await {
+        Ok(done) => {
+            let ports = crate::nat::take_along(&guest, &vm_config.name);
+            remove_moved_vm(vmid, &disk_transfers).await;
+            going.end().await;
+            let ports = ports_there(&host, &guest, ports).await;
+            let told = vm_has_moved(vmid, target_node).await;
+            Ok(format!("{done}{ports}{told}"))
+        }
+        Err(Stopped { why, clean }) => {
+            // Without an answer from there the note stays, and is settled later.
+            if clean {
+                going.end().await;
+            }
+            Err(why)
+        }
+    }
+}
 
+/// Why a VM did not move, and whether nothing of it is left on the other node.
+struct Stopped {
+    why: String,
+    clean: bool,
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Self {
+        Self { why, clean: true }
+    }
+}
+
+async fn move_vm_files(
+    vmid: u32,
+    target_node: &str,
+    host: &str,
+    online: bool,
+    vm_config: &crate::kvm::VmConfig,
+    disk_transfers: &[(PathBuf, String, bool, String)],
+    going: &mut crate::moving::Move,
+) -> Result<String, Stopped> {
+    let host = host.to_string();
+    let vm_cfg = Some(vm_config.clone());
+    let cfg = vm_config_path(vmid);
+    let primary_is_rbd = vm_config.volume_uri.trim().starts_with("rbd:");
     let scp_cfg = tokio::process::Command::new("scp")
         .args([
             "-o", "BatchMode=yes",
@@ -2117,10 +1966,10 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         .await
         .map_err(|e| format!("scp config failed: {e}"))?;
     if !scp_cfg.status.success() {
-        return Err(format!(
+        return Err(Stopped::from(format!(
             "SSH key-based access to root@{host} required: {}",
             String::from_utf8_lossy(&scp_cfg.stderr).trim()
-        ));
+        )));
     }
 
     // Copy OVMF efivars, TPM2 state, and snapshot metadata if present
@@ -2148,14 +1997,14 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         let args: &[&str] = if *program == "rsync" { &["-a"] } else { &[] };
         if let Err(e) = copy_to_node(program, args, from, &host, to).await {
             cleanup_remote_vm_migration(&host, vmid, &[]).await;
-            return Err(format!("{e}. The VM is still here"));
+            return Err(Stopped::from(format!("{e}. The VM is still here")));
         }
     }
     let settings_dir = vec![format!("{DATA_ROOT}/vms")];
     if online {
         if let Err(e) = write_to_disk_on(&host, &settings_dir).await {
             cleanup_remote_vm_migration(&host, vmid, &[]).await;
-            return Err(format!("{e}. The VM is still here"));
+            return Err(Stopped::from(format!("{e}. The VM is still here")));
         }
     }
 
@@ -2166,7 +2015,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
         let mut created_remote_disks: Vec<String> = Vec::new();
         let mut local_drive_ids: Vec<String> = Vec::new();
         let fallback_gb = vm_cfg.as_ref().map(|c| c.disk_gb).unwrap_or(20).max(1);
-        for (src_p, dst_p, is_shared, drv_id) in &disk_transfers {
+        for (src_p, dst_p, is_shared, drv_id) in disk_transfers {
             if *is_shared {
                 continue;
             }
@@ -2194,7 +2043,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 .map_err(|e| format!("Remote disk skeleton create failed: {e}"))?;
             if !prep.status.success() {
                 cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-                return Err(format!("Remote disk prepare failed: {}", String::from_utf8_lossy(&prep.stderr).trim()));
+                return Err(Stopped::from(format!("Remote disk prepare failed: {}", String::from_utf8_lossy(&prep.stderr).trim())));
             }
             created_remote_disks.push(dst_p.clone());
         }
@@ -2282,7 +2131,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 let _ = tc.kill().await;
             }
             cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-            return Err(format!("Remote incoming start failed: {}", String::from_utf8_lossy(&inc.stderr).trim()));
+            return Err(Stopped::from(format!("Remote incoming start failed: {}", String::from_utf8_lossy(&inc.stderr).trim())));
         }
         #[cfg(not(unix))]
         {
@@ -2290,7 +2139,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 let _ = tc.kill().await;
             }
             cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-            return Err(format!("Live migration of VM {vmid} requires Linux"));
+            return Err(Stopped::from(format!("Live migration of VM {vmid} requires Linux")));
         }
         #[cfg(unix)]
         {
@@ -2311,7 +2160,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                     let _ = tc.kill().await;
                 }
                 cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-                return Err(format!("Remote NBD export failed: {}", String::from_utf8_lossy(&nbd_out.stderr).trim()));
+                return Err(Stopped::from(format!("Remote NBD export failed: {}", String::from_utf8_lossy(&nbd_out.stderr).trim())));
             }
         }
         let mut reader = match crate::kvm::qmp_connect_handshake(vmid).await {
@@ -2321,7 +2170,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                     let _ = tc.kill().await;
                 }
                 cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-                return Err(format!("VM {vmid} QMP unavailable for live migration: {e}"));
+                return Err(Stopped::from(format!("VM {vmid} QMP unavailable for live migration: {e}")));
             }
         };
         if has_local_blk {
@@ -2336,7 +2185,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                         let _ = tc.kill().await;
                     }
                     cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-                    return Err(format!("QMP drive-mirror failed for {drv}"));
+                    return Err(Stopped::from(format!("QMP drive-mirror failed for {drv}")));
                 }
             }
             let mut mirror_ready = false;
@@ -2367,7 +2216,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                     let _ = tc.kill().await;
                 }
                 cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
-                return Err("Storage drive-mirror timed out before reaching ready state".into());
+                return Err(Stopped::from("Storage drive-mirror timed out before reaching ready state".to_string()));
             }
         }
         let was_running = is_running(&mut reader).await.unwrap_or(true);
@@ -2377,6 +2226,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             let _ = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate-set-capabilities", "arguments": {
                 "capabilities": [{ "capability": "pause-before-switchover", "state": true }] } })).await;
         }
+        going.stage(crate::moving::Stage::Switching)?;
         let began = qmp_ask(&mut reader, serde_json::json!({ "execute": "migrate", "arguments": { "uri": qmp_uri } })).await;
         let mut done = false;
         let mut switched = false;
@@ -2430,42 +2280,31 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             // Never two of them: the other one goes before this one continues.
             cleanup_remote_vm_migration(&host, vmid, &created_remote_disks).await;
             if !was_running {
-                return Err(format!("{why}. The VM is still here"));
+                return Err(Stopped::from(format!("{why}. The VM is still here")));
             }
             let gone = ssh_quiet(&host, &format!("! kill -0 $(cat /run/timely/vm-{vmid}.pid 2>/dev/null) 2>/dev/null")).await;
             if sent && gone.is_err() {
-                return Err(format!("{why}. The VM is paused here, because it could not be checked that it does not run on {target_node}. Look there before you resume it"));
+                return Err(Stopped { why: format!("{why}. The VM is paused here, because it could not be checked that it does not run on {target_node}. Look there before you resume it"), clean: false });
             }
             let cont = qmp_ask(&mut reader, serde_json::json!({ "execute": "cont" })).await;
             if is_running(&mut reader).await.unwrap_or(false) {
-                return Err(format!("{why}. The VM continues to run here"));
+                return Err(Stopped::from(format!("{why}. The VM continues to run here")));
             }
             let reason = cont.err().unwrap_or_else(|| "it does not continue".into());
-            return Err(format!("{why}. The VM is still here but paused ({reason}). If Resume does not help, stop and start it"));
+            return Err(Stopped::from(format!("{why}. The VM is still here but paused ({reason}). If Resume does not help, stop and start it")));
         }
+        // It is there now, whatever happens to this host.
+        going.stage(crate::moving::Stage::Complete)?;
         let _ = crate::kvm::stop_vm(vmid, true);
-        let _ = fs::remove_file(&cfg);
-        let _ = fs::remove_file(&efivars_q);
-        let _ = fs::remove_file(&efivars_raw);
-        let _ = fs::remove_file(&snaps_meta);
-        let _ = fs::remove_dir_all(&tpm_dir);
-        for (src_p, _, is_shared, _) in &disk_transfers {
-            if !*is_shared {
-                let _ = fs::remove_file(src_p);
-            }
-        }
-        if set_ha_owner("vm", vmid, target_node) {
-            push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
-    }
         return Ok(format!("Live migration completed to {target_node} ({host}:{mig_port})"));
         }
     }
 
     if list_vms().unwrap_or_default().iter().any(|v| v.config.id == vmid && v.status == "running") {
-        return Err(format!("Stop VM {vmid} before offline migration or enable Online migration"));
+        return Err(Stopped::from(format!("Stop VM {vmid} before offline migration or enable Online migration")));
     }
     let mut offline_dst_disks: Vec<String> = Vec::new();
-    for (src_p, dst_p, is_shared, _) in &disk_transfers {
+    for (src_p, dst_p, is_shared, _) in disk_transfers {
         if *is_shared {
             continue;
         }
@@ -2479,7 +2318,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 .map_err(|e| format!("zfs snapshot failed: {e}"))?;
             if !snap_out.status.success() {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("zfs snapshot failed ({snap}): {}", String::from_utf8_lossy(&snap_out.stderr).trim()));
+                return Err(Stopped::from(format!("zfs snapshot failed ({snap}): {}", String::from_utf8_lossy(&snap_out.stderr).trim())));
             }
             let send_cmd = format!(
                 "zfs send '{}' | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} zfs recv -F '{}'",
@@ -2495,12 +2334,12 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 Ok(o) => o,
                 Err(e) => {
                     cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                    return Err(format!("zfs send failed: {e}"));
+                    return Err(Stopped::from(format!("zfs send failed: {e}")));
                 }
             };
             if !out.status.success() {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("zfs send failed ({ds}): {}", String::from_utf8_lossy(&out.stderr).trim()));
+                return Err(Stopped::from(format!("zfs send failed ({ds}): {}", String::from_utf8_lossy(&out.stderr).trim())));
             }
             continue;
         } else if !src_p.is_file() && dst_p.starts_with("/dev/") {
@@ -2512,12 +2351,12 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 Ok(o) => o,
                 Err(e) => {
                     cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                    return Err(format!("blockdev failed: {e}"));
+                    return Err(Stopped::from(format!("blockdev failed: {e}")));
                 }
             };
             if !sz_out.status.success() {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("Source block device {} is invalid or unreadable", src_p.display()));
+                return Err(Stopped::from(format!("Source block device {} is invalid or unreadable", src_p.display())));
             }
             let esc_dst = dst_p.replace('\'', "'\\''");
             let target_blk = tokio::process::Command::new("ssh")
@@ -2534,7 +2373,7 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 .unwrap_or(false);
             if !target_blk {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("Target block device {dst_p} does not exist on {target_node}; create target LV/volume first"));
+                return Err(Stopped::from(format!("Target block device {dst_p} does not exist on {target_node}; create target LV/volume first")));
             }
             let sh_cmd = format!(
                 "dd if='{}' bs=4M status=none | gzip -1 | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@{host} \"gzip -dc | dd of='{}' bs=4M conv=sparse status=none\"",
@@ -2548,12 +2387,12 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
                 Ok(o) => o,
                 Err(e) => {
                     cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                    return Err(format!("block transfer failed: {e}"));
+                    return Err(Stopped::from(format!("block transfer failed: {e}")));
                 }
             };
             if !out.status.success() {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("block transfer failed ({dst_p}): {}", String::from_utf8_lossy(&out.stderr).trim()));
+                return Err(Stopped::from(format!("block transfer failed ({dst_p}): {}", String::from_utf8_lossy(&out.stderr).trim())));
             }
             continue;
         }
@@ -2581,38 +2420,21 @@ pub async fn migrate_vm_to_peer(vmid: u32, target_node: &str, online: bool) -> R
             Ok(o) => o,
             Err(e) => {
                 cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-                return Err(format!("scp disk failed: {e}"));
+                return Err(Stopped::from(format!("scp disk failed: {e}")));
             }
         };
         if !scp_disk.status.success() {
             cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-            return Err(format!("scp disk failed ({}): {}", src_p.display(), String::from_utf8_lossy(&scp_disk.stderr).trim()));
+            return Err(Stopped::from(format!("scp disk failed ({}): {}", src_p.display(), String::from_utf8_lossy(&scp_disk.stderr).trim())));
         }
         offline_dst_disks.push(dst_p.clone());
     }
     let written: Vec<String> = settings_dir.iter().chain(&offline_dst_disks).cloned().collect();
     if let Err(e) = write_to_disk_on(&host, &written).await {
         cleanup_remote_vm_migration(&host, vmid, &offline_dst_disks).await;
-        return Err(format!("{e}. The VM is still here"));
+        return Err(Stopped::from(format!("{e}. The VM is still here")));
     }
-    let _ = fs::remove_file(&cfg);
-    let _ = fs::remove_file(&efivars_q);
-    let _ = fs::remove_file(&efivars_raw);
-    let _ = fs::remove_file(&snaps_meta);
-    let _ = fs::remove_dir_all(&tpm_dir);
-    for (src_p, dst_p, is_shared, _) in &disk_transfers {
-        if !*is_shared {
-            if dst_p.starts_with("/dev/zvol/") {
-                let ds = dst_p.trim_start_matches("/dev/zvol/");
-                let _ = tokio::process::Command::new("zfs").args(["destroy", "-r", ds]).status().await;
-            } else if src_p.is_file() {
-                let _ = fs::remove_file(src_p);
-            }
-        }
-    }
-    if set_ha_owner("vm", vmid, target_node) {
-        push_ha_state_to_alive_peers(&state.nodes, &local_host, &[]).await;
-    }
+    going.stage(crate::moving::Stage::Complete)?;
     let disk_cnt = if primary_is_rbd { disk_transfers.len() + 1 } else { disk_transfers.len() };
     Ok(format!("VM {vmid} migrated ({disk_cnt} disk(s)) to {target_node} ({host})"))
 }
@@ -2678,7 +2500,16 @@ pub fn should_push_cluster_version(local_ver: u64, peer_ver: u64) -> bool {
 }
 
 pub async fn sync_cluster_configs() -> Result<usize, String> {
-    let _lock = SyncLockGuard::acquire(Path::new("/run/timely/cluster-sync.lock"))?;
+    // One that runs already may have read the settings before the last change.
+    let mut tries = 0;
+    let _lock = loop {
+        match SyncLockGuard::acquire(Path::new("/run/timely/cluster-sync.lock")) {
+            Ok(lock) => break lock,
+            Err(e) if tries >= 60 => return Err(e),
+            Err(_) => tries += 1,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
     let mut state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
@@ -2694,7 +2525,14 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     if !is_primary {
         return Ok(0);
     }
+    // Another node may have become the primary one while this one was away.
+    if state.nodes.len() > 2 && !crate::ha::has_majority().await {
+        return Err("More than half of the nodes do not answer, so the settings are not sent".into());
+    }
     state = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
+    if state.primary() != local_host {
+        return Ok(0);
+    }
     let _ = tokio::task::spawn_blocking(crate::storage_pools::ensure_remote_pools_mounted).await;
     let reporting = take_over_changes(&state).await;
     let agreed = crate::shared_files::digests();
@@ -2725,7 +2563,10 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
     by_node.retain(|node, _| active_nodes.contains(node));
 
     let mut local_ids: Vec<u32> = list_vms().unwrap_or_default().into_iter().map(|v| v.config.id).collect();
+    let mut names = ct_names();
+    names.retain(|node, _| active_nodes.contains(node));
     if let Ok(cts) = crate::lxc::list_containers() {
+        names.insert(local_host.clone(), cts.iter().map(|c| c.name.clone()).collect());
         local_ids.extend(cts.into_iter().map(|c| c.ctid));
     }
     local_ids.sort_unstable();
@@ -2748,6 +2589,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
                 })
                 .unwrap_or_default();
             if let Some(arr) = ct_val.get("data").and_then(|d| d.as_array()) {
+                names.insert(node.name.clone(), arr.iter().filter_map(|c| c.get("name").and_then(|x| x.as_str()).map(String::from)).collect());
                 ids.extend(arr.iter().filter_map(|c| c.get("ctid").and_then(|x| x.as_u64()).map(|n| n as u32)));
             }
             ids.sort_unstable();
@@ -2755,6 +2597,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
             by_node.insert(node.name.clone(), ids);
         }
     }
+    let _ = crate::state::save_text(CT_NAMES, &serde_json::to_string(&names).map_err(|e| e.to_string())?);
     let _ = crate::state::save_text(&by_node_path, &serde_json::to_string(&by_node).map_err(|e| e.to_string())?);
 
     let mut guest_ids: Vec<u32> = by_node.values().flatten().copied().collect();
@@ -2773,6 +2616,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         ("/var/lib/timely/cluster.json", "/var/lib/timely/cluster.json"),
         ("/var/lib/timely/cluster-guests.json", "/var/lib/timely/cluster-guests.json"),
         ("/var/lib/timely/cluster-guests-by-node.json", "/var/lib/timely/cluster-guests-by-node.json"),
+        (CT_NAMES, CT_NAMES),
         ("/var/lib/timely/ha.json", "/var/lib/timely/ha.json"),
         ("/var/lib/timely/ha-groups.json", "/var/lib/timely/ha-groups.json"),
         ("/var/lib/timely/ha-affinity.json", "/var/lib/timely/ha-affinity.json"),
@@ -3047,7 +2891,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_cluster_ip_and_evaluates_quorum_cleanly() {
+    fn picks_an_address_for_the_cluster() {
         assert!(is_loopback_host("127.0.0.1"));
         assert!(is_loopback_host("localhost"));
         assert!(!is_loopback_host("192.168.56.11"));
@@ -3055,12 +2899,6 @@ mod tests {
         let peers = vec!["192.168.56.12".into()];
         assert_eq!(pick_preferred_cluster_ip(&ips, &peers).as_deref(), Some("192.168.56.11"));
         assert_eq!(pick_preferred_cluster_ip(&ips, &[]).as_deref(), Some("192.168.56.11"));
-        assert!(evaluate_cluster_quorum(1, 0, false, false));
-        assert!(evaluate_cluster_quorum(3, 2, false, false));
-        assert!(evaluate_cluster_quorum(3, 1, false, false));
-        assert!(!evaluate_cluster_quorum(3, 0, false, false));
-        assert!(!evaluate_cluster_quorum(3, 2, true, false));
-        assert!(evaluate_cluster_quorum(3, 0, true, true));
     }
 
     fn node(name: &str, endpoint: &str, pin: &str) -> ClusterNode {

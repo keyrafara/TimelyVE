@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230h";
-import { renderContextNav } from "./tree.js?v=20261230h";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230i";
+import { renderContextNav } from "./tree.js?v=20261230i";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;

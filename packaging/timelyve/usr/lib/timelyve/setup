@@ -139,9 +139,10 @@ fi
 # Guests that run already must not be started or stopped by an upgrade. The
 # guest service only has to be active, so that it shuts them down with the host.
 start_guest_service() {
-  systemctl is-active -q timely-guests.service && return 0
   mkdir -p /run/timely
+  # Says as well that high availability may start guests.
   touch /run/timely/guests.started
+  systemctl is-active -q timely-guests.service && return 0
   # The migration service runs before this one, so waiting would block it.
   systemctl start --no-block timely-guests.service || true
 }

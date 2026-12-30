@@ -55,6 +55,9 @@ pub fn claim_ct(name: &str, wanted: Option<u32>) -> Result<NewGuest, String> {
     if Path::new("/var/lib/lxc").join(name).exists() {
         return Err(format!("Container '{name}' already exists"));
     }
+    if let Some(node) = crate::cluster::ct_name_elsewhere(name) {
+        return Err(format!("Container '{name}' already exists on node {node}. Permissions and pools know it by its name, so choose another one"));
+    }
     let (id, lock) = claim_id(wanted)?;
     let new = NewGuest { id, _id: lock, _guest: guest };
     drop_leftovers(&GuestRef::Ct(name.to_string(), Some(id)));

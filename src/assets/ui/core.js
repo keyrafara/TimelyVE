@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261230h";
-import { showLanguage } from "./i18n.js?v=20261230h";
+import { showToast } from "./components.js?v=20261230i";
+import { showLanguage } from "./i18n.js?v=20261230i";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -84,6 +84,7 @@ export const state = {
   haGroups: [],
   haAffinity: [],
   haWatchdog: { softdog_enabled: false, device_present: false },
+  heard: {},
   groups: [],
   mappings: [],
   sdnIpam: [],
