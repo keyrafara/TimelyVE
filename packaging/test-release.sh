@@ -2,7 +2,8 @@
 # Tests released files in a virtual machine of its own:
 #
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
-#     an update with a running container, then a restart of the host. With
+#     an update with a running container, a mail from the panel, then a restart
+#     of the host. With
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
 #     before and after it, and sees which logins last. That changes this
 #     computer (names, nginx, a CA).
