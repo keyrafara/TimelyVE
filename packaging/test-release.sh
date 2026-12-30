@@ -4,7 +4,7 @@
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
 #     an update with a running container, then a restart of the host. With
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
-#     before and after it. That changes this computer (names, nginx, a CA).
+#     before and after it, and sees which logins last. That changes this computer (names, nginx, a CA).
 #   test-release.sh disks NEW.deb
 #     RAID, ZFS, LVM, snapshots and ISOs on empty disks, by test-disks.sh
 #   test-release.sh iso bios|uefi FILE.iso
@@ -113,21 +113,27 @@ addresses() {
   sudo tee /etc/nginx/conf.d/timely-test.conf >/dev/null <<END
 ssl_certificate $WORK/tls.pem;
 ssl_certificate_key $WORK/tls.key;
-server { listen 443 ssl; server_name public.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; proxy_set_header Host \$host; } }
-server { listen 443 ssl; server_name inner.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; } }
+server { listen 127.0.0.1:443 ssl; server_name public.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; proxy_set_header Host \$host; } }
+server { listen 127.0.0.1:443 ssl; server_name inner.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; } }
 END
+  sudo rm -f /etc/nginx/sites-enabled/default
   sudo nginx -t -q || fail "the settings of nginx"
-  local try
-  for try in 1 2 3 4 5; do
-    sudo systemctl restart nginx && return
-    sudo journalctl -u nginx --no-pager -n 15; sudo ss -tlnp '( sport = :80 or sport = :443 )'
-    sleep "$try"
-  done
-  fail "nginx in front of the panel"
+  sudo systemctl restart nginx || { sudo journalctl -u nginx --no-pager -n 15; sudo ss -tlnp; fail "nginx in front of the panel"; }
 }
 
 signing_in() {
-  WEB_PORT="$WEB_PORT" PASSWORD="$PASSWORD" "$BROWSER" "$HERE/test-login.py" "$1" "$WORK/login.json" || fail "signing in with Chrome, $1 the update"
+  WEB_PORT="$WEB_PORT" PASSWORD="$PASSWORD" "$BROWSER" "$HERE/test-login.py" "$1" "$WORK/login.json" || fail "signing in with Chrome: $1"
+}
+
+# As if every password had been entered a day ago.
+long_ago() {
+  on 'systemctl stop timely-daemon; python3 -' <<'END' && on 'systemctl start timely-daemon'
+import json
+file = "/etc/timely/sessions.json"
+devices = json.load(open(file))
+for device in devices: device["confirmed_at"] -= 86400
+json.dump(devices, open(file, "w"))
+END
 }
 
 update() {
@@ -191,12 +197,22 @@ END
   ok "a new container runs"
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi
 
+  if [ -n "${BROWSER:-}" ]; then
+    signing_in stay
+    check "only root reads the devices that are signed in" on '[ "$(stat -c "%a %U" /etc/timely/sessions.json)" = "600 root" ]'
+  fi
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
   until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; fi
   until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
+  if [ -n "${BROWSER:-}" ]; then
+    signing_in stayed
+    long_ago
+    until_ok 60 "the panel is back" on '. ./helpers; api GET /health'
+    signing_in asked
+  fi
 }
 
 # --- disks --------------------------------------------------------------------
