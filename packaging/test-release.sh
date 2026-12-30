@@ -116,7 +116,14 @@ ssl_certificate_key $WORK/tls.key;
 server { listen 443 ssl; server_name public.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; proxy_set_header Host \$host; } }
 server { listen 443 ssl; server_name inner.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; } }
 END
-  sudo systemctl restart nginx
+  sudo nginx -t -q || fail "the settings of nginx"
+  local try
+  for try in 1 2 3 4 5; do
+    sudo systemctl restart nginx && return
+    sudo journalctl -u nginx --no-pager -n 15; sudo ss -tlnp '( sport = :80 or sport = :443 )'
+    sleep "$try"
+  done
+  fail "nginx in front of the panel"
 }
 
 signing_in() {
@@ -205,7 +212,8 @@ disks() {
     rm -f "$WORK/t$i.img"; truncate -s 2G "$WORK/t$i.img"
     extra+=(-drive "file=$WORK/t$i.img,format=raw,if=none,id=t$i,cache=unsafe" -device "virtio-blk-pci,drive=t$i,serial=t$i")
   done
-  machine -drive "file=$WORK/disk.qcow2,if=virtio,cache=unsafe" "${SEED[@]}" "${extra[@]}"
+  # Named as the first one, or the BIOS tries an empty disk and gives up.
+  machine -drive "file=$WORK/disk.qcow2,if=none,id=system,cache=unsafe" -device virtio-blk-pci,drive=system,bootindex=0 "${SEED[@]}" "${extra[@]}"
   until_ok 400 "the machine is up" on true
   LIMIT=400 on 'command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null' || true
   helpers > "$WORK/helpers"
