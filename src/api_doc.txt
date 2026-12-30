@@ -98,7 +98,8 @@ POST /backups/pbs-jobs | Administrator | Add a job for Proxmox Backup Server
 DELETE /backups/pbs-jobs/{id} | Administrator | Remove a job
 POST /backups/pbs-jobs/{id}/run | Administrator | Run a job now
 == Pools, users and permissions
-GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see
+GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see, with what their guests have and what is left of the limits
+GET /resource-pools/{id} | Pool.Audit on /pool/{id} | One pool, also with the free space of its storages
 POST /resource-pools | Administrator | Create a pool or change it; what is left out stays
 DELETE /resource-pools/{id} | Administrator | Remove a pool, not its guests
 GET /access/roles | signed in | Roles, and the privileges a role can be made of
@@ -147,11 +148,11 @@ POST /storage/lxc-templates/download-url | PVEAdmin | Download an image from an 
 POST /storage/lxc-templates/oci | PVEAdmin | Fetch an OCI image, as from Docker Hub
 POST /storage/lxc-templates/upload | Datastore.Allocate on /storage/{storage} | Upload an image
 DELETE /storage/lxc-templates/{name} | PVEAdmin | Remove an image
-GET /storage/volumes | Datastore.Audit on /storage/{storage} | Disks on a storage, and which guest uses them
+GET /storage/volumes | Datastore.Audit on /storage/{storage} | Disks on a storage, and which guest uses them. With only a permission on a path: Datastore.Allocate
 DELETE /storage/volumes/{name} | PVEAdmin | Remove a disk that no guest uses
-GET /storage/snippets | Datastore.Audit on /storage/{storage} | Snippets for cloud-init and hook scripts
+GET /storage/snippets | Datastore.Audit on /storage/{storage} | Snippets for cloud-init and hook scripts. With only a permission on a path: Datastore.Allocate
 POST /storage/snippets | Administrator | Save a snippet
-GET /storage/snippets/{name} | Datastore.Audit on /storage/{storage} | Read a snippet
+GET /storage/snippets/{name} | Datastore.Audit on /storage/{storage} | Read a snippet. With only a permission on a path: Datastore.Allocate
 DELETE /storage/snippets/{name} | Administrator | Remove a snippet
 GET /storage/zfs | Sys.Audit on /nodes | ZFS pools
 POST /storage/zfs | Administrator | Create a ZFS pool

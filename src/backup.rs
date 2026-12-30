@@ -1552,18 +1552,19 @@ async fn restore_vm_archive(
         return Err(format!("Stop running VM {new_id} before restoring over it"));
     }
     // Held until the VM is complete.
-    let (_new, _lock);
+    let (_new, _lock, _room);
     let guest = crate::forget::GuestRef::Vm(new_id);
     let mut joined = None;
     let mut before = None;
     if !vm_config_path(new_id).exists() && !opts.force.unwrap_or(false) {
         _new = crate::new_guest::claim_vm(Some(new_id)).map_err(|e| format!("{e} (or enable force overwrite)"))?;
-        joined = Some(opts.place.join(guest)?);
+        joined = Some(opts.place.join(guest, crate::quota::of_vm(&cfg))?);
     } else if !opts.force.unwrap_or(false) {
         return Err(format!("Guest ID {new_id} is already used by VM {new_id} (or enable force overwrite)"));
     } else {
         opts.place.may_replace(&guest)?;
         _lock = crate::busy::begin(&guest, "a restore")?;
+        _room = crate::quota::change(&guest, crate::quota::of_vm(&cfg))?;
         before = read_vm_config(&vm_config_path(new_id));
         // Before the disks are replaced: the new settings could not be saved.
         let path = vm_config_path(new_id);
@@ -1773,7 +1774,7 @@ async fn restore_raw_ct_archive(
     if exists && !opts.force.unwrap_or(false) {
         return Err(format!("Container '{name}' already exists (enable force overwrite or destroy it first)"));
     }
-    let joined = if exists { None } else { Some(opts.place.join(guest)?) };
+    let joined = if exists { None } else { Some(opts.place.join(guest.clone(), crate::quota::Amount::default())?) };
     // Unpack next to the target, so a broken archive leaves the old one alone.
     fs::create_dir_all("/var/lib/lxc").map_err(|e| e.to_string())?;
     let work = WorkDir::new_in(Path::new("/var/lib/lxc"), ".timely-ctrest")?;
@@ -1790,6 +1791,10 @@ async fn restore_raw_ct_archive(
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     crate::foreign::ensure_ct_file(&format!("Backup {clean}"), &work.path().join(&name).join("config"))?;
+    // Only now it is known what it needs.
+    let config = fs::read_to_string(work.path().join(&name).join("config")).unwrap_or_default();
+    let unpacked = config.replace(&*target.to_string_lossy(), &work.path().join(&name).to_string_lossy());
+    let _room = crate::quota::change(&guest, crate::quota::of_ct_config(&config).plus(crate::quota::Amount::disk(crate::lxc::ct_disk_gb(&name, &unpacked))))?;
     if exists {
         fs::rename(&target, work.path().join(".replaced")).map_err(|e| format!("replace '{name}' failed: {e}"))?;
     }
@@ -1871,6 +1876,7 @@ async fn restore_backup_from_path(
     let archived_id = peek_pct.as_deref().and_then(ct_id_in);
     let original = derive_vzdump_ct_name(&clean);
     let guest = crate::forget::GuestRef::Ct(ct_name.clone(), None);
+    let needs = peek_pct.as_deref().map_or_else(Default::default, |conf| ct_needs(&ct_name, conf, opts.disk_gb));
     if ct_dir.exists() {
         if !opts.force.unwrap_or(false) {
             return Err(format!("Container '{ct_name}' already exists; enable force overwrite, destroy it first or specify a new Target Name"));
@@ -1880,6 +1886,7 @@ async fn restore_backup_from_path(
         if crate::lxc::is_ct_running_live(&ct_name) {
             return Err(format!("Stop running container '{ct_name}' before restoring over it"));
         }
+        let _room = crate::quota::change(&guest, needs)?;
         // It stays what it is for the rest of the settings: same ID.
         let id = fs::read_to_string(ct_dir.join("config")).ok().and_then(|c| ct_id_in(&c)).or(archived_id).unwrap_or(100);
         let old = crate::set_aside::SetAside::new(&ct_name, crate::lxc::ct_disk_files(&ct_name))?;
@@ -1891,7 +1898,7 @@ async fn restore_backup_from_path(
     let renamed = ct_name != original;
     let wanted = opts.target_id.or(archived_id.filter(|id| !renamed && crate::kvm::vm_id_taken(*id).is_none()));
     let new = crate::new_guest::claim_ct(&ct_name, wanted)?;
-    let joined = opts.place.join(guest.clone())?;
+    let joined = opts.place.join(guest.clone(), needs)?;
     let identity = CtIdentity {
         id: new.id,
         renew: renamed || archived_id.is_some_and(|a| a != new.id),
@@ -2051,6 +2058,7 @@ async fn unpack_ct_archive(
     // Innermost mount first.
     while restore_volumes.pop().is_some() {}
 
+    let mut _room = None;
     // Always pack directory rootfs into an isolated .raw ext4 loop disk so df -h and quota match CT disk size
     if !used_raw {
         let requested_gb = opts
@@ -2059,6 +2067,7 @@ async fn unpack_ct_archive(
             .or_else(|| parse_pct_rootfs_gb(&pct_raw));
         let src_clone = rootfs_dir.clone();
         let raw_clone = raw_img.clone();
+        let (name, conf) = (ct_name.to_string(), pct_raw.clone());
         let packed_gb = tokio::task::spawn_blocking(move || {
             let rootfs_str = src_clone.to_string_lossy().to_string();
             let used_kb = std::process::Command::new("du")
@@ -2078,16 +2087,20 @@ async fn unpack_ct_archive(
                 .map(|g| g.max(min_fit_gb))
                 .unwrap_or_else(|| used_kb.div_ceil(1_048_576).saturating_add(4).max(8))
                 .clamp(1, 4096);
+            let guest = crate::forget::GuestRef::Ct(name.clone(), None);
+            // Kept until the settings are saved.
+            let room = crate::quota::change(&guest, ct_needs(&name, &conf, Some(auto_gb)))?;
             crate::ct_image::from_dir(&src_clone, &raw_clone, auto_gb).map(|()| {
                 let _ = fs::remove_dir_all(&src_clone);
-                auto_gb
+                (auto_gb, room)
             })
         })
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r);
         match packed_gb {
-            Ok(gb) => {
+            Ok((gb, room)) => {
+                _room = Some(room);
                 used_raw = true;
                 final_disk_gb = Some(gb);
             }
@@ -2158,6 +2171,14 @@ async fn unpack_ct_archive(
         String::new()
     };
     Ok((format!("Restored LXC container '{ct_name}'{disk_note} from {clean}"), Some(identity.id)))
+}
+
+/// What a container with these settings needs. `rootfs_gb` is for another size
+/// than it had.
+fn ct_needs(name: &str, pct_conf: &str, rootfs_gb: Option<u64>) -> crate::quota::Amount {
+    let rootfs = rootfs_gb.filter(|g| *g >= 1).or_else(|| parse_pct_rootfs_gb(pct_conf)).unwrap_or(0).min(4096);
+    let volumes: u64 = parse_pct_volumes(pct_conf).iter().map(|v| v.size_gb).sum();
+    crate::quota::of_ct_config(&build_lxc_config_from_pct(name, pct_conf)).plus(crate::quota::Amount::disk(rootfs + volumes))
 }
 
 /// One `mpN` line of a pct.conf.
@@ -3266,8 +3287,9 @@ pub async fn restore_proxmox_vma(
     let wanted = target_id.filter(|id| *id >= 100 && crate::kvm::vm_id_taken(*id).is_none());
     let new = crate::new_guest::claim_vm(wanted)?;
     let vmid = new.id;
-    let joined = place.join(crate::forget::GuestRef::Vm(vmid))?;
     let mut cfg = parse_vma_qemu_conf(vmid, filename, &qemu_conf, primary_bytes);
+    let others = disks.iter().skip(1).map(|(_, bytes)| (bytes / (1024 * 1024 * 1024)).max(1)).sum();
+    let joined = place.join(crate::forget::GuestRef::Vm(vmid), crate::quota::of_vm(&cfg).plus(crate::quota::Amount::disk(others)))?;
     crate::kvm::normalize_config_strings(&mut cfg);
 
     for (idx, (raw_path, sz_bytes)) in disks.iter().enumerate() {

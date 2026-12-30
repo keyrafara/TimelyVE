@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 use crate::access::{has_privilege, Rules, SessionInfo};
 use crate::auth::{change_resource_pools, list_resource_pools, ResourcePool};
 use crate::forget::GuestRef;
+use crate::quota::{Amount, Room};
 
 fn path(pool: &ResourcePool) -> String {
     format!("/pool/{}", pool.id)
 }
 
-fn holds(pool: &ResourcePool, guest: &GuestRef) -> bool {
+pub(crate) fn holds(pool: &ResourcePool, guest: &GuestRef) -> bool {
     match guest {
         GuestRef::Vm(id) => pool.vms.contains(id),
         GuestRef::Ct(name, _) => pool.cts.contains(name),
@@ -130,21 +131,32 @@ impl Place {
         Self::of_pools(Account::now(info), |p| holds(p, guest))
     }
 
+    /// A container without a limit of its own can use all of the host.
+    pub fn check_ct_has_limits(&self, cores: bool, memory: bool) -> Result<(), String> {
+        let limits = self.pools.first().map(|p| p.limits).unwrap_or_default();
+        let missing = [(limits.cores.is_some() && !cores, "cores"), (limits.memory_mb.is_some() && !memory, "memory_mb")];
+        match missing.iter().find(|(m, _)| *m) {
+            Some((_, what)) => Err(format!("The resource pool has a limit: give `{what}` for the container")),
+            None => Ok(()),
+        }
+    }
+
     /// Put a new guest into its pool. It is taken out again if it does not get
     /// complete. After its ID or name was claimed: that removes what an earlier
     /// guest had.
-    pub fn join(&self, guest: GuestRef) -> Result<Joined, String> {
-        let Some(pool) = self.pools.first() else { return Ok(Joined { guest: None }) };
-        change_resource_pools(|list| {
+    pub fn join(&self, guest: GuestRef, needs: Amount) -> Result<Joined, String> {
+        let Some(pool) = self.pools.first() else { return Ok(Joined { guest: None, room: None }) };
+        let room = change_resource_pools(|list| {
             let now = list.iter_mut().find(|p| p.id == pool.id && p.mark == pool.mark).ok_or_else(|| format!("The resource pool '{}' was removed", pool.id))?;
+            let room = crate::quota::take(&guest, needs, std::iter::once(&*now))?;
             match &guest {
                 GuestRef::Vm(id) if !now.vms.contains(id) => now.vms.push(*id),
                 GuestRef::Ct(name, _) if !now.cts.contains(name) => now.cts.push(name.clone()),
                 _ => {}
             }
-            Ok(())
+            Ok(room)
         })?;
-        Ok(Joined { guest: Some(guest) })
+        Ok(Joined { guest: Some(guest), room: Some(room) })
     }
 
     /// The storage for a disk or a backup. Without a wish it is the usual one,
@@ -355,11 +367,14 @@ impl Place {
 #[must_use]
 pub struct Joined {
     guest: Option<GuestRef>,
+    room: Option<Room>,
 }
 
 impl Joined {
+    /// After its settings were saved: they are counted from now on.
     pub fn keep(mut self) {
         self.guest = None;
+        self.room = None;
     }
 }
 
@@ -379,6 +394,28 @@ impl Drop for Joined {
             eprintln!("A guest that was not made is still in its resource pool: {e}");
         }
     }
+}
+
+/// A pool with what its guests have, and what is left of its limits.
+pub fn with_usage(pool: &ResourcePool) -> serde_json::Value {
+    let used = crate::quota::usage(pool);
+    let mut value = serde_json::json!(pool);
+    value["usage"] = serde_json::json!(used);
+    value["remaining"] = serde_json::json!(pool.limits.minus(used));
+    value
+}
+
+/// The same with the free space of the storages that the pool gives.
+pub fn details(id: &str) -> Result<serde_json::Value, String> {
+    let pool = list_resource_pools().into_iter().find(|p| p.id == id).ok_or_else(|| format!("There is no resource pool '{id}'"))?;
+    let mut value = with_usage(&pool);
+    let storages = crate::storage_pools::list_pools();
+    value["storage_space"] = storages
+        .iter()
+        .filter(|s| pool.storage.contains(&s.id))
+        .map(|s| serde_json::json!({ "id": s.id, "total_bytes": s.total_bytes, "free_bytes": s.total_bytes.saturating_sub(s.used_bytes), "available": s.enabled && s.problem.is_empty() }))
+        .collect();
+    Ok(value)
 }
 
 /// Beside a backup: the pools its guest was in. IDs and names are used again,

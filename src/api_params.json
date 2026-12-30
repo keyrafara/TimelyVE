@@ -233,6 +233,9 @@
   "GET /node/history": [
     {"name":"range","in":"query","type":"string"}
   ],
+  "GET /resource-pools/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
   "GET /shell/ws": [
     {"name":"target","in":"query","type":"string"},
     {"name":"cols","in":"query","type":"integer"},
@@ -756,7 +759,8 @@
     {"name":"vms","in":"body","type":"list of integer"},
     {"name":"cts","in":"body","type":"list of string"},
     {"name":"storage","in":"body","type":"list of string"},
-    {"name":"networks","in":"body","type":"list of string"}
+    {"name":"networks","in":"body","type":"list of string"},
+    {"name":"limits","in":"body","type":"object {cores: integer, memory_mb: integer, disk_gb: integer}"}
   ],
   "POST /schedules": [
     {"name":"target_type","in":"body","type":"string"},

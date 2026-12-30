@@ -33,6 +33,7 @@ also restart the machine once.
 | `network.rs`, `nat.rs`, `vmbr1.rs`, `guest_dhcp.rs`, `firewall.rs` | Networks, ports, DHCP, firewall |
 | `storage*.rs`, `backup.rs`, `raid.rs`, `smb.rs`, `nas_files.rs` | Storage, backups, shares, the page Files |
 | `auth.rs`, `access.rs`, `roles.rs`, `pools.rs`, `devices.rs`, `browsers.rs`, `login_limit.rs` | Users, tokens, roles and permissions, resource pools, sign-in, the devices that are signed in, and which ones are new |
+| `quota.rs` | Limits of resource pools for CPU, RAM and disk. What makes a guest larger holds a `Room` until its settings are saved |
 | `api_doc.rs`, `api_doc.txt`, `api_params.json` | The page API. A new route goes into `api_doc.txt`; `TIMELY_WRITE_API_PARAMS=1 cargo test api_doc` writes the parameters. A test fails when a route is missing |
 | `state.rs` | Every file in `/etc/timely` is changed under its lock and saved as a whole |
 | `src/assets/ui/` | The panel, plain JavaScript modules. `i18n.js` has the Indonesian texts, by their English ones |
