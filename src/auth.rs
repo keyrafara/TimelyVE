@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
+use crate::devices::{Device, DeviceView, Devices, Login};
 use crate::kvm::sanitize_tag;
 
 const AUTH_FILE: &str = "/etc/timely/admin.conf";
@@ -1038,23 +1039,8 @@ pub struct CreateTokenRequest {
     pub privsep: Option<bool>,
 }
 
-const SESSIONS_FILE: &str = "/run/timely/sessions.json";
-
-fn load_persisted_sessions() -> HashMap<String, SessionInfo> {
-    fs::read_to_string(SESSIONS_FILE)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
 pub fn write_secret_file(path: &std::path::Path, content: &str) -> Result<(), String> {
     crate::state::save_secret_text(path, content)
-}
-
-fn persist_sessions(map: &HashMap<String, SessionInfo>) {
-    if let Ok(json) = serde_json::to_string(map) {
-        let _ = write_secret_file(std::path::Path::new(SESSIONS_FILE), &json);
-    }
 }
 
 fn valid_oidc_http_url(u: &str) -> bool {
@@ -1157,6 +1143,7 @@ struct OidcPending {
     ts: u64,
     verifier: String,
     nonce: String,
+    keep: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1168,21 +1155,67 @@ pub struct TfaPending {
     pub has_totp: bool,
     pub recovery_count: usize,
     pub has_webauthn: bool,
+    /// "Keep me signed in" of the first step.
+    pub keep: bool,
     pub created_at: u64,
 }
 
 #[derive(Clone)]
 pub struct AuthStore {
-    sessions: Arc<RwLock<HashMap<String, SessionInfo>>>,
+    devices: Arc<RwLock<Devices>>,
+    signed_out: tokio::sync::broadcast::Sender<String>,
     oidc_states: Arc<RwLock<HashMap<String, OidcPending>>>,
     webauthn_challenges: Arc<RwLock<HashMap<String, (String, u64)>>>,
     tfa_tickets: Arc<RwLock<HashMap<String, TfaPending>>>,
 }
 
+/// Says when a device is signed out by somebody.
+pub struct SignedOut {
+    key: Option<String>,
+    gone: tokio::sync::broadcast::Receiver<String>,
+}
+
+impl SignedOut {
+    /// Never ends without a device, or when its time is over: who works in a
+    /// console may finish.
+    pub async fn wait(&mut self) {
+        use tokio::sync::broadcast::error::RecvError;
+        while let Some(key) = &self.key {
+            match self.gone.recv().await {
+                Ok(gone) if gone == *key => return,
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+        std::future::pending().await
+    }
+}
+
+/// What the password of somebody is on this host now, in the form it is stored
+/// in. `None` when the user or the realm is not there any more.
+fn credential_of(username: &str, realm: &str, external: bool) -> Option<String> {
+    if external {
+        let r = crate::enterprise::list_realms().into_iter().find(|r| r.name == realm)?;
+        return Some(format!("{}\n{}\n{}", r.kind, r.endpoint, r.base_dn_or_client));
+    }
+    let (admin, password) = load_admin_credentials();
+    if username == "root" || username == admin {
+        return Some(password);
+    }
+    let user = load_users().into_iter().find(|u| u.enabled && u.username == username)?;
+    // Such a user may sign in with the password of the system account as well.
+    let shadow = fs::read_to_string("/etc/shadow").unwrap_or_default();
+    let system = shadow.lines().filter_map(|l| l.split_once(':')).find(|(name, _)| *name == username);
+    let system = system.and_then(|(_, rest)| rest.split(':').next()).unwrap_or("");
+    Some(format!("{}\n{system}", user.password))
+}
+
 impl AuthStore {
     pub fn new() -> Self {
+        let _ = fs::remove_file(crate::devices::OLD_FILE);
         Self {
-            sessions: Arc::new(RwLock::new(load_persisted_sessions())),
+            devices: Arc::new(RwLock::new(Devices::load(Path::new(crate::devices::FILE), unix_now()))),
+            signed_out: tokio::sync::broadcast::channel(64).0,
             oidc_states: Arc::new(RwLock::new(HashMap::new())),
             webauthn_challenges: Arc::new(RwLock::new(HashMap::new())),
             tfa_tickets: Arc::new(RwLock::new(HashMap::new())),
@@ -1198,6 +1231,7 @@ impl AuthStore {
         has_totp: bool,
         recovery_count: usize,
         has_webauthn: bool,
+        keep: bool,
     ) -> String {
         let ticket = base64url_nopad(&random_bytes(32));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -1218,6 +1252,7 @@ impl AuthStore {
                 has_totp,
                 recovery_count,
                 has_webauthn,
+                keep,
                 created_at: now,
             },
         );
@@ -1272,10 +1307,10 @@ impl AuthStore {
     }
 
     pub async fn create_oidc_state(&self, realm_name: &str) -> String {
-        self.create_oidc_state_full(realm_name, "", "").await
+        self.create_oidc_state_full(realm_name, "", "", false).await
     }
 
-    async fn create_oidc_state_full(&self, realm_name: &str, verifier: &str, nonce: &str) -> String {
+    async fn create_oidc_state_full(&self, realm_name: &str, verifier: &str, nonce: &str, keep: bool) -> String {
         let st = random_hex(16);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut guard = self.oidc_states.write().await;
@@ -1292,6 +1327,7 @@ impl AuthStore {
                 ts: now,
                 verifier: verifier.to_string(),
                 nonce: nonce.to_string(),
+                keep,
             },
         );
         st
@@ -1430,7 +1466,7 @@ impl AuthStore {
     }
 
     /// Perform OIDC authorization URL discovery using <issuer>/.well-known/openid-configuration.
-    pub async fn oidc_start_url(&self, realm_name: &str, redirect_uri: &str) -> Result<String, String> {
+    pub async fn oidc_start_url(&self, realm_name: &str, redirect_uri: &str, keep: bool) -> Result<String, String> {
         let realm = crate::enterprise::list_realms()
             .into_iter()
             .find(|r| r.name == realm_name && r.kind == "oidc")
@@ -1440,7 +1476,7 @@ impl AuthStore {
         let verifier = random_hex(32);
         let challenge = base64url_nopad(&sha256(verifier.as_bytes()));
         let nonce = random_hex(16);
-        let st = self.create_oidc_state_full(realm_name, &verifier, &nonce).await;
+        let st = self.create_oidc_state_full(realm_name, &verifier, &nonce, keep).await;
         Ok(format!(
             "{auth_ep}?response_type=code&scope=openid%20email%20profile&client_id={}&redirect_uri={}&state={st}&code_challenge={challenge}&code_challenge_method=S256&nonce={nonce}",
             url_encode(&realm.base_dn_or_client),
@@ -1448,8 +1484,8 @@ impl AuthStore {
         ))
     }
 
-    /// Exchange OIDC authorization code for userinfo and create a TimelySession.
-    pub async fn oidc_complete_callback(&self, code: &str, state_tok: &str, redirect_uri: &str) -> Result<(String, String, String), String> {
+    /// Exchange OIDC authorization code for userinfo: who signs in.
+    pub async fn oidc_complete_callback(&self, code: &str, state_tok: &str, redirect_uri: &str) -> Result<Login, String> {
         use tokio::io::AsyncWriteExt;
         if get_security_policy().enforce_2fa {
             return Err("Local 2FA enforcement policy blocks external OIDC login without local 2FA".into());
@@ -1510,58 +1546,106 @@ impl AuthStore {
             .unwrap_or("oidc-user")
             .to_string();
         let role = if realm.default_role.is_empty() { "PVEAuditor".into() } else { realm.default_role };
-        let session = self.create_session_with_realm(&username, &role, &realm_name, true).await;
         record_audit(&username, "oidc-login", &realm_name, true, &format!("role={role}"));
-        Ok((session, username, role))
+        Ok(Login { username, role, realm: realm_name, external: true, keep: pending.keep, ..Default::default() })
     }
 
-    pub async fn create_session(&self, username: &str, role: &str) -> String {
-        self.create_session_with_realm(username, role, "", false).await
+    /// The token for the browser of somebody who just showed who they are.
+    pub async fn sign_in(&self, login: Login) -> String {
+        let mut devices = self.devices.write().await;
+        let credential = credential_of(&login.username, &login.realm, login.external).unwrap_or_default();
+        devices.add(login, &credential, unix_now())
     }
 
-    pub async fn create_session_ext(&self, username: &str, role: &str, external: bool) -> String {
-        self.create_session_with_realm(username, role, "", external).await
-    }
-
-    pub async fn create_session_with_realm(&self, username: &str, role: &str, realm: &str, external: bool) -> String {
-        let token = format!("timely_{}", random_hex(16));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut guard = self.sessions.write().await;
-        guard.retain(|_, v| v.expires_at == 0 || v.expires_at > now);
-        guard.insert(
-            token.clone(),
-            SessionInfo {
-                username: username.to_string(),
-                role: role.to_string(),
-                expires_at: now.saturating_add(43200),
-                external,
-                token_id: None,
-                realm: realm.to_string(),
-            },
-        );
-        persist_sessions(&guard);
-        token
-    }
-
-    pub async fn revoke_user_sessions(&self, username: &str) {
-        let mut guard = self.sessions.write().await;
-        let before = guard.len();
-        guard.retain(|_, v| v.username != username);
-        if guard.len() != before {
-            persist_sessions(&guard);
+    /// The device with this token, as long as it is signed in.
+    pub async fn device(&self, token: &str) -> Option<Device> {
+        let now = unix_now();
+        let device = self.devices.read().await.find(token, now, |d| credential_of(&d.username, &d.realm, d.external))?;
+        if Devices::is_due(&device, now) {
+            self.devices.write().await.used(device.key(), now);
         }
+        Some(device)
     }
 
-    pub async fn validate_session(&self, token: &str) -> Option<SessionInfo> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let info = self.sessions.read().await.get(token).cloned()?;
-        if info.expires_at > 0 && now > info.expires_at {
-            let mut guard = self.sessions.write().await;
-            guard.remove(token);
-            persist_sessions(&guard);
-            return None;
+    pub async fn devices_of(&self, device: &Device) -> Vec<DeviceView> {
+        self.devices.read().await.list(device, unix_now())
+    }
+
+    async fn sign_out(&self, which: impl Fn(&Device) -> bool) -> usize {
+        let gone = self.devices.write().await.sign_out(unix_now(), which);
+        self.tell_signed_out(gone)
+    }
+
+    fn tell_signed_out(&self, keys: Vec<String>) -> usize {
+        let count = keys.len();
+        for key in keys {
+            // An error says that no console is open.
+            let _ = self.signed_out.send(key);
         }
-        Some(info)
+        count
+    }
+
+    /// One of the own devices.
+    pub async fn sign_out_device(&self, asks: &Device, id: &str) -> bool {
+        self.sign_out(|d| d.same_person(asks) && d.id == id).await > 0
+    }
+
+    /// All own devices, with or without the one that asks.
+    pub async fn sign_out_devices(&self, asks: &Device, this_too: bool) -> usize {
+        self.sign_out(|d| d.same_person(asks) && (this_too || d.key() != asks.key())).await
+    }
+
+    pub async fn sign_out_user(&self, username: &str) {
+        self.sign_out(|d| d.username == username).await;
+    }
+
+    pub async fn sign_out_realm(&self, realm: &str) {
+        self.sign_out(|d| d.external && d.realm == realm).await;
+    }
+
+    pub async fn revoke(&self, token: &str) {
+        let key = hash_secret_sha256(token);
+        self.sign_out(|d| d.key() == key).await;
+    }
+
+    pub async fn password_confirmed(&self, device: &Device) {
+        self.devices.write().await.confirmed(device.key(), unix_now());
+    }
+
+    /// `change` gives a user a new password. Everything of this user is signed
+    /// out then, except the device with `token`. No request is answered in
+    /// between, or that device would seem to be signed out as well.
+    pub async fn change_password<T>(&self, username: &str, token: Option<&str>, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let mut devices = self.devices.write().await;
+        let changed = change()?;
+        let credential = credential_of(username, "", false).unwrap_or_default();
+        let gone = devices.password_changed(username, token, &credential, unix_now());
+        drop(devices);
+        self.tell_signed_out(gone);
+        Ok(changed)
+    }
+
+    /// For what stays open for long, such as a console.
+    pub fn watch(&self, device: Option<&Device>) -> SignedOut {
+        SignedOut { key: device.map(|d| d.key().to_string()), gone: self.signed_out.subscribe() }
+    }
+
+    async fn validate_session(&self, token: &str) -> Option<SessionInfo> {
+        let device = self.device(token).await?;
+        // As it is now, not as it was at the login.
+        let role = if device.external || device.username == "root" {
+            device.role
+        } else {
+            load_users().into_iter().find(|u| u.enabled && u.username == device.username).map(|u| u.role)?
+        };
+        Some(SessionInfo {
+            username: device.username,
+            role,
+            expires_at: device.expires_at,
+            external: device.external,
+            token_id: None,
+            realm: device.realm,
+        })
     }
 
     pub async fn validate_request(
@@ -1571,9 +1655,7 @@ impl AuthStore {
     ) -> Option<SessionInfo> {
         if let Some(tok) = extract_cookie_token(cookie_header) {
             if let Some(info) = self.validate_session(&tok).await {
-                if info.external || info.username == "root" || info.username == "@cluster" || load_users().iter().any(|u| u.enabled && u.username == info.username) {
-                    return Some(info);
-                }
+                return Some(info);
             }
         }
         if let Some((id, secret)) = extract_api_token(auth_header) {
@@ -1607,12 +1689,6 @@ impl AuthStore {
             }
         }
         None
-    }
-
-    pub async fn revoke(&self, token: &str) {
-        let mut guard = self.sessions.write().await;
-        guard.remove(token);
-        persist_sessions(&guard);
     }
 }
 
@@ -2065,7 +2141,7 @@ fn this_host() -> String {
     fs::read_to_string("/etc/machine-id").map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -2483,7 +2559,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let store = AuthStore::new();
-            let tk = store.create_tfa_ticket("alice", "PVEAdmin", "", false, true, 2, true).await;
+            let tk = store.create_tfa_ticket("alice", "PVEAdmin", "", false, true, 2, true, true).await;
             let p1 = store.peek_tfa_ticket(&tk).await.expect("peek");
             assert_eq!(p1.username, "alice");
             assert!(p1.has_totp && p1.has_webauthn);

@@ -4,6 +4,24 @@
 // are. Switching back to English restores the original text.
 
 const WORDS = {
+  "Keep me signed in for 7 days": "Tetap masuk selama 7 hari",
+  "Signed-in devices": "Perangkat yang masuk",
+  "This device": "Perangkat ini",
+  "In use now": "Sedang dipakai",
+  "Sign out": "Keluarkan",
+  "Sign out other devices": "Keluarkan perangkat lain",
+  "Sign out everywhere": "Keluarkan semua",
+  "This device is signed out as well.": "Perangkat ini ikut dikeluarkan.",
+  "This device is not signed in any more": "Perangkat ini sudah tidak masuk lagi",
+  "Enter your password again": "Masukkan kata sandi lagi",
+  "You signed in more than 12 hours ago. Enter your password to go on.": "Kamu masuk lebih dari 12 jam lalu. Masukkan kata sandi untuk melanjutkan.",
+  "You signed in more than 12 hours ago.": "Kamu masuk lebih dari 12 jam lalu.",
+  "Sign in again": "Masuk lagi",
+  "Continue": "Lanjut",
+  "Wrong password": "Kata sandi salah",
+  "Too many failed attempts; retry in 60s": "Terlalu banyak percobaan gagal; coba lagi dalam 60 detik",
+  "The password was not entered, so nothing was done.": "Kata sandi tidak dimasukkan, jadi tidak ada yang diubah.",
+  "Unknown browser": "Browser tidak dikenal",
   "Summary": "Ringkasan",
   "Search": "Cari",
   "Cluster": "Klaster",
@@ -1997,6 +2015,10 @@ const WORDS = {
 
 // Texts with a changing part: $1 is copied, {1} is translated as well.
 const RULES = [
+  [/^Last used (.+)$/, "Terakhir dipakai $1"],
+  [/^Signed in until (.+)$/, "Masuk sampai $1"],
+  [/^Unknown browser on (.+)$/, "Browser tidak dikenal di $1"],
+  [/^(Edge|Opera|Samsung Internet|Firefox|Chrome|Safari|curl) on (.+)$/, "$1 di $2"],
   [/^Ready on VNC port (\d+) & Serial0 socket\.( For SPICE, choose virt-viewer under More\.)? Click 'Connect noVNC' or 'Serial0 \(xterm\.js\)'\.$/, "Siap di port VNC $1 & Serial0. Klik 'Hubungkan noVNC' atau 'Serial0 (xterm.js)'."],
   [/^Login failed: (.+)$/, "Login gagal: {1}"],
   [/^(\d+) recovery key\(s\) remaining\. Generate a new set after login\.$/, "Tersisa $1 kunci pemulihan. Buat ulang setelah login."],

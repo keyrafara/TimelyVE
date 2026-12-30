@@ -10,6 +10,7 @@ pub mod console;
 pub mod ct_image;
 pub mod ct_profile;
 mod ct_volumes;
+pub mod devices;
 mod docker;
 pub mod enterprise;
 pub mod esxi;
