@@ -6,7 +6,7 @@
 Runs as root. PASSWORD is that of root in the panel. In the template cache there
 has to be a small container as container.tar.gz. Guests are made and removed here.
 """
-import hashlib, http.cookiejar, json, os, subprocess, sys, time, urllib.error, urllib.request
+import glob, hashlib, http.cookiejar, http.server, json, os, subprocess, sys, threading, time, urllib.error, urllib.request
 
 password = sys.argv[1]
 parts = sys.argv[2:]
@@ -112,6 +112,22 @@ def drop(vm):
     does("", "DELETE", f"/vms/{vm}?confirm={vm}")
 
 
+def kill_panel():
+    """As a power failure would end it, and start it again."""
+    if sh("systemctl is-active timely-daemon", check=False) == "active":
+        sh("systemctl kill -s KILL timely-daemon timely-ha; systemctl reset-failed timely-daemon timely-ha; systemctl start timely-daemon timely-ha")
+    else:
+        sh(os.environ["RESTART"])
+    until(60, "the panel is there again", lambda: sh("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:85/api/v1/health", check=False) == "200")
+
+
+# A disk that does nothing but read itself, as a system that starts would.
+READS = bytes.fromhex("31c08ed8be107cb442b280cd13ebf8" + "00" + "10004000" + "00000010" + "00" * 8).ljust(510, b"\0") + b"\x55\xaa"
+def make_bootable(vm):
+    with open("/var/tmp/w.bin", "wb") as f: f.write(READS)
+    sh(f"qemu-io -f qcow2 -c 'write -s /var/tmp/w.bin 0 512' {disk(vm)}; rm /var/tmp/w.bin")
+
+
 does("root signs in", "POST", "/auth/login", {"username": "root", "password": password, "realm": "pam"})
 options = does("", "GET", "/datacenter/options")
 
@@ -159,6 +175,121 @@ if wanted("speed"):
     for c in ("speedct", "speedct2"):
         sh(f"timely ct stop {c}", check=False)
         does("", "POST", f"/containers/{c}/destroy", {})
+    for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
+
+if wanted("restore-tests"):
+    settings = does("", "GET", "/backups/restore-tests")["settings"]
+    check(settings["enabled"] is False, "restore tests are off by default")
+    told = []
+    class Hook(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            told.append(self.rfile.read(int(self.headers["content-length"])).decode())
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a): pass
+    hook = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    notify = does("", "GET", "/notifications")
+    does("", "PUT", "/notifications", notify | {"enabled": True, "webhook_url": f"http://127.0.0.1:{hook.server_port}/", "alert_cooldown_minutes": 0})
+
+    vm = new_vm("original", extra_disks=[1])
+    make_bootable(vm)
+    broken = new_vm("broken")
+    does("", "POST", "/containers", {"name": "small", "dist": "alpine", "release": "x", "local_template": "container.tar.gz", "disk_gb": 1, "memory_mb": 128, "cores": 1, "password": "first pass:1", "unprivileged": True, "bridge": "vmbr0", "onboot": True})
+    archive, _ = backup("vms", vm)
+    backup("vms", broken)
+    backup("containers", "small")
+    does("", "POST", f"/vms/{vm}/start", {})
+    until(30, "the VM itself runs", lambda: running(vm))
+    pid = sh(f"cat /run/timely/vm-{vm}.pid")
+
+    def everything():
+        """All that belongs to guests, and what is in the settings of these."""
+        files = sorted(f for d in (IMAGES, "/var/lib/timely/vms", "/var/lib/lxc", "/var/lib/timely/tpm") for f in glob.glob(d + "/*"))
+        files += [f for f in glob.glob("/var/tmp/timely-*") + glob.glob("/var/lib/timely/restore-test-running.json")]
+        return files, [open(f).read() for f in (f"/var/lib/timely/vms/{vm}.json", f"/var/lib/timely/vms/{broken}.json", "/var/lib/lxc/small/config")]
+    before = everything()
+
+    def temporary():
+        """The temporary VM: its number, and how QEMU was started."""
+        for f in glob.glob("/var/lib/timely/vms/*.json"):
+            try: config = json.load(open(f))
+            except (OSError, ValueError): continue
+            if str(config.get("name", "")).startswith("restore-test-"): return config["id"]
+    def trial(guest):
+        ended = task(does("", "POST", "/backups/restore-tests/run", {"guest": guest})["task_id"])
+        result = does("", "GET", "/backups/restore-tests")["results"]["guests"].get(guest)
+        return ended["status"] == "ok", (result or ended)
+
+    does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30})
+    tid = does("", "POST", "/backups/restore-tests/run", {"guest": f"vm:{vm}"})["task_id"]
+    until(60, "a backup of a VM is started as a temporary one", lambda: (t := temporary()) and os.path.exists(f"/run/timely/vm-{t}.pid"))
+    number = temporary()
+    line = open(f"/proc/{sh(f'cat /run/timely/vm-{number}.pid')}/cmdline").read().replace("\0", " ")
+    check("-nic none" in line and "-netdev" not in line and "vfio" not in line and f"vm-{number}.qcow2" in line and f"vm-{vm}" not in line, "without a network, and with disks of its own")
+    check(task(does("", "POST", "/backups/restore-tests/run", {})["task_id"])["status"] != "ok", "a second one does not begin meanwhile")
+    ended = task(tid)
+    result = does("", "GET", "/backups/restore-tests")["results"]["guests"][f"vm:{vm}"]
+    check(ended["status"] == "ok" and result["ok"] and result["archive"] == archive, f"it starts: {result['text']}")
+    check(everything() == before and running(vm) and sh(f"cat /run/timely/vm-{vm}.pid") == pid, "it is gone, and the original is untouched and still runs")
+    good, result = trial(f"vm:{broken}")
+    check(not good and "does not boot" in result["text"] and everything() == before, f"one that does not boot is found: {result['text']}")
+    until(10, "a notification tells it", lambda: any(f"vm:{broken}" in t for t in told))
+    good, result = trial("ct:small")
+    check(good and everything() == before, f"a container: {result['text']}")
+    name = result["archive"]
+    size = os.path.getsize(f"{BACKUPS}/{name}")
+    with open(f"{BACKUPS}/{name}", "r+b") as f:
+        f.seek(size // 2)
+        old = f.read(64)
+        f.seek(size // 2)
+        f.write(bytes(b ^ 255 for b in old))
+    good, result = trial("ct:small")
+    check(not good and everything() == before, f"an archive that is damaged is found: {result['text'][:150]}")
+    with open(f"{BACKUPS}/{name}", "r+b") as f:
+        f.seek(size // 2)
+        f.write(old)
+    sh("mkdir -p /mnt/tight; mount -t tmpfs -o size=8M none /mnt/tight")
+    does("", "POST", "/storage/pools", {"id": "tight", "kind": "dir", "target": "/mnt/tight", "content": "images,rootdir"})
+    does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30, "target_storage": "tight"})
+    good, result = trial("ct:small")
+    check(not good and "not tried: it needs" in result["text"] and everything() == before, f"without enough space nothing is begun: {result['text']}")
+    does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30})
+    does("", "DELETE", "/storage/pools/tight")
+    sh("umount /mnt/tight; rmdir /mnt/tight")
+
+    # The machine loses its power at one moment or another.
+    write(broken, 0, 300)
+    backup("vms", broken)
+    before = everything()
+    for guest, moment, when in (
+        (f"vm:{broken}", "it is unpacked", lambda: any(glob.glob(d + "/images/*") for d in glob.glob("/var/tmp/timely-vmrest*"))),
+        (f"vm:{vm}", "it runs", lambda: (t := temporary()) and os.path.exists(f"/run/timely/vm-{t}.pid")),
+        ("ct:small", "its disk is filled", lambda: glob.glob(f"{IMAGES}/ct-restore-test-*")),
+        ("ct:small", "it runs", lambda: "restore-test" in sh("lxc-ls --running", check=False)),
+    ):
+        does("", "POST", "/backups/restore-tests/run", {"guest": guest})
+        end = time.monotonic() + 60
+        while not when():
+            if time.monotonic() > end: fail(f"{guest}: never came to where {moment}")
+            time.sleep(0.02)
+        kill_panel()
+        def clean():
+            now = everything()
+            # The working directory of a restore is removed an hour later.
+            return ([f for f in now[0] if not f.startswith("/var/tmp/")], now[1]) == ([f for f in before[0] if not f.startswith("/var/tmp/")], before[1])
+        until(100, f"when it ends while {moment}, the temporary guest is removed later", clean)
+        sh("rm -rf /var/tmp/timely-vmrest*")
+    check(running(vm) and sh(f"cat /run/timely/vm-{vm}.pid") == pid, "the original runs all the time")
+
+    does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30, "enabled": True, "guests": ["ct:small"]})
+    at = lambda: does("", "GET", "/backups/restore-tests")["results"]["guests"]["ct:small"]["at"]
+    earlier = at()
+    until(150, "with a schedule it goes by itself", lambda: at() > earlier)
+    check(everything()[1] == before[1] and temporary() is None, "and leaves nothing")
+    does("", "PUT", "/backups/restore-tests", settings)
+    does("", "PUT", "/notifications", notify)
+    for v in (vm, broken): drop(v)
+    does("", "POST", "/containers/small/destroy", {})
     for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
 
 print("Everything passed")

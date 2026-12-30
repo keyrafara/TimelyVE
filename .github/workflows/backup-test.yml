@@ -11,6 +11,7 @@ on:
       - packaging/test-backup.py
       - src/backup.rs
       - src/speed.rs
+      - src/restore_test.rs
       - .github/workflows/backup-test.yml
 
 permissions:
