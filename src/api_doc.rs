@@ -54,7 +54,7 @@ const WORDS: &[(&str, &str)] = &[
     ("ipv6_cidr", "IPv6 address with its network"),
     ("ipv6_gateway", "IPv6 gateway"),
     ("iso", "Name of an ISO image"),
-    ("limits", "What the guests of the pool may have together: cores, memory_mb, disk_gb; what is left out has no limit"),
+    ("limits", "What the guests of the pool may have together: cores, memory_mb, disk_gb. Swap of containers counts as RAM; snapshots and backups are not counted as disk. What is left out has no limit"),
     ("linked", "Use the disk of the original, which has to be a template"),
     ("local_template", "Name of an image on a storage"),
     ("mac_addr", "MAC address"),

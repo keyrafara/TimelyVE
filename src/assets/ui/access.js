@@ -1,6 +1,6 @@
 // Datacenter → Permissions: roles with chosen privileges, and resource pools
 // with their storages, networks and limits.
-import { $, api, esc, flash, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261230g";
+import { $, api, esc, flash, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261230h";
 
 export function renderRoles() {
   return `<section class="panel"><div class="panel-head"><h2>RBAC Roles &amp; Privileges (Proxmox VE Compatible)</h2><button type="button" class="btn-primary btn-sm" data-role-edit="">Create Role</button></div>
@@ -63,7 +63,7 @@ function poolForm(id) {
     <div class="field-row limits">${LIMITS.map(([key, label]) => `<div class="field-group"><label for="rp-${key}">${label === "Disk" ? "Disk limit (GiB)" : label === "RAM" ? "RAM limit (MiB)" : "CPU limit (cores)"}</label><input id="rp-${key}" name="${key}" type="number" min="0" step="1" value="${pool?.limits?.[key] ?? ""}" placeholder="unlimited" /></div>`).join("")}</div>
     ${choices("Storages its guests may use", "storage", (state.pools || []).map((s) => s.id), pool?.storage || [])}
     ${choices("Networks its guests may use", "network", [...(state.telemetry?.bridges || []), ...(state.sdn || []).map((v) => v.name)].filter((n) => !isPrivate(n)), networks.filter((n) => !isPrivate(n)))}
-    <p class="helper-text">The limits count all guests of the pool, also those that are switched off. What a pool already has over a limit stays.</p>
+    <p class="helper-text">The limits count all guests of the pool, also those that are switched off. Swap of containers counts as RAM. Snapshots and backups are not counted against the disk limit. What a pool already has over a limit stays.</p>
     <div class="action-row"><button type="submit" class="btn-primary">Save</button></div></form>`);
 }
 
