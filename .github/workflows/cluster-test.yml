@@ -1,0 +1,43 @@
+name: Test a cluster
+
+# Three hosts in one cluster and a fourth machine with their storage: joining,
+# guests that move, replication, and high availability when a host loses its power
+# or its network. Only when this test itself changes, or by hand, because it takes
+# long. It changes nothing in the repository.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - packaging/test-cluster.sh
+      - packaging/test-cluster.py
+      - .github/workflows/cluster-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cluster:
+    name: Three hosts
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the package
+        run: |
+          cargo build --release --locked
+          bash packaging/build-deb.sh build
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Try it
+        run: bash packaging/test-cluster.sh build/*.deb
+      - name: What the machines wrote
+        if: failure()
+        run: tail -n 60 build/test-cluster/serial*.log || true

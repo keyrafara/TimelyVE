@@ -34,6 +34,8 @@ also restart the machine once.
 | `storage*.rs`, `backup.rs`, `raid.rs`, `smb.rs`, `nas_files.rs` | Storage, backups, shares, the page Files |
 | `auth.rs`, `access.rs`, `roles.rs`, `pools.rs`, `devices.rs`, `browsers.rs`, `login_limit.rs` | Users, tokens, roles and permissions, resource pools, sign-in, the devices that are signed in, and which ones are new |
 | `private_net.rs` | Private networks of resource pools: bridge, addresses, DHCP and rules. The ports of their guests are in `nat.rs` |
+| `lease.rs`, `ha.rs` | High availability. `lease.rs` has the rules about who may start a guest, tried with thousands of failures in its tests; `ha.rs` asks the other nodes, resets the watchdog and takes over guests |
+| `cluster.rs`, `moving.rs`, `shared_files.rs` | Nodes, common settings, guests that move. `moving.rs` keeps note of a move, so that a power failure in between does not leave two of a guest |
 | `quota.rs` | Limits of resource pools for CPU, RAM and disk. What makes a guest larger holds a `Room` until its settings are saved |
 | `api_doc.rs`, `api_doc.txt`, `api_params.json` | The page API. A new route goes into `api_doc.txt`; `TIMELY_WRITE_API_PARAMS=1 cargo test api_doc` writes the parameters. A test fails when a route is missing |
 | `state.rs` | Every file in `/etc/timely` is changed under its lock and saved as a whole |
@@ -66,6 +68,9 @@ It also signs in with Chrome (`test-login.py`) and tries RAID, ZFS and LVM on
 virtual disks (`test-disks.sh`), and works with API tokens that have a permission
 for one resource pool only (`test-pool.py`).
 `packaging/test-release.sh` runs on your computer as well, best with KVM.
+
+**Test a cluster** (`test-cluster.sh`, `test-cluster.py`) has three hosts and a
+fourth machine with their storage. It runs when it changes itself, and by hand.
 
 ## Never tested
 
