@@ -782,7 +782,7 @@ async fn main() {
         .route("/api/v1/acls", get(api_list_acls).post(api_add_acl))
         .route("/api/v1/acls/{id}", delete(api_delete_acl))
         .route("/api/v1/resource-pools", get(api_list_rpools).post(api_upsert_rpool))
-        .route("/api/v1/resource-pools/{id}", delete(api_delete_rpool))
+        .route("/api/v1/resource-pools/{id}", get(api_get_rpool).delete(api_delete_rpool))
         .route("/api/v1/shell/ws", get(ws_shell))
         .route("/api/v1/vms", get(api_list_vms).post(api_create_vm))
         .route("/api/v1/vms/machine-types", get(api_vm_machine_types))
@@ -5237,9 +5237,19 @@ async fn api_list_rpools(State(state): State<AppState>, headers: HeaderMap) -> i
     if !can_audit_host(&info) {
         list.retain(|p| can_access_object(&info, &format!("/pool/{}", p.id), false));
     }
-    Json(json!({ "data": list })).into_response()
+    let data = tokio::task::spawn_blocking(move || list.iter().map(timely_core::pools::with_usage).collect::<Vec<_>>()).await.unwrap_or_default();
+    Json(json!({ "data": data })).into_response()
 }
-
+async fn api_get_rpool(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !can_audit_host(&info) && !can_access_object(&info, &format!("/pool/{id}"), false) {
+        return refused(format!("Permission denied: missing VM.Audit on /pool/{id}")).into_response();
+    }
+    match tokio::task::spawn_blocking(move || timely_core::pools::details(&id)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(data) => Json(json!({ "data": data })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
 async fn api_upsert_rpool(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<UpsertResourcePoolRequest>) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
     match upsert_resource_pool(req) {

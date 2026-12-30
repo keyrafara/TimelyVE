@@ -1455,6 +1455,7 @@ pub async fn qmp_hotplug_vcpu(id: u32, cores: u32) -> Result<String, String> {
     let max_cores = cfg.cores.max((16 / sockets).max(1)).min((128 / sockets).max(1));
     let cur_total = sockets.saturating_mul(cfg.cores);
     let dst_total = sockets.saturating_mul(target).min(sockets.saturating_mul(max_cores));
+    let _room = crate::quota::change(&GuestRef::Vm(id), crate::quota::of_vm(&VmConfig { cores: target, ..cfg.clone() }))?;
     if read_running_pid(id).is_some() {
         let model = resolve_qemu_cpu_model(&cfg.cpu_type);
         let base = model.split(',').next().unwrap_or("host");
@@ -2446,7 +2447,12 @@ pub fn create_vm_staged(mut req: CreateVmRequest, place: &Place, stage: &dyn Fn(
     }
     let new = crate::new_guest::claim_vm(req.id)?;
     let id = new.id;
-    let joined = place.join(GuestRef::Vm(id))?;
+    let needs = crate::quota::Amount {
+        cores: u64::from(req.sockets.unwrap_or(1).clamp(1, 4)) * u64::from(req.cores.clamp(1, 128)),
+        memory_mb: req.memory_mb.max(256),
+        disk_gb: req.disk_gb.max(1),
+    };
+    let joined = place.join(GuestRef::Vm(id), needs)?;
 
     let storage_id = req
         .storage
@@ -2903,6 +2909,7 @@ pub fn update_vm(id: u32, req: UpdateVmRequest) -> Result<VmConfig, String> {
         cfg.pending.insert("hardware".into(), format!("{}C / {} MiB / {} / {}", cfg.cores, cfg.memory_mb, cfg.bios, cfg.nic_model));
     }
 
+    let _room = crate::quota::change(&GuestRef::Vm(id), crate::quota::of_vm(&cfg))?;
     crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
@@ -2926,6 +2933,7 @@ pub fn revert_vm_pending(id: u32) -> Result<VmConfig, String> {
     }
     cfg.pending.clear();
     cfg.pending_orig = None;
+    let _room = crate::quota::change(&GuestRef::Vm(id), crate::quota::of_vm(&cfg))?;
     crate::state::save_secret_json(vm_config_path(id), &cfg)?;
     Ok(cfg)
 }
@@ -2951,6 +2959,8 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>) -> Result<(),
     run_guest_hookscript(&cfg.hookscript, &id.to_string(), "pre-start")?;
     if !cfg.pending.is_empty() {
         cfg.pending.clear();
+        // It has what was changed now. Revert is for what comes after this.
+        cfg.pending_orig = None;
         crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
     }
     let sockets = cfg.sockets.max(1);
@@ -4383,7 +4393,7 @@ pub fn clone_vm_full_opts(
     }
     let new = crate::new_guest::claim_vm(target_id)?;
     let new_id = new.id;
-    let joined = place.join(GuestRef::Vm(new_id))?;
+    let joined = place.join(GuestRef::Vm(new_id), crate::quota::of_vm(&src))?;
     let norm_target_storage = target_storage
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -4541,6 +4551,7 @@ pub fn add_vm_disk_opts(
         crate::known::storage(&chosen_st)?;
     }
     crate::storage_pools::require_mounted(Some(&chosen_st))?;
+    let _room = crate::quota::more_disk(&GuestRef::Vm(id), size_gb.max(1))?;
     let chosen_bus = bus
         .map(str::trim)
         .filter(|b| matches!(*b, "scsi" | "virtio" | "sata"))
@@ -4671,6 +4682,7 @@ pub fn resize_vm_disk_idx(id: u32, add_gb: u64, disk_idx: usize) -> Result<VmCon
     let add = add_gb.clamp(1, 10240);
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    let _room = crate::quota::more_disk(&GuestRef::Vm(id), add)?;
     let blk_uri_opt = if disk_idx == 0 {
         (!cfg.volume_uri.is_empty()).then(|| cfg.volume_uri.clone())
     } else {
@@ -4777,6 +4789,7 @@ pub fn import_vm_disk(id: u32, source_path: &str) -> Result<VmConfig, String> {
         .and_then(|v| v.get("virtual-size").and_then(|x| x.as_u64()))
         .unwrap_or_else(|| fs::metadata(src).map(|m| m.len()).unwrap_or(0));
     let size_gb = (virtual_bytes.div_ceil(1024 * 1024 * 1024)).max(1);
+    let _room = crate::quota::more_disk(&GuestRef::Vm(id), size_gb)?;
     let idx = cfg.extra_disks.len() + 1;
     let vol_uri = if let Some(uri) = crate::storage_pools::provision_block_volume(&cfg.storage, &format!("vm-{id}-disk-{idx}"), size_gb)? {
         let out = Command::new("qemu-img")

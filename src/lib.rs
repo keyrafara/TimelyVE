@@ -29,6 +29,7 @@ pub mod nat;
 pub mod network;
 pub mod new_guest;
 pub mod pools;
+pub mod quota;
 pub mod roles;
 pub mod raid;
 pub mod sdn;

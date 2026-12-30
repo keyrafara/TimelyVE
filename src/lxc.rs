@@ -1318,6 +1318,7 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
         return Err(format!("Container '{name}' already exists"));
     }
     place.check_new_ct(&mut req)?;
+    place.check_ct_has_limits(req.cores.is_some() || req.cpu_limit.is_some_and(|l| l > 0.0), req.memory_mb.is_some())?;
     if let Some(storage) = req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::known::storage(storage)?;
     }
@@ -1334,7 +1335,13 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
     }
     let new = crate::new_guest::claim_ct(&name, req.ctid)?;
     let assigned_id = new.id;
-    let joined = place.join(GuestRef::Ct(name.clone(), Some(assigned_id)))?;
+    let limits = [
+        req.memory_mb.map(|m| format!("lxc.cgroup2.memory.max = {}M", m.max(128))),
+        req.cores.map(|c| format!("lxc.cgroup2.cpu.max = {}00000", c.clamp(1, 64))),
+        req.cpu_limit.filter(|l| *l > 0.0).map(|l| format!("lxc.cgroup2.cpu.max = {}00000", l.clamp(1.0, 64.0).ceil())),
+    ];
+    let needs = crate::quota::of_ct_config(&limits.into_iter().flatten().collect::<Vec<_>>().join("\n"));
+    let joined = place.join(GuestRef::Ct(name.clone(), Some(assigned_id)), needs.plus(crate::quota::Amount::disk(req.disk_gb.unwrap_or(8).clamp(1, 4096))))?;
 
     // Before a long download, not after it.
     let on_zfs = req.storage.as_deref().is_some_and(|sid| crate::storage_pools::list_pools().iter().any(|p| p.id == sid && p.kind == "zfs"));
@@ -1966,14 +1973,38 @@ fn ensure_root_subids() {
 
 /// Disk images of a container, which are not in its directory.
 pub fn ct_disk_files(name: &str) -> Vec<std::path::PathBuf> {
-    let (_, _, _, _, _, _, _, _, _, mounts, _, _, _, rootfs) = read_ct_config_meta(name);
-    std::iter::once(rootfs)
-        .chain(mounts.iter().filter_map(|m| m.split_whitespace().next().map(String::from)))
+    ct_disk_files_in(name, &fs::read_to_string(format!("/var/lib/lxc/{name}/config")).unwrap_or_default())
+}
+
+fn ct_disk_files_in(name: &str, config: &str) -> Vec<std::path::PathBuf> {
+    let paths = config.lines().filter_map(|l| {
+        let (key, value) = l.trim().split_once('=')?;
+        match key.trim() {
+            "lxc.rootfs.path" => Some(value.trim().trim_start_matches("loop:").to_string()),
+            "lxc.mount.entry" => value.split_whitespace().next().map(String::from),
+            _ => None,
+        }
+    });
+    paths
         .filter(|f| f.starts_with('/') && f.ends_with(".raw"))
         .filter(|f| Path::new(f).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("ct-{name}.")) || n.starts_with(&format!("ct-{name}-mp"))))
         .map(std::path::PathBuf::from)
         .filter(|f| f.is_file())
         .collect()
+}
+
+/// The size of the disks of a container. A directory has no size: there it is
+/// what is in it.
+pub fn ct_disk_gb(name: &str, config: &str) -> u64 {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let images: u64 = ct_disk_files_in(name, config).iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len().div_ceil(GIB)).sum();
+    let rootfs = config.lines().filter_map(|l| l.trim().split_once('=')).find(|(k, _)| k.trim() == "lxc.rootfs.path").map_or("", |(_, v)| v.trim());
+    let dir = rootfs.trim_start_matches("dir:").trim_start_matches("loop:");
+    if dir.ends_with(".raw") || !Path::new(dir).is_dir() {
+        return images;
+    }
+    let on_zfs = zfs_dataset_for_mountpoint(dir).is_some();
+    images.saturating_add(if on_zfs { read_ct_disk_usage(dir).0 } else { cached_dir_usage_bytes(dir).unwrap_or(0).div_ceil(GIB) })
 }
 
 fn ct_net_values(name: &str, key: &str) -> Vec<String> {
@@ -2407,6 +2438,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
         lines.retain(|l| !l.trim().starts_with("# timely-cpuunits:"));
         lines.push(format!("# timely-cpuunits: {}", units.clamp(8, 10000)));
     }
+    let volume_gb = req.add_volume_mp.as_ref().map_or(0, |v| v.size_gb.clamp(1, 4096));
+    let next = crate::quota::of_ct_config(&lines.join("\n")).plus(crate::quota::Amount::disk(ct_disk_gb(&clean, &raw).saturating_add(volume_gb)));
+    let _room = crate::quota::change(&GuestRef::Ct(clean.clone(), None), next)?;
     if let Some(vmp) = &req.add_volume_mp {
         let mp_rel = vmp.mp_path.trim().trim_start_matches('/');
         if mp_rel.is_empty()
@@ -2525,6 +2559,9 @@ pub fn update_container(name: &str, req: UpdateContainerRequest) -> Result<(), S
             true
         });
         if let Some(vol) = removed_vol {
+            if find_ct_pid(&clean).is_some() && crate::quota::limits_disk(&GuestRef::Ct(clean.clone(), None)) {
+                return Err(format!("Stop the container '{clean}' before removing its volume"));
+            }
             if find_ct_pid(&clean).is_none() {
                 let _ = fs::remove_file(vol);
             }
@@ -2949,6 +2986,7 @@ pub fn resize_ct_volume_opts(
                 .div_ceil(1024 * 1024 * 1024)
                 .max(1);
             let target_gb = compute_ct_target_gb(cur_gb, used_gb, size_gb, exact, false)?;
+            let _room = crate::quota::more_disk(&GuestRef::Ct(clean.clone(), None), target_gb.saturating_sub(cur_gb))?;
             let out = Command::new("zfs")
                 .args(["set", &format!("refquota={target_gb}G"), &zfs_ds])
                 .output()
@@ -2980,6 +3018,7 @@ pub fn resize_ct_volume_opts(
         let used_bytes = cached_dir_usage_bytes(&rootfs_path).unwrap_or(0);
         let used_gb = used_bytes.div_ceil(1024 * 1024 * 1024).max(1);
         let target_gb = compute_ct_target_gb(0, used_gb, size_gb, exact, true)?;
+        let _room = crate::quota::more_disk(&GuestRef::Ct(clean.clone(), None), target_gb.saturating_sub(used_gb))?;
         // On the storage the container is on already.
         let raw_img = storage_root_of(&rootfs_path).join("images").join(format!("ct-{clean}.raw"));
         move_rootfs_into_image(&clean, &rootfs_path, &raw_img, target_gb)?;
@@ -2997,6 +3036,7 @@ pub fn resize_ct_volume_opts(
     let cur_gb = cur_gb.max(1);
     let used_gb = used_bytes.div_ceil(1024 * 1024 * 1024).max(1);
     let target_gb = compute_ct_target_gb(cur_gb, used_gb, size_gb, exact, false)?;
+    let _room = crate::quota::more_disk(&GuestRef::Ct(clean.clone(), None), target_gb.saturating_sub(cur_gb))?;
     if target_gb == cur_gb {
         return Ok(format!("CT '{clean}' disk is already {cur_gb} GiB"));
     }
@@ -3184,6 +3224,7 @@ fn resize_raw_loop_image(clean: &str, label: &str, img_path: &str, size_gb: u64,
     let cur_gb = cur_gb.max(1);
     let used_gb = used_bytes.div_ceil(1024 * 1024 * 1024).max(1);
     let target_gb = compute_ct_target_gb(cur_gb, used_gb, size_gb, exact, false)?;
+    let _room = crate::quota::more_disk(&GuestRef::Ct(clean.to_string(), None), target_gb.saturating_sub(cur_gb))?;
     if target_gb == cur_gb {
         return Ok(format!("CT '{clean}' {label} is already {cur_gb} GiB"));
     }
@@ -3303,7 +3344,7 @@ pub fn clone_container_opts(
     }
     let new = crate::new_guest::claim_ct(&d, target_id)?;
     let new_id = new.id;
-    let joined = place.join(GuestRef::Ct(d.clone(), Some(new_id)))?;
+    let joined = place.join(GuestRef::Ct(d.clone(), Some(new_id)), crate::quota::of_ct(&s))?;
     let (_, _, _, _, _, _, _, _, _, _, _, _, _, src_rootfs) = read_ct_config_meta(&s);
     if src_rootfs.ends_with(".raw") && Path::new(&src_rootfs).exists() {
         if find_ct_pid(&s).is_some() {
@@ -4809,6 +4850,12 @@ pub fn rollback_ct_snapshot(name: &str, snap_id: &str) -> Result<String, String>
     }
 }
 
+/// The size of the disk images in a snapshot.
+fn images_gb(dir: &Path) -> u64 {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "raw"));
+    files.filter_map(|e| e.metadata().ok()).map(|m| m.len().div_ceil(1024 * 1024 * 1024)).sum()
+}
+
 fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
     let clean = sanitize_tag(name)?;
     let sid = sanitize_tag(snap_id)?;
@@ -4818,6 +4865,11 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
         &format!("Snapshot '{sid}' of container '{clean}'"),
         &ct_snaps_dir(&clean).join(&sid).join("config"),
     )?;
+    let sdir = ct_snaps_dir(&clean).join(&sid);
+    let _room = match fs::read_to_string(sdir.join("config")) {
+        Ok(old) if sdir.join("rootfs.raw").is_file() => Some(crate::quota::change(&GuestRef::Ct(clean.clone(), None), crate::quota::of_ct_config(&old).plus(crate::quota::Amount::disk(images_gb(&sdir))))?),
+        _ => None,
+    };
     if find_ct_pid(&clean).is_some() {
         let _ = Command::new("lxc-stop").args(["-n", &clean, "-k"]).status();
     }

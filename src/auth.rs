@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
+use crate::quota::Limits;
 use crate::access::{normalize_role, token_session};
 pub use crate::access::{
     can_access_object, can_audit_host, has_privilege, list_roles, matching_user_acls, may_change_guest, session_acl_principal, RoleSpec, SessionInfo,
@@ -147,6 +148,9 @@ pub struct ResourcePool {
     /// Bridges its guests may be connected to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<String>,
+    /// What its guests may have together.
+    #[serde(default, skip_serializing_if = "Limits::is_empty")]
+    pub limits: Limits,
     /// Tells this pool from an earlier one of the same name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mark: String,
@@ -161,6 +165,7 @@ pub struct UpsertResourcePoolRequest {
     pub cts: Option<Vec<String>>,
     pub storage: Option<Vec<String>>,
     pub networks: Option<Vec<String>>,
+    pub limits: Option<Limits>,
 }
 
 pub fn list_resource_pools() -> Vec<ResourcePool> {
@@ -184,12 +189,16 @@ pub fn upsert_resource_pool(req: UpsertResourcePoolRequest) -> Result<Vec<Resour
     for bridge in req.networks.iter().flatten().filter(|n| !old.networks.contains(n)) {
         crate::known::bridge(bridge)?;
     }
+    if let Some(limits) = &req.limits {
+        limits.check()?;
+    }
     let entry = ResourcePool {
         comment: req.comment.unwrap_or(old.comment),
         vms: req.vms.unwrap_or(old.vms),
         cts: req.cts.unwrap_or(old.cts),
         storage: req.storage.unwrap_or(old.storage),
         networks: req.networks.unwrap_or(old.networks),
+        limits: req.limits.unwrap_or(old.limits),
         id: old.id,
         mark: old.mark,
     };
