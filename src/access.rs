@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{list_acls, list_groups, list_resource_pools, AclEntry, ResourcePool, UserGroup};
+use crate::roles::{list_custom_roles, CustomRole};
 
 /// Everything in one resource pool, and nothing without a permission on one.
 pub const POOL_ADMIN: &str = "PVEPoolAdmin";
@@ -108,9 +109,16 @@ fn is_ranked(role: &str) -> bool {
     role_rank(role) > 0
 }
 
+pub(crate) fn is_built_in(role: &str) -> bool {
+    is_ranked(role) || role == POOL_ADMIN
+}
+
 /// Of a role that is not ranked. An unknown one has none.
-fn privileges_of(role: &str) -> Vec<String> {
-    if role == POOL_ADMIN { POOL_ADMIN_PRIVILEGES.map(String::from).to_vec() } else { Vec::new() }
+fn privileges_of(role: &str, custom: &[CustomRole]) -> Vec<String> {
+    if role == POOL_ADMIN {
+        return POOL_ADMIN_PRIVILEGES.map(String::from).to_vec();
+    }
+    custom.iter().find(|r| r.name == role && !is_built_in(role)).map(|r| r.privileges.clone()).unwrap_or_default()
 }
 
 /// `VM.Config.*` includes all that begin like it.
@@ -129,7 +137,7 @@ fn is_guest_path(path: &str) -> bool {
     ["/vms", "/cts", "/containers"].iter().any(|p| path.starts_with(p))
 }
 
-fn role_allows(role: &str, path: &str, ask: Ask) -> bool {
+fn role_allows(custom: &[CustomRole], role: &str, path: &str, ask: Ask) -> bool {
     if is_ranked(role) {
         return match ask {
             Ask::Privilege(p) => role_has_privilege(role, path, p),
@@ -144,7 +152,7 @@ fn role_allows(role: &str, path: &str, ask: Ask) -> bool {
         _ => ("Sys.Audit", "Sys.Modify"),
     };
     includes(
-        &privileges_of(role),
+        &privileges_of(role, custom),
         match ask {
             Ask::Privilege(p) => p,
             Ask::Read => read,
@@ -154,11 +162,11 @@ fn role_allows(role: &str, path: &str, ask: Ask) -> bool {
 }
 
 /// What both roles allow.
-fn both_allow(a: &str, b: &str, path: &str, ask: Ask) -> bool {
+fn both_allow(custom: &[CustomRole], a: &str, b: &str, path: &str, ask: Ask) -> bool {
     if is_ranked(a) && is_ranked(b) {
-        return role_allows(&cap_role(a, b), path, ask);
+        return role_allows(custom, &cap_role(a, b), path, ask);
     }
-    role_allows(a, path, ask) && role_allows(b, path, ask)
+    role_allows(custom, a, path, ask) && role_allows(custom, b, path, ask)
 }
 
 pub fn session_acl_principal(info: &SessionInfo) -> String {
@@ -178,11 +186,12 @@ pub(crate) struct Rules {
     pub(crate) acls: Vec<AclEntry>,
     pub(crate) groups: Vec<UserGroup>,
     pub(crate) pools: Vec<ResourcePool>,
+    pub(crate) roles: Vec<CustomRole>,
 }
 
 impl Rules {
     pub(crate) fn load() -> Self {
-        Self { acls: list_acls(), groups: list_groups(), pools: list_resource_pools() }
+        Self { acls: list_acls(), groups: list_groups(), pools: list_resource_pools(), roles: list_custom_roles() }
     }
 
     pub(crate) fn has_privilege(&self, info: &SessionInfo, path: &str, privilege: &str) -> bool {
@@ -214,10 +223,10 @@ impl Rules {
         let acls = self.of(info);
         if acls.is_empty() {
             // The others have nothing without a permission on a path.
-            return !info.external && !info.own_permissions && matches!(info.role.as_str(), "PVEAdmin" | "PVEAuditor") && role_allows(&info.role, path, ask);
+            return !info.external && !info.own_permissions && matches!(info.role.as_str(), "PVEAdmin" | "PVEAuditor") && role_allows(&self.roles, &info.role, path, ask);
         }
         // A permission is always limited by the role of who has it.
-        acls.iter().any(|a| acl_matches_object_or_pool(a, path, &self.pools) && both_allow(&info.role, &a.role, path, ask))
+        acls.iter().any(|a| acl_matches_object_or_pool(a, path, &self.pools) && both_allow(&self.roles, &info.role, &a.role, path, ask))
     }
 }
 
@@ -240,12 +249,27 @@ pub fn has_privilege(info: &SessionInfo, object_path: &str, priv_name: &str) -> 
 }
 
 /// The privileges that changes of a guest ask for.
-pub const GUEST_CHANGES: [&str; 8] =
-    ["VM.Allocate", "VM.Backup", "VM.Clone", "VM.Config.*", "VM.Config.CDROM", "VM.Migrate", "VM.PowerMgmt", "VM.Snapshot"];
+pub const GUEST_CHANGES: [&str; 14] = [
+    "VM.Allocate",
+    "VM.Backup",
+    "VM.Clone",
+    "VM.Config.*",
+    "VM.Config.CDROM",
+    "VM.Config.CPU",
+    "VM.Config.Cloudinit",
+    "VM.Config.Disk",
+    "VM.Config.Memory",
+    "VM.Config.Network",
+    "VM.Config.Options",
+    "VM.Migrate",
+    "VM.PowerMgmt",
+    "VM.Snapshot",
+];
 
 /// Whether the user can change the guest in any way.
 pub fn may_change_guest(info: &SessionInfo, object_path: &str) -> bool {
-    can_access_object(info, object_path, true) || GUEST_CHANGES.iter().any(|p| has_privilege(info, object_path, p))
+    let rules = Rules::load();
+    rules.may_write(info, object_path) || GUEST_CHANGES.iter().any(|p| rules.has_privilege(info, object_path, p))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -275,7 +299,8 @@ impl SessionInfo {
     }
 
     pub fn can_write(&self) -> bool {
-        let own = if is_ranked(&self.role) { self.role != "PVEAuditor" } else { privileges_of(&self.role).iter().any(|p| !p.ends_with(".Audit")) };
+        let changes = |privileges: Vec<String>| privileges.iter().any(|p| !p.ends_with(".Audit"));
+        let own = if is_ranked(&self.role) { self.role != "PVEAuditor" } else { changes(privileges_of(&self.role, &list_custom_roles())) };
         own && self.owner.as_ref().is_none_or(|o| o.can_write())
     }
 
@@ -316,8 +341,8 @@ pub(crate) fn token_session(user: SessionInfo, id: &str, role: &str, own_role: b
 
 pub(crate) fn normalize_role(raw: &str) -> Result<String, String> {
     match raw.trim() {
-        r if is_ranked(r) || !privileges_of(r).is_empty() => Ok(r.to_string()),
-        _ => Err("Role must be Administrator, PVEAdmin, PVEVMUser, PVEPoolAdmin, or PVEAuditor".into()),
+        r if is_ranked(r) || !privileges_of(r, &list_custom_roles()).is_empty() => Ok(r.to_string()),
+        _ => Err("Role must be Administrator, PVEAdmin, PVEVMUser, PVEPoolAdmin, PVEAuditor, or one made under Permissions".into()),
     }
 }
 
@@ -326,38 +351,49 @@ pub struct RoleSpec {
     pub name: String,
     pub privileges: Vec<String>,
     pub description: String,
+    pub built_in: bool,
 }
 
 pub fn list_roles() -> Vec<RoleSpec> {
+    let custom = list_custom_roles().into_iter().map(|r| RoleSpec { name: r.name, privileges: r.privileges, description: r.description, built_in: false });
+    built_in_roles().into_iter().chain(custom).collect()
+}
+
+pub(crate) fn built_in_roles() -> Vec<RoleSpec> {
     vec![
         RoleSpec {
             name: "Administrator".into(),
             privileges: vec!["Sys.Audit", "Sys.Console", "Sys.Modify", "Sys.PowerMgmt", "Permissions.Modify", "Realm.Allocate", "Datastore.Allocate", "VM.Allocate", "VM.Config.*", "VM.PowerMgmt", "SDN.Allocate"]
                 .into_iter().map(String::from).collect(),
             description: "Full host, cluster, firewall, storage, and RBAC administration".into(),
+            built_in: true,
         },
         RoleSpec {
             name: "PVEAdmin".into(),
             privileges: vec!["Sys.Audit", "Datastore.Audit", "Datastore.AllocateSpace", "Pool.Allocate", "VM.Allocate", "VM.Audit", "VM.Backup", "VM.Clone", "VM.Config.*", "VM.Console", "VM.Migrate", "VM.PowerMgmt", "VM.Snapshot"]
                 .into_iter().map(String::from).collect(),
             description: "Manage VMs, CTs, backups, schedules, and pool/space allocation without user/host-system modification".into(),
+            built_in: true,
         },
         RoleSpec {
             name: "PVEVMUser".into(),
             privileges: vec!["VM.Audit", "VM.Console", "VM.PowerMgmt", "VM.Snapshot", "VM.Backup", "VM.Config.CDROM"]
                 .into_iter().map(String::from).collect(),
             description: "Operate, snapshot, console, and backup guests authorized by ACL path".into(),
+            built_in: true,
         },
         RoleSpec {
             name: POOL_ADMIN.into(),
-            privileges: privileges_of(POOL_ADMIN),
+            privileges: privileges_of(POOL_ADMIN, &[]),
             description: "Create, change and remove guests in the resource pools authorized by ACL path".into(),
+            built_in: true,
         },
         RoleSpec {
             name: "PVEAuditor".into(),
             privileges: vec!["Sys.Audit", "VM.Audit", "Datastore.Audit", "SDN.Audit"]
                 .into_iter().map(String::from).collect(),
             description: "Read-only inspection across cluster, nodes, guests, and logs".into(),
+            built_in: true,
         },
     ]
 }
@@ -378,7 +414,14 @@ mod tests {
 
     fn rules(acls: &[AclEntry]) -> Rules {
         let pools = r#"[{"id":"web","vms":[100],"cts":["www"]},{"id":"shop","vms":[200],"cts":["till"]}]"#;
-        Rules { acls: acls.to_vec(), groups: Vec::new(), pools: serde_json::from_str(pools).unwrap() }
+        let role = |name: &str, privileges: &[&str]| CustomRole { name: name.into(), privileges: privileges.iter().map(|p| p.to_string()).collect(), ..Default::default() };
+        let roles = vec![
+            role("Switch", &["VM.Audit", "VM.PowerMgmt"]),
+            role("Resize", &["VM.Audit", "VM.Config.CPU", "VM.Config.Memory"]),
+            role("Move", &["VM.Audit", "VM.Migrate", "VM.PowerMgmt"]),
+            role("Administrator", &["VM.Audit"]),
+        ];
+        Rules { acls: acls.to_vec(), groups: Vec::new(), pools: serde_json::from_str(pools).unwrap(), roles }
     }
 
     fn has(r: &Rules, info: &SessionInfo, path: &str, privilege: &str) -> bool {
@@ -460,6 +503,60 @@ mod tests {
             let t = token_session(user("Administrator"), "ann!t", role, true, false, 0);
             assert!(!has(&rules(&[]), &t, "/vms/100", "VM.Audit") && !t.is_admin());
         }
+    }
+
+    #[test]
+    fn a_role_of_ones_own_gives_what_it_names() {
+        let r = rules(&[acl("ann", "/vms/100", "Switch"), acl("ann", "/vms/200", "Resize")]);
+        let ann = user("PVEPoolAdmin");
+        assert!(has(&r, &ann, "/vms/100", "VM.PowerMgmt") && has(&r, &ann, "/vms/100", "VM.Audit"));
+        for p in ["VM.Config.*", "VM.Config.CPU", "VM.Console", "VM.Allocate", "VM.Snapshot"] {
+            assert!(!has(&r, &ann, "/vms/100", p), "{p}");
+        }
+        assert!(has(&r, &ann, "/vms/200", "VM.Config.CPU") && has(&r, &ann, "/vms/200", "VM.Config.Memory"));
+        for p in ["VM.Config.*", "VM.Config.Disk", "VM.Config.CDROM", "VM.PowerMgmt"] {
+            assert!(!has(&r, &ann, "/vms/200", p), "{p}");
+        }
+        assert!(!r.allow(&ann, "/vms/200", Ask::Write) && r.allow(&ann, "/vms/200", Ask::Read));
+        // A user with such a role has nothing without a permission.
+        assert!(!has(&rules(&[]), &user("Switch"), "/vms/100", "VM.Audit") && user("Switch").is_limited());
+        // Nobody changes what a built-in role is.
+        assert_eq!(privileges_of(POOL_ADMIN, &r.roles).len(), POOL_ADMIN_PRIVILEGES.len());
+        assert!(privileges_of("Administrator", &r.roles).is_empty() && has(&r, &user("Administrator"), "/", "Sys.Modify"));
+    }
+
+    /// For each pair of roles, of a user and of a permission or a token: what
+    /// both allow, and never more. Two of the ranked roles stay as they were,
+    /// see below.
+    #[test]
+    fn two_roles_allow_what_both_allow() {
+        let names = ["Administrator", "PVEAdmin", "PVEVMUser", "PVEAuditor", POOL_ADMIN, "Switch", "Resize", "Move", "Removed"];
+        let r = rules(&[]);
+        for a in names {
+            for b in names {
+                if is_ranked(a) && is_ranked(b) {
+                    continue;
+                }
+                for path in ["/vms/100", "/cts/www", "/pool/web", "/storage/local", "/nodes"] {
+                    for p in crate::roles::PRIVILEGES.iter().chain(&["Sys.Modify", "Permissions.Modify", "Pool.Allocate"]) {
+                        let alone = |role| role_allows(&r.roles, role, path, Ask::Privilege(p));
+                        let both = both_allow(&r.roles, a, b, path, Ask::Privilege(p));
+                        assert_eq!(both, alone(a) && alone(b), "{a} and {b}: {p} on {path}");
+                    }
+                }
+            }
+        }
+        // The same through a session: a user, a permission of the user, a token.
+        let r = rules(&[acl("ann", "/pool/web", "Move")]);
+        let t = token_session(user(POOL_ADMIN), "ann!t", "Switch", true, false, 0);
+        assert!(has(&r, &t, "/vms/100", "VM.PowerMgmt") && !has(&r, &t, "/vms/100", "VM.Migrate") && !has(&r, &t, "/vms/100", "VM.Allocate"));
+        assert!(!has(&r, &t, "/vms/200", "VM.Audit"));
+        let t = token_session(user("Switch"), "ann!t", "PVEAdmin", true, false, 0);
+        assert!(has(&r, &t, "/vms/100", "VM.PowerMgmt") && !has(&r, &t, "/vms/100", "VM.Config.*") && !t.is_pve_admin() && !t.reads_all());
+        let r = rules(&[acl("root!t", "/pool/web", "Move")]);
+        let root = SessionInfo { username: "root".into(), role: "Administrator".into(), ..Default::default() };
+        let t = token_session(root, "root!t", "Switch", true, true, 0);
+        assert!(has(&r, &t, "/vms/100", "VM.PowerMgmt") && !has(&r, &t, "/vms/100", "VM.Migrate") && !has(&r, &t, "/vms/200", "VM.Audit"));
     }
 
     /// As in 1.4.0, for each pair of the roles that there were.

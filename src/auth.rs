@@ -748,6 +748,15 @@ pub fn delete_group(name: &str) -> Result<Vec<UserGroup>, String> {
     Ok(list)
 }
 
+/// Who has the role, in words for a message.
+pub(crate) fn role_users(role: &str) -> Vec<String> {
+    let users = load_users().into_iter().filter(|u| u.role == role).map(|u| format!("the user {}", u.username));
+    let tokens = all_tokens().into_iter().filter(|t| t.role == role).map(|t| format!("the API token {}", t.id));
+    let acls = list_acls().into_iter().filter(|a| a.role == role).map(|a| format!("the permission of {} on {}", a.user, a.path));
+    let realms = crate::enterprise::list_realms().into_iter().filter(|r| r.default_role == role).map(|r| format!("the realm {}", r.name));
+    users.chain(tokens).chain(acls).chain(realms).collect()
+}
+
 pub fn add_acl(req: AddAclRequest) -> Result<Vec<AclEntry>, String> {
     let _lock = crate::state::lock();
     let path = req.path.trim().to_string();

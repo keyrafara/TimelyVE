@@ -234,6 +234,14 @@ impl Place {
         self.iso(req.iso.as_deref())
     }
 
+    /// Snippets belong to the whole storage.
+    pub fn check_cloudinit(&self, settings: &crate::kvm::CloudInitConfig) -> Result<(), String> {
+        if self.is_limited() && !settings.cicustom.trim().is_empty() {
+            return Err("Permission denied: only an Administrator or PVEAdmin can use snippets for cloud-init".into());
+        }
+        Ok(())
+    }
+
     pub fn check_new_ct(&self, req: &mut crate::lxc::CreateContainerRequest) -> Result<(), String> {
         req.storage = self.storage(req.storage.as_deref())?;
         req.bridge = self.bridge(req.net_mode.as_deref(), req.bridge.as_deref())?;
@@ -410,6 +418,15 @@ pub(crate) fn note_backup_owner(dir: &Path, name: &str, guest: &GuestRef) -> Res
     crate::state::save_json(owner_file(dir, name), &BackupOwner { guest, pools })
 }
 
+/// An encrypted copy belongs to the same pools.
+pub(crate) fn copy_backup_owner(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let source = owner_file(dir, from);
+    if !source.exists() {
+        return Ok(());
+    }
+    std::fs::copy(source, owner_file(dir, to)).map(|_| ()).map_err(|e| format!("Cannot note whose backup {to} is: {e}"))
+}
+
 fn backup_owner(dir: &Path, name: &str) -> BackupOwner {
     std::fs::read_to_string(owner_file(dir, name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
@@ -508,7 +525,7 @@ mod tests {
             .collect();
         let owner = SessionInfo { username: "admin".into(), role: "Administrator".into(), ..Default::default() };
         let info = SessionInfo { token_id: Some("admin!app".into()), own_permissions: true, owner: Some(Box::new(owner.clone())), ..owner };
-        Account { info, rules: Rules { acls, groups: Vec::new(), pools: pools() } }
+        Account { info, rules: Rules { acls, pools: pools(), ..Default::default() } }
     }
 
     fn one_pool() -> Account {
@@ -710,6 +727,11 @@ mod tests {
         assert_eq!(backup_owner(&dir, "x.tar.zst").pools, ["m"]);
         let list = crate::backup::list_backups_in_dir(&dir).unwrap();
         assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["x.tar.zst"]);
+        copy_backup_owner(&dir, "x.tar.zst", "x.tar.zst.enc").unwrap();
+        copy_backup_owner(&dir, "y.tar.zst", "y.tar.zst.enc").unwrap();
+        assert_eq!(backup_owner(&dir, "x.tar.zst.enc").pools, ["m"]);
+        std::fs::write(dir.join("x.tar.zst.enc"), "x").unwrap();
+        crate::backup::delete_backup_in_dir(&dir, "x.tar.zst.enc").unwrap();
         crate::backup::delete_backup_in_dir(&dir, "x.tar.zst").unwrap();
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         std::fs::remove_dir_all(dir).unwrap();
