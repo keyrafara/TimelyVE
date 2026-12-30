@@ -1335,7 +1335,12 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
     }
     let new = crate::new_guest::claim_ct(&name, req.ctid)?;
     let assigned_id = new.id;
+    if place.limits_memory() {
+        // Left out, it could use all swap of the host.
+        req.swap_mb.get_or_insert(0);
+    }
     let limits = [
+        req.swap_mb.map(|m| format!("lxc.cgroup2.memory.swap.max = {m}M")),
         req.memory_mb.map(|m| format!("lxc.cgroup2.memory.max = {}M", m.max(128))),
         req.cores.map(|c| format!("lxc.cgroup2.cpu.max = {}00000", c.clamp(1, 64))),
         req.cpu_limit.filter(|l| *l > 0.0).map(|l| format!("lxc.cgroup2.cpu.max = {}00000", l.clamp(1.0, 64.0).ceil())),
@@ -3424,7 +3429,11 @@ pub fn clone_container_opts(
     }
     let new = crate::new_guest::claim_ct(&d, target_id)?;
     let new_id = new.id;
-    let joined = place.join(GuestRef::Ct(d.clone(), Some(new_id)), crate::quota::of_ct(&s))?;
+    let joined = place.join(GuestRef::Ct(d.clone(), Some(new_id)), crate::quota::of_copy(&s, place.limits_memory()))?;
+    let settings = |lines: &[String]| {
+        let text = format!("{}\n", lines.join("\n"));
+        if place.limits_memory() { crate::quota::with_swap_limit(text) } else { text }
+    };
     let (_, _, _, _, _, _, _, _, _, _, _, _, _, src_rootfs) = read_ct_config_meta(&s);
     if src_rootfs.ends_with(".raw") && Path::new(&src_rootfs).exists() {
         if find_ct_pid(&s).is_some() {
@@ -3483,7 +3492,7 @@ pub fn clone_container_opts(
             connect_to(&mut lines, bridge);
         }
         own_identity(&mut lines, &d, new_id, true);
-        crate::state::save_text(format!("{dst_dir}/config"), &format!("{}\n", lines.join("\n")))?;
+        crate::state::save_text(format!("{dst_dir}/config"), &settings(&lines))?;
         sync_ct_network_to_rootfs(&d);
         joined.keep();
         return Ok(format!("Cloned .raw CT '{s}' to '{d}' (ID {new_id})"));
@@ -3508,7 +3517,7 @@ pub fn clone_container_opts(
             connect_to(&mut cleaned, bridge);
         }
         own_identity(&mut cleaned, &d, new_id, true);
-        crate::state::save_text(&cfg_path, &format!("{}\n", cleaned.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
+        crate::state::save_text(&cfg_path, &settings(&cleaned)).unwrap_or_else(|e| eprintln!("{e}"));
     }
     joined.keep();
     Ok(format!("Cloned CT '{s}' to '{d}' (ID {new_id})"))

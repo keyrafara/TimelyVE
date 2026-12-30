@@ -1792,7 +1792,12 @@ async fn restore_raw_ct_archive(
     }
     crate::foreign::ensure_ct_file(&format!("Backup {clean}"), &work.path().join(&name).join("config"))?;
     // Only now it is known what it needs.
-    let config = fs::read_to_string(work.path().join(&name).join("config")).unwrap_or_default();
+    let config_file = work.path().join(&name).join("config");
+    let mut config = fs::read_to_string(&config_file).unwrap_or_default();
+    if crate::quota::limits_memory(&guest) {
+        config = crate::quota::with_swap_limit(config);
+        crate::state::save_text(&config_file, &config)?;
+    }
     let unpacked = config.replace(&*target.to_string_lossy(), &work.path().join(&name).to_string_lossy());
     let _room = crate::quota::change(&guest, crate::quota::of_ct_config(&config).plus(crate::quota::Amount::disk(crate::lxc::ct_disk_gb(&name, &unpacked))))?;
     if exists {
@@ -1876,7 +1881,8 @@ async fn restore_backup_from_path(
     let archived_id = peek_pct.as_deref().and_then(ct_id_in);
     let original = derive_vzdump_ct_name(&clean);
     let guest = crate::forget::GuestRef::Ct(ct_name.clone(), None);
-    let needs = peek_pct.as_deref().map_or_else(Default::default, |conf| ct_needs(&ct_name, conf, opts.disk_gb));
+    let limited = opts.place.limits_memory() || crate::quota::limits_memory(&guest);
+    let needs = peek_pct.as_deref().map_or_else(Default::default, |conf| ct_needs(&ct_name, conf, opts.disk_gb, limited));
     if ct_dir.exists() {
         if !opts.force.unwrap_or(false) {
             return Err(format!("Container '{ct_name}' already exists; enable force overwrite, destroy it first or specify a new Target Name"));
@@ -2089,7 +2095,7 @@ async fn unpack_ct_archive(
                 .clamp(1, 4096);
             let guest = crate::forget::GuestRef::Ct(name.clone(), None);
             // Kept until the settings are saved.
-            let room = crate::quota::change(&guest, ct_needs(&name, &conf, Some(auto_gb)))?;
+            let room = crate::quota::change(&guest, ct_needs(&name, &conf, Some(auto_gb), crate::quota::limits_memory(&guest)))?;
             crate::ct_image::from_dir(&src_clone, &raw_clone, auto_gb).map(|()| {
                 let _ = fs::remove_dir_all(&src_clone);
                 (auto_gb, room)
@@ -2160,6 +2166,9 @@ async fn unpack_ct_archive(
         }
         cfg = format!("{}\n", lines.join("\n"));
     }
+    if crate::quota::limits_memory(&crate::forget::GuestRef::Ct(ct_name.to_string(), None)) {
+        cfg = crate::quota::with_swap_limit(cfg);
+    }
     crate::state::save_text(ct_dir.join("config"), &cfg).map_err(|e| format!("write lxc config failed: {e}"))?;
 
     let disk_note = if used_raw {
@@ -2174,11 +2183,13 @@ async fn unpack_ct_archive(
 }
 
 /// What a container with these settings needs. `rootfs_gb` is for another size
-/// than it had.
-fn ct_needs(name: &str, pct_conf: &str, rootfs_gb: Option<u64>) -> crate::quota::Amount {
+/// than it had, `limited` for a pool with a limit for RAM.
+fn ct_needs(name: &str, pct_conf: &str, rootfs_gb: Option<u64>, limited: bool) -> crate::quota::Amount {
     let rootfs = rootfs_gb.filter(|g| *g >= 1).or_else(|| parse_pct_rootfs_gb(pct_conf)).unwrap_or(0).min(4096);
     let volumes: u64 = parse_pct_volumes(pct_conf).iter().map(|v| v.size_gb).sum();
-    crate::quota::of_ct_config(&build_lxc_config_from_pct(name, pct_conf)).plus(crate::quota::Amount::disk(rootfs + volumes))
+    let config = build_lxc_config_from_pct(name, pct_conf);
+    let config = if limited { crate::quota::with_swap_limit(config) } else { config };
+    crate::quota::of_ct_config(&config).plus(crate::quota::Amount::disk(rootfs + volumes))
 }
 
 /// One `mpN` line of a pct.conf.

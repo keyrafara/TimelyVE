@@ -73,7 +73,7 @@ const WORDS: &[(&str, &str)] = &[
     ("ssh_key", "Public SSH keys, one on each line"),
     ("startup_order", "Place in the order of starting"),
     ("storage", "Name of a storage; local when left out"),
-    ("swap_mb", "Swap in MB"),
+    ("swap_mb", "Swap in MB; none when left out in a resource pool with a limit for RAM"),
     ("tags", "Labels"),
     ("target_id", "ID of the new guest; the next free one when left out"),
     ("target_storage", "Storage for the disks; the same when left out"),
