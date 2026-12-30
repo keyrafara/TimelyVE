@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230l";
-import { renderContextNav } from "./tree.js?v=20261230l";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230m";
+import { renderContextNav } from "./tree.js?v=20261230m";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -866,6 +866,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           ct_name: ttype === "ct" && ctRaw ? ctRaw : null,
           target_storage: String(fd.get("target_storage") || "local"),
           compression: String(fd.get("compression") || "zstd"),
+          incremental: fd.get("incremental") === "1",
           mode: String(fd.get("mode") || "snapshot"),
           start_time: String(fd.get("start_time") || "").trim(),
           speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0),

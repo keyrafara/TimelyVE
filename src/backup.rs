@@ -52,6 +52,9 @@ pub struct BackupSchedule {
     /// 0 for that of the host.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub speed_limit_mbps: u64,
+    /// Store only what changed; for VMs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incremental: bool,
     pub enabled: bool,
     /// Unix time of the last *successful* run (0 = never). Failure does not
     /// advance this, so a broken job stays visibly overdue instead of
@@ -122,6 +125,9 @@ pub struct AddScheduleRequest {
     /// MB/s for this job, 0 for that of the host.
     #[serde(default)]
     pub speed_limit_mbps: Option<u64>,
+    /// Store only what changed since the last one; for VMs.
+    #[serde(default)]
+    pub incremental: Option<bool>,
     pub enabled: Option<bool>,
 }
 
@@ -137,6 +143,8 @@ pub struct BackupEntry {
     /// Unix time of the last verify, 0 = never verified.
     pub verified_at: u64,
     pub verify_ok: Option<bool>,
+    /// Only what changed was stored for it.
+    pub incremental: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,9 +215,11 @@ pub fn list_backups_in_dir(dir: &Path) -> Result<Vec<BackupEntry>, String> {
                         Some(r) => (r.checked_at, Some(r.ok)),
                         None => (0, None),
                     };
+                let incremental = crate::incremental::is(&name);
                 out.push(BackupEntry {
+                    size_bytes: meta.len() + if incremental { crate::incremental::stored_for(dir, &name) } else { 0 },
+                    incremental,
                     name,
-                    size_bytes: meta.len(),
                     modified_at,
                     protected,
                     notes,
@@ -447,6 +457,9 @@ fn archive_integrity_ok(path: &Path, name: &str, limit: Limit) -> Result<(), Str
     if name.ends_with(".enc") {
         return Ok(());
     }
+    if crate::incremental::is(name) {
+        return crate::incremental::verify(path.parent().unwrap_or(Path::new(".")), name, limit);
+    }
     if name.ends_with(".tar.zst") || name.ends_with(".tar.gz") || name.ends_with(".tar.xz") {
         // `tar -tf` auto-detects compression and reads every member header.
         let unpack = limit.tar_unpack(path).unwrap_or_default();
@@ -618,7 +631,7 @@ async fn begin_live_copy(id: u32, disks: &[DiskCopy], limit: Limit) -> Result<()
             "device": disk.drive_id,
             "target": disk.target.to_string_lossy(),
             "sync": "full",
-            "format": "qcow2",
+            "format": disk.target_format,
             "speed": limit.0,
             "auto-dismiss": false
         } })
@@ -823,6 +836,8 @@ struct DiskCopy {
     source: String,
     format: &'static str,
     target: PathBuf,
+    /// "raw" for an incremental backup, "qcow2" for the others.
+    target_format: &'static str,
 }
 
 async fn convert_disk(disk: &DiskCopy, share_lock: bool) -> Result<(), String> {
@@ -834,7 +849,7 @@ async fn convert_disk(disk: &DiskCopy, share_lock: bool) -> Result<(), String> {
     }
     let out = cmd
         .args(crate::speed::now().qemu_img())
-        .args(["-f", disk.format, "-O", "qcow2", &disk.source])
+        .args(["-f", disk.format, "-O", disk.target_format, &disk.source])
         .arg(&disk.target)
         .kill_on_drop(true)
         .output()
@@ -959,7 +974,13 @@ pub async fn create_vm_backup_opts(
     let vm_cfg = get_vm_config(id)?;
 
     let ts = now_secs();
-    let (flag, ext) = if compression == "gzip" { ("-z", "tar.gz") } else { ("--zstd", "tar.zst") };
+    let incremental = compression == INCREMENTAL;
+    let (flag, ext) = match compression {
+        INCREMENTAL => ("", "vminc"),
+        "gzip" => ("-z", "tar.gz"),
+        _ => ("--zstd", "tar.zst"),
+    };
+    let target_format = if incremental { "raw" } else { "qcow2" };
     let archive_name = free_name(&bdir, ts, |ts| format!("timely-backup-vm-{id}-{ts}.{ext}"));
     let archive_path = bdir.join(&archive_name);
 
@@ -986,6 +1007,7 @@ pub async fn create_vm_backup_opts(
         source,
         format,
         target: stage.path().join(&tar_members[1]),
+        target_format,
     }];
     for z_idx in 0..vm_cfg.extra_disks.len() {
         if vm_cfg.extra_disk_meta.get(z_idx).map(|m| !m.backup).unwrap_or(false) {
@@ -1004,6 +1026,7 @@ pub async fn create_vm_backup_opts(
             source,
             format,
             target: stage.path().join(&member),
+            target_format,
         });
         tar_members.push(member);
     }
@@ -1023,6 +1046,12 @@ pub async fn create_vm_backup_opts(
     }
 
     copy_vm_disks(id, mode, &disks).await?;
+
+    if incremental {
+        store_incremental(stage, &bdir, &archive_name, tar_members).await?;
+        crate::pools::note_backup_owner(&bdir, &archive_name, &crate::forget::GuestRef::Vm(id))?;
+        return Ok(archive_name);
+    }
 
     let unfinished = RemoveOnDrop::new(&archive_path);
     let limit = crate::speed::now();
@@ -1054,6 +1083,59 @@ pub async fn create_vm_backup_opts(
     }
     crate::pools::note_backup_owner(&bdir, &archive_name, &crate::forget::GuestRef::Vm(id))?;
     Ok(archive_name)
+}
+
+/// In place of a compression: store only what changed since the last one.
+pub const INCREMENTAL: &str = "incremental";
+
+/// The compression for a backup that is wanted incremental. Backups that are
+/// encrypted or copied to another place have to be one file.
+pub fn or_incremental(wanted: bool, compression: &str) -> String {
+    let cfg = get_remote_backup_config();
+    if wanted && !cfg.auto_encrypt && !cfg.auto_sync {
+        return INCREMENTAL.into();
+    }
+    if wanted {
+        println!("A full backup is made, because backups are encrypted or copied to the remote storage automatically");
+    }
+    compression.into()
+}
+
+async fn store_incremental(stage: WorkDir, dir: &Path, name: &str, members: Vec<String>) -> Result<(), String> {
+    let limit = crate::speed::now();
+    let (dir, name) = (dir.to_path_buf(), name.to_string());
+    tokio::task::spawn_blocking(move || {
+        let sources: Vec<crate::incremental::Source> = members
+            .into_iter()
+            .map(|name| crate::incremental::Source { path: stage.path().join(&name), disk: name.starts_with("images/"), name })
+            .collect();
+        let made = crate::incremental::make(&dir, &name, &sources, limit)?;
+        println!("{name}: {} of {} blocks were new, {} bytes were stored", made.new_blocks, made.blocks, made.stored_bytes);
+        // It was read back completely, which is what a check does.
+        let report = VerifyReport {
+            sha256: write_checksum_sidecar_in_dir(&dir, &name, Limit(0))?,
+            size_bytes: fs::metadata(dir.join(&name)).map(|m| m.len()).unwrap_or(0),
+            name: name.clone(),
+            ok: true,
+            checked_at: now_secs(),
+            baseline_created: false,
+            error: String::new(),
+        };
+        crate::state::save_json(dir.join(format!("{name}.verify.json")), &report)
+    })
+    .await
+    .map_err(|e| format!("incremental backup failed: {e}"))?
+}
+
+/// A schedule checks what it has made. An incremental one was already.
+async fn check_new_backup(storage: Option<&str>, name: &str) -> Result<VerifyReport, String> {
+    if crate::incremental::is(name) {
+        let report = fs::read_to_string(backups_dir_for(storage).join(format!("{name}.verify.json"))).ok();
+        if let Some(report) = report.and_then(|r| serde_json::from_str(&r).ok()) {
+            return Ok(report);
+        }
+    }
+    verify_backup_in(storage, name).await
 }
 
 /// Mount a container image privately at `<temp dir>/<rel>`. An image that is
@@ -1443,7 +1525,8 @@ async fn restore_backup_limited(
     }
     // Never restore an archive whose recorded checksum no longer matches.
     // Legacy archives without a sidecar restore as before.
-    if backups_dir_for(storage).join(format!("{clean}.sha256")).exists() {
+    // An incremental one is compared block by block while it is unpacked.
+    if !crate::incremental::is(&clean) && backups_dir_for(storage).join(format!("{clean}.sha256")).exists() {
         let report = verify_backup_in(storage, &clean).await?;
         if !report.ok {
             return Err(format!(
@@ -1589,6 +1672,27 @@ async fn read_archive_kind(archive: &Path) -> Result<ArchiveKind, String> {
     Ok(archive_kind(&first))
 }
 
+/// As the archive of a full backup is unpacked: its disks are images.
+async fn unpack_incremental(archive: &Path, name: &str, stage: &Path) -> Result<(), String> {
+    let (dir, own, into, limit) = (archive.parent().unwrap_or(Path::new(".")).to_path_buf(), name.to_string(), stage.to_path_buf(), crate::speed::now());
+    let disks = tokio::task::spawn_blocking(move || crate::incremental::unpack(&dir, &own, &into, limit)).await.map_err(|e| e.to_string())??;
+    for disk in disks {
+        let raw = disk.path.with_extension("raw");
+        fs::rename(&disk.path, &raw).map_err(|e| e.to_string())?;
+        let copy = DiskCopy {
+            label: disk.name,
+            drive_id: String::new(),
+            source: raw.to_string_lossy().to_string(),
+            format: "raw",
+            target: disk.path,
+            target_format: "qcow2",
+        };
+        convert_disk(&copy, false).await?;
+        fs::remove_file(&raw).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 async fn restore_vm_archive(
     archive_path: &Path,
     clean: &str,
@@ -1597,18 +1701,22 @@ async fn restore_vm_archive(
 ) -> Result<(String, Option<u32>), String> {
     let work = WorkDir::new("timely-vmrest")?;
     let stage = work.path();
-    let out = tokio::process::Command::new("tar")
-        .args(crate::speed::now().tar_unpack(archive_path).unwrap_or_else(|| vec![zflag.to_string()]))
-        .args(["--no-same-owner", "--no-same-permissions", "-xf"])
-        .arg(archive_path)
-        .arg("-C")
-        .arg(stage)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("tar restore failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    if crate::incremental::is(clean) {
+        unpack_incremental(archive_path, clean, stage).await?;
+    } else {
+        let out = tokio::process::Command::new("tar")
+            .args(crate::speed::now().tar_unpack(archive_path).unwrap_or_else(|| vec![zflag.to_string()]))
+            .args(["--no-same-owner", "--no-same-permissions", "-xf"])
+            .arg(archive_path)
+            .arg("-C")
+            .arg(stage)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| format!("tar restore failed: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
     }
     reject_special_files(stage)?;
     let (cfg_file, mut cfg) = fs::read_dir(stage.join("vms"))
@@ -1931,6 +2039,9 @@ async fn restore_backup_from_path(
     }
 
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
+    if crate::incremental::is(&clean) {
+        return restore_vm_archive(&archive_path, &clean, zflag, opts).await;
+    }
     match read_archive_kind(&archive_path).await? {
         ArchiveKind::Vm => return restore_vm_archive(&archive_path, &clean, zflag, opts).await,
         ArchiveKind::RawContainer => return restore_raw_ct_archive(&archive_path, &clean, zflag, opts).await,
@@ -2742,7 +2853,11 @@ pub fn delete_backup_in_dir(dir: &Path, name: &str) -> Result<(), String> {
     for suffix in [".notes", ".sha256", ".verify.json", ".protected", SCHEDULE_MARK, crate::pools::OWNER_MARK] {
         let _ = fs::remove_file(dir.join(format!("{clean}{suffix}")));
     }
-    fs::remove_file(dir.join(clean)).map_err(|e| e.to_string())
+    fs::remove_file(dir.join(&clean)).map_err(|e| e.to_string())?;
+    if crate::incremental::is(&clean) {
+        crate::incremental::remove_unused(dir);
+    }
+    Ok(())
 }
 
 pub fn delete_backup_in(storage: Option<&str>, name: &str) -> Result<(), String> {
@@ -2754,6 +2869,12 @@ pub fn inspect_backup_config(storage: Option<&str>, name: &str) -> Result<String
     let path = backups_dir_for(storage).join(&clean);
     if !path.exists() {
         return Err(format!("Backup '{clean}' not found"));
+    }
+    if crate::incremental::is(&clean) {
+        let dir = backups_dir_for(storage);
+        let files = crate::incremental::files(&dir, &clean)?;
+        let settings = files.into_iter().map(|(name, _)| name).find(|n| n.starts_with("vms/") && n.ends_with(".json")).ok_or("it has no settings")?;
+        return Ok(String::from_utf8_lossy(&crate::incremental::read_file(&dir, &clean, &settings)?).to_string());
     }
     let path_str = path.to_string_lossy().to_string();
     if clean.ends_with(".tar.zst") || clean.ends_with(".tar.gz") || clean.ends_with(".tar.xz") {
@@ -2969,6 +3090,7 @@ pub fn add_schedule(req: AddScheduleRequest) -> Result<BackupSchedule, String> {
             _ => "snapshot".into(),
         },
         speed_limit_mbps: req.speed_limit_mbps.unwrap_or(0),
+        incremental: req.incremental.unwrap_or(false),
         start_time: req.start_time.unwrap_or_default().trim().chars().take(5).collect(),
         enabled: req.enabled.unwrap_or(true),
         last_run: 0,
@@ -3182,11 +3304,11 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
         };
         for vmid in targets {
             let made = match crate::busy::begin(&crate::forget::GuestRef::Vm(vmid), backup_label(&sched.mode)) {
-                Ok(_lock) => create_vm_backup_opts(vmid, st, &sched.compression, &sched.mode).await,
+                Ok(_lock) => create_vm_backup_opts(vmid, st, &or_incremental(sched.incremental, &sched.compression), &sched.mode).await,
                 Err(e) => Err(e),
             };
             match made {
-                Ok(fname) => match verify_backup_in(st, &fname).await {
+                Ok(fname) => match check_new_backup(st, &fname).await {
                     Ok(rep) if rep.ok => {
                         mark_as_made_by(&backups_dir_for(st), &fname, &sched.mark);
                         outcome.created.push(fname);
@@ -3789,8 +3911,17 @@ async fn decrypts_to(storage: Option<&str>, enc: &str, plain: &str) -> Result<()
     if out.success() { Ok(()) } else { Err("the encrypted copy cannot be read back".into()) }
 }
 
+/// An incremental backup shares its blocks with others.
+pub fn one_file(name: &str) -> Result<(), String> {
+    if crate::incremental::is(name) {
+        return Err("An incremental backup is not one file, so it can only be restored, checked and removed. Make a full backup for this".into());
+    }
+    Ok(())
+}
+
 pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<String, String> {
     let clean = sanitize_filename(name)?;
+    one_file(&clean)?;
     crate::storage_pools::require_mounted(storage)?;
     let cfg = get_remote_backup_config();
     if cfg.encryption_key.trim().is_empty() {
@@ -3833,6 +3964,7 @@ pub async fn sync_backup_to_remote(storage: Option<&str>, name: &str) -> Result<
     if !src.exists() {
         return Err(format!("Backup '{clean}' not found"));
     }
+    one_file(&clean)?;
     if cfg.bucket_or_path.trim().starts_with('-') || cfg.endpoint.trim().starts_with('-') {
         return Err("Remote backup bucket/path/endpoint cannot start with '-'".into());
     }
@@ -4283,6 +4415,9 @@ pub async fn list_backup_files(storage: Option<&str>, name: &str) -> Result<Vec<
     if !path.exists() {
         return Err(format!("Backup '{clean}' not found"));
     }
+    if crate::incremental::is(&clean) {
+        return Ok(crate::incremental::files(&backups_dir_for(storage), &clean)?.into_iter().map(|(name, _)| name).collect());
+    }
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
     let out = tokio::process::Command::new("tar")
         .args([zflag, "-tf", &path.to_string_lossy()])
@@ -4322,6 +4457,7 @@ pub async fn extract_backup_file(storage: Option<&str>, name: &str, inner_path: 
     if !path.exists() {
         return Err(format!("Backup '{clean}' not found"));
     }
+    one_file(&clean)?;
     let zflag = if clean.ends_with(".gz") { "-z" } else { "--zstd" };
     read_from_archive(&path, zflag, inner, MAX_EXTRACT_BYTES).await
 }
@@ -4597,11 +4733,11 @@ mod tests {
         let day = 86400u64;
         let base = 1_700_000_000u64;
         let items = vec![
-            BackupEntry { name: "b0".into(), size_bytes: 1, modified_at: base, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
-            BackupEntry { name: "b1".into(), size_bytes: 1, modified_at: base - 10, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
-            BackupEntry { name: "b2".into(), size_bytes: 1, modified_at: base - day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
-            BackupEntry { name: "b3".into(), size_bytes: 1, modified_at: base - 10 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
-            BackupEntry { name: "b4".into(), size_bytes: 1, modified_at: base - 45 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None },
+            BackupEntry { name: "b0".into(), size_bytes: 1, modified_at: base, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None, incremental: false },
+            BackupEntry { name: "b1".into(), size_bytes: 1, modified_at: base - 10, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None, incremental: false },
+            BackupEntry { name: "b2".into(), size_bytes: 1, modified_at: base - day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None, incremental: false },
+            BackupEntry { name: "b3".into(), size_bytes: 1, modified_at: base - 10 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None, incremental: false },
+            BackupEntry { name: "b4".into(), size_bytes: 1, modified_at: base - 45 * day, protected: false, notes: String::new(), sha256: None, verified_at: 0, verify_ok: None, incremental: false },
         ];
         let del = select_gfs_to_delete(&items, 1, 2, 1, 1);
         assert!(del.contains(&"b1".to_string()));

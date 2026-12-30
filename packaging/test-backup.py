@@ -84,7 +84,7 @@ def content(vm, n=0):
 
 def write(vm, at_mb, mb, n=0):
     """Random data in the disk of a VM that is off."""
-    sh(f"head -c {mb}M /dev/urandom > /var/tmp/w.bin; qemu-io -f qcow2 -c 'write -s /var/tmp/w.bin {at_mb}M {mb}M' {disk(vm, n)}; rm /var/tmp/w.bin")
+    sh(f"head -c {mb}M /dev/urandom > /var/tmp/w.bin && qemu-io -f qcow2 -c 'write -s /var/tmp/w.bin {at_mb}M {mb}M' {disk(vm, n)} && rm /var/tmp/w.bin")
 
 
 def backup(kind, guest, **options):
@@ -125,7 +125,7 @@ def kill_panel():
 READS = bytes.fromhex("31c08ed8be107cb442b280cd13ebf8" + "00" + "10004000" + "00000010" + "00" * 8).ljust(510, b"\0") + b"\x55\xaa"
 def make_bootable(vm):
     with open("/var/tmp/w.bin", "wb") as f: f.write(READS)
-    sh(f"qemu-io -f qcow2 -c 'write -s /var/tmp/w.bin 0 512' {disk(vm)}; rm /var/tmp/w.bin")
+    sh(f"qemu-io -f qcow2 -c 'write -s /var/tmp/w.bin 0 512' {disk(vm)} && rm /var/tmp/w.bin")
 
 
 does("root signs in", "POST", "/auth/login", {"username": "root", "password": password, "realm": "pam"})
@@ -191,7 +191,8 @@ if wanted("restore-tests"):
     notify = does("", "GET", "/notifications")
     does("", "PUT", "/notifications", notify | {"enabled": True, "webhook_url": f"http://127.0.0.1:{hook.server_port}/", "alert_cooldown_minutes": 0})
 
-    vm = new_vm("original", extra_disks=[1])
+    vm = new_vm("original")
+    does("", "POST", f"/vms/{vm}/disks", {"size_gb": 1})
     make_bootable(vm)
     broken = new_vm("broken")
     does("", "POST", "/containers", {"name": "small", "dist": "alpine", "release": "x", "local_template": "container.tar.gz", "disk_gb": 1, "memory_mb": 128, "cores": 1, "password": "first pass:1", "unprivileged": True, "bridge": "vmbr0", "onboot": True})
@@ -291,5 +292,135 @@ if wanted("restore-tests"):
     for v in (vm, broken): drop(v)
     does("", "POST", "/containers/small/destroy", {})
     for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
+
+if wanted("incremental"):
+    PACKS = f"{BACKUPS}/.incremental"
+    packs = lambda: sorted(glob.glob(f"{PACKS}/*.pack"))
+    def stored(name): return next(b["size_bytes"] for b in does("", "GET", "/backups") if b["name"] == name)
+    kept = {}
+    def step(what, least, most, **options):
+        """Another incremental backup, and how much was stored for it in MB."""
+        kept_now = (content(vm), content(vm, 1))
+        name, _ = backup("vms", vm, incremental=1, **options)
+        kept[name] = kept_now
+        size = stored(name) / 1e6
+        check(name.endswith(".vminc") and least <= size <= most, f"{what}: {size:.1f} MB are stored")
+        return name
+    def same(name, what):
+        restore(name, target_id=vm + 100)
+        now = (content(vm + 100), content(vm + 100, 1))
+        drop(vm + 100)
+        check(now == kept[name], f"{what}: both disks are the same, byte for byte")
+    def refused(name, what):
+        status, answer = call("POST", f"/backups/{name}/restore", {"target_id": vm + 100})
+        check(status == 400 and not glob.glob(f"{IMAGES}/vm-{vm + 100}*") and not os.path.exists(f"/var/lib/timely/vms/{vm + 100}.json"), f"{what}: {answer['error'][:150]}")
+
+    vm = new_vm("changes")
+    does("", "POST", f"/vms/{vm}/disks", {"size_gb": 1})
+    make_bootable(vm)
+    write(vm, 50, 80)
+    write(vm, 10, 40, 1)
+    full, _ = backup("vms", vm)
+    check(full.endswith(".tar.zst"), "a backup is a full one unless something else is asked for")
+    first = step("the first incremental one has everything", 115, 130)
+    second = step("without a change", 0, 0.2)
+    write(vm, 60, 5)
+    write(vm, 700, 3, 1)
+    third = step("after 8 MB were written", 8, 11)
+    for name, what in ((first, "the first"), (second, "the second"), (third, "the third")): same(name, what)
+
+    does("", "POST", f"/vms/{vm}/start", {})
+    until(30, "the VM runs", lambda: running(vm))
+    live = step("while the VM runs", 0, 0.2)
+    same(live, "a backup of a VM that runs")
+    sh(f"timely vm stop {vm} --force; kill -9 $(cat /run/timely/vm-{vm}.pid 2>/dev/null) 2>/dev/null; true", check=False)
+    until(30, "it is off", lambda: not running(vm))
+
+    does("", "POST", f"/vms/{vm}/snapshots", {"name": "before"})
+    write(vm, 300, 6)
+    with_change = step("after a snapshot and 6 MB", 6, 8)
+    does("", "POST", f"/vms/{vm}/snapshots/before/rollback", {})
+    back = step("after it was rolled back", 0, 9)
+    check(kept[back] == kept[live], "the disk is what it was")
+    does("", "DELETE", f"/vms/{vm}/snapshots/before")
+    write(vm, 310, 2)
+    gone = step("after the snapshot was removed and 2 MB", 2, 4)
+    for name, what in ((with_change, "with the snapshot"), (back, "rolled back"), (gone, "without the snapshot")): same(name, what)
+
+    does("", "POST", f"/vms/{vm}/resize", {"size_gb": 2})
+    write(vm, 1500, 4)
+    larger = step("a larger disk", 4, 6)
+    same(larger, "the larger disk")
+    same(gone, "and one from before")
+
+    for name in (first, second, back): does("", "DELETE", f"/backups/{name}")
+    same(third, "after others were removed, one from the middle")
+    same(larger, "and the last one")
+
+    pack = f"{PACKS}/{first[:-6]}.pack"
+    check(os.path.exists(pack), "blocks that others need are still there")
+    with open(pack, "r+b") as f:
+        f.seek(os.path.getsize(pack) // 2)
+        old = f.read(1)
+        f.seek(-1, 1)
+        f.write(bytes([old[0] ^ 8]))
+    refused(larger, "with one wrong bit nothing is restored")
+    status, answer = call("POST", f"/backups/{larger}/verify", {})
+    check("false" in json.dumps(answer) or status >= 400, "a check finds it")
+    healed = step("the next one stores everything again", 120, 150)
+    same(healed, "it")
+    os.remove(pack)
+    refused(gone, "nor when a part is missing")
+    after = step("the next one needs nothing of that", 0, 0.2)
+    same(after, "it")
+
+    # The machine loses its power while new blocks are written.
+    write(vm, 800, 200)
+    for moment in ("part", "copy"):
+        does("", "POST", f"/vms/{vm}/backup?incremental=1&speed_limit_mbps=20")
+        end = time.monotonic() + 60
+        while not (glob.glob(f"{PACKS}/*.part") if moment == "part" else glob.glob("/var/tmp/timely-bak-vm*/images/*")):
+            if time.monotonic() > end: fail("the backup does not begin")
+            time.sleep(0.02)
+        time.sleep(1)
+        names = {b["name"] for b in does("", "GET", "/backups")}
+        kill_panel()
+        check({b["name"] for b in does("", "GET", "/backups")} == names, "a backup that was interrupted is not in the list")
+    same(after, "one from before it")
+    again = step("after that", 200, 330)
+    check(not glob.glob(f"{PACKS}/*.part"), "what was left of it is gone")
+    same(again, "it")
+    sh("rm -rf /var/tmp/timely-bak-vm*")
+
+    for what, request in (("encrypted", ("POST", f"/backups/{again}/encrypt", {})), ("downloaded", ("GET", f"/backups/{again}/download"))):
+        status, answer = call(*request)
+        check(status == 400 and "not one file" in str(answer), f"it cannot be {what} alone, and the message says why")
+    check(f'"id": {vm}' in str(does("", "GET", f"/backups/{again}/config")).replace("\\", "") or str(vm) in str(call("GET", f"/backups/{again}/config")), "its settings can be looked at")
+
+    for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
+    check(not packs(), "when all are removed nothing is left")
+    schedule = does("", "POST", "/schedules", {"target_type": "vm", "vmid": vm, "interval_hours": 24, "keep_last": 2, "incremental": True})
+    number = schedule.get("id") or next(s["id"] for s in does("", "GET", "/schedules"))
+    states = []
+    for turn in range(5):
+        write(vm, 100 * turn + 100, 2)
+        states.append((content(vm), content(vm, 1)))
+        does("", "POST", f"/schedules/{number}/run", {})
+        time.sleep(1.1)
+    left = sorted(b["name"] for b in does("", "GET", "/backups"))
+    check(len(left) == 2 and all(b.endswith(".vminc") for b in left), "a schedule keeps two of five")
+    for name, state in zip(left, states[-2:]):
+        kept[name] = state
+        same(name, "one that is kept")
+    settings = does("", "GET", "/backups/restore-tests")["settings"]
+    does("", "PUT", "/backups/restore-tests", settings | {"wait_seconds": 30})
+    ended = task(does("", "POST", "/backups/restore-tests/run", {"guest": f"vm:{vm}"})["task_id"])
+    result = does("", "GET", "/backups/restore-tests")["results"]["guests"][f"vm:{vm}"]
+    check(result["archive"] == left[-1] and "MB read" in result["text"], f"a restore test takes it as well: {result['text']}")
+    does("", "PUT", "/backups/restore-tests", settings)
+    does("", "DELETE", f"/schedules/{number}")
+    drop(vm)
+    for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
+    check(not packs(), "nothing is left")
 
 print("Everything passed")

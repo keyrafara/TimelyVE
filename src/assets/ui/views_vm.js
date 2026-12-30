@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230l";
-import { renderSvgChart } from "./charts.js?v=20261230l";
-import { renderShellPane } from "./console.js?v=20261230l";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, getCpuModelOptions, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230m";
+import { renderSvgChart } from "./charts.js?v=20261230m";
+import { renderShellPane } from "./console.js?v=20261230m";
 
 export function renderVmView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -352,10 +352,11 @@ export function renderVmView(t, host, toolbar) {
           <div class="action-row">
             <select id="vm-bak-storage" style="min-height:30px;padding:0 8px;width:auto;">${bakPools.map((p) => `<option value="${esc(p.id)}" ${p.id === curSt ? "selected" : ""}>Storage: ${esc(p.id)}</option>`).join("")}</select>
             <select id="vm-bak-mode" style="min-height:30px;padding:0 8px;width:auto;"><option value="snapshot">Mode: Snapshot (Live QMP drive-backup)</option><option value="suspend">Mode: Suspend</option><option value="stop">Mode: Stop</option></select>
+            <label class="check-row" title="Store only what changed since the last one"><input type="checkbox" id="vm-bak-incremental" /> Incremental</label>
             <button type="button" class="btn-primary btn-sm" data-vm-backup="${vm.id}">Backup Now</button>
           </div></div>
           <div class="table-wrap"><table><thead><tr><th>Archive</th><th>Size</th><th>Notes</th><th>Actions</th></tr></thead>
-          <tbody>${vmBakList.map((b) => `<tr><td>${b.protected ? `${ico("lock", "ico-sm")} ` : ""}<code>${esc(b.name)}</code></td><td>${formatBytes(b.size_bytes)}</td><td>${esc(b.notes || "-")}</td><td><div class="action-row"><button type="button" class="btn-primary btn-xs" data-bak-restore="${esc(b.name)}">Restore</button><button type="button" class="btn-secondary btn-xs" data-bak-config="${esc(b.name)}">Show Config</button><a class="btn-secondary btn-xs" href="/api/v1/backups/${encodeURIComponent(b.name)}/download?storage=${encodeURIComponent(curSt)}" download>Download</a><button type="button" class="btn-secondary btn-xs" data-bak-lock="${esc(b.name)}|${b.protected ? "0" : "1"}">${b.protected ? "Unlock" : "Lock"}</button><button type="button" class="btn-secondary btn-xs" data-bak-note="${esc(b.name)}">Note</button></div></td></tr>`).join("") || `<tr><td colspan="4">No backups for VM ${vm.id} on '${esc(curSt)}'.</td></tr>`}</tbody></table></div></section>`;
+          <tbody>${vmBakList.map((b) => `<tr><td>${b.protected ? `${ico("lock", "ico-sm")} ` : ""}<code>${esc(b.name)}</code></td><td>${formatBytes(b.size_bytes)}</td><td>${esc(b.notes || "-")}</td><td><div class="action-row"><button type="button" class="btn-primary btn-xs" data-bak-restore="${esc(b.name)}">Restore</button><button type="button" class="btn-secondary btn-xs" data-bak-config="${esc(b.name)}">Show Config</button>${b.incremental ? "" : `<a class="btn-secondary btn-xs" href="/api/v1/backups/${encodeURIComponent(b.name)}/download?storage=${encodeURIComponent(curSt)}" download>Download</a>`}<button type="button" class="btn-secondary btn-xs" data-bak-lock="${esc(b.name)}|${b.protected ? "0" : "1"}">${b.protected ? "Unlock" : "Lock"}</button><button type="button" class="btn-secondary btn-xs" data-bak-note="${esc(b.name)}">Note</button></div></td></tr>`).join("") || `<tr><td colspan="4">No backups for VM ${vm.id} on '${esc(curSt)}'.</td></tr>`}</tbody></table></div></section>`;
       }
     }
 

@@ -356,6 +356,9 @@ struct BackupOptsQuery {
     /// MB/s, 0 for that of the host.
     #[serde(default)]
     speed_limit_mbps: u64,
+    /// "1" to store only what changed since the last one; for VMs.
+    #[serde(default)]
+    incremental: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4012,8 +4015,9 @@ async fn api_backup_vm(
     let tasks = state.tasks.clone();
     let tid = tasks.start("backup", &format!("vm-{id}")).await;
     let limit = q.speed_limit_mbps;
+    let incremental = q.incremental.as_deref().is_some_and(|v| v == "1" || v == "true");
     let st = q.storage;
-    let comp = q.compression.unwrap_or_else(|| "zstd".into());
+    let comp = timely_core::backup::or_incremental(incremental, q.compression.as_deref().filter(|c| *c != timely_core::backup::INCREMENTAL).unwrap_or("zstd"));
     let tid_ret = tid.clone();
     let tid_h = tid.clone();
     let tasks_h = tasks.clone();
@@ -4060,6 +4064,7 @@ async fn api_upload_backup(
         let Ok(clean) = sanitize_filename(&fname) else {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid backup filename" }))).into_response();
         };
+        if let Err(e) = timely_core::backup::one_file(&clean) { return failed(e).into_response(); }
         if let Err(e) = store_upload(&dir, &clean, field).await {
             return upload_failed(&state, "backup-upload", &clean, e).await;
         }
@@ -7147,6 +7152,7 @@ async fn api_download_backup(
         Ok(n) => n,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
+    if let Err(e) = timely_core::backup::one_file(&clean) { return failed(e).into_response(); }
     let path = backups_dir_for(q.storage.as_deref()).join(&clean);
     let Ok(file) = tokio::fs::File::open(&path).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("Backup '{clean}' not found") }))).into_response();
