@@ -1,19 +1,20 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230e";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230e";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230e";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261230e";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230e";
-import { renderVmView } from "./ui/views_vm.js?v=20261230e";
-import { renderCtView } from "./ui/views_ct.js?v=20261230e";
-import { renderStorageView } from "./ui/views_storage.js?v=20261230e";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230e";
-import { bindWizards } from "./ui/wizards.js?v=20261230e";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230e";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230e";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230e";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230e";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20261230e";
-import { initComponents } from "./ui/components.js?v=20261230e";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261230f";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261230f";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261230f";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261230f";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261230f";
+import { renderVmView } from "./ui/views_vm.js?v=20261230f";
+import { renderCtView } from "./ui/views_ct.js?v=20261230f";
+import { renderStorageView } from "./ui/views_storage.js?v=20261230f";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261230f";
+import { bindWizards } from "./ui/wizards.js?v=20261230f";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261230f";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261230f";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261230f";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261230f";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20261230f";
+import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261230f";
+import { initComponents } from "./ui/components.js?v=20261230f";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -251,6 +252,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/certificates").then((r) => { state.tlsCert = r.data || null; }).catch(loadFailed));
     }
     if (sc === "datacenter" && tb === "notifications") lazy.push(api("/notifications").then((r) => { state.notifications = r.data || state.notifications; state.alertStatus = r.alert_status || null; }).catch(loadFailed));
+    if (sc === "datacenter" && tb === "api") lazy.push(loadApiDoc().catch(loadFailed));
     if (sc === "datacenter" && tb === "mappings") {
       lazy.push(api("/mappings").then((r) => { state.mappings = r.data || []; }).catch(loadFailed));
       lazy.push(api("/node/pci").then((r) => { state.pciDevices = r.data || []; }).catch(loadFailed));
@@ -1483,6 +1485,7 @@ function bindEvents() {
   });
 
   bindDevices();
+  bindApiDoc(renderMain);
   document.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest?.("[data-copy-text]");
     if (copyBtn) {

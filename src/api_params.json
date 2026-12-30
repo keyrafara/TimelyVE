@@ -1,0 +1,1307 @@
+{
+  "DELETE /access/roles/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /acls/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /auth/devices": [
+    {"name":"all","in":"query","type":"string","text":"\"1\" for the device that asks as well"}
+  ],
+  "DELETE /auth/devices/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /auth/webauthn/credentials/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /backups/pbs-jobs/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /backups/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "DELETE /ceph/pools/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /cluster/cpu-models/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /cluster/nodes/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /containers/{name}/snapshots/{snap}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"snap","in":"path","type":"string","required":true}
+  ],
+  "DELETE /esxi/sources/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /firewall/aliases/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /firewall/groups/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /firewall/ipsets/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /firewall/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /groups/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /ha/affinity/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /ha/groups/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /ha/{vmid}": [
+    {"name":"vmid","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /mappings/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /nas/upload": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"name","in":"query","type":"string","required":true},
+    {"name":"size","in":"query","type":"integer"},
+    {"name":"modified","in":"query","type":"integer"}
+  ],
+  "DELETE /nat/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /network/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /realms/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /replication/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /resource-pools/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /schedules/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /sdn/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /smb/shares/{name}": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "DELETE /smb/users/{username}": [
+    {"name":"username","in":"path","type":"string","required":true}
+  ],
+  "DELETE /storage/isos/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "DELETE /storage/lxc-templates/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "DELETE /storage/pools/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /storage/snippets/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "DELETE /storage/volumes/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "DELETE /tokens/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "DELETE /users/{username}": [
+    {"name":"username","in":"path","type":"string","required":true}
+  ],
+  "DELETE /vms/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"force","in":"query","type":"string","text":"Remove the guest although it runs."}
+  ],
+  "DELETE /vms/{id}/disks/{idx}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"idx","in":"path","type":"integer","required":true}
+  ],
+  "DELETE /vms/{id}/snapshots/{name}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /audit": [
+    {"name":"limit","in":"query","type":"integer"},
+    {"name":"action","in":"query","type":"string"},
+    {"name":"user","in":"query","type":"string"}
+  ],
+  "GET /auth/oidc/callback": [
+    {"name":"code","in":"query","type":"string","required":true},
+    {"name":"state","in":"query","type":"string","required":true}
+  ],
+  "GET /auth/oidc/start": [
+    {"name":"realm","in":"query","type":"string","required":true},
+    {"name":"keep","in":"query","type":"string","text":"\"1\" for \"Keep me signed in\""}
+  ],
+  "GET /backups": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /backups/{name}/config": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /backups/{name}/download": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /backups/{name}/download-file": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"path","in":"query","type":"string","required":true}
+  ],
+  "GET /backups/{name}/files": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /cluster/peers": [
+    {"name":"fresh","in":"query","type":"boolean"}
+  ],
+  "GET /cluster/proxy-download": [
+    {"name":"node","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string","required":true}
+  ],
+  "GET /cluster/resources": [
+    {"name":"type","in":"query","type":"string"}
+  ],
+  "GET /containers/{name}/config": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /containers/{name}/rrd": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /containers/{name}/snapshots": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /containers/{name}/status": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /create-jobs/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "GET /disks/detail": [
+    {"name":"device","in":"query","type":"string","required":true}
+  ],
+  "GET /esxi/sources/{name}/vms": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "GET /firewall/guest-options": [
+    {"name":"scope","in":"query","type":"string","required":true}
+  ],
+  "GET /nas/file": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"q","in":"query","type":"string","text":"Names to look for, below the path."},
+    {"name":"download","in":"query","type":"boolean"}
+  ],
+  "GET /nas/list": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"q","in":"query","type":"string","text":"Names to look for, below the path."},
+    {"name":"download","in":"query","type":"boolean"}
+  ],
+  "GET /nas/trash": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"q","in":"query","type":"string","text":"Names to look for, below the path."},
+    {"name":"download","in":"query","type":"boolean"}
+  ],
+  "GET /nas/upload": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"name","in":"query","type":"string","required":true},
+    {"name":"size","in":"query","type":"integer","required":true},
+    {"name":"modified","in":"query","type":"integer"}
+  ],
+  "GET /node/apt-changelog": [
+    {"name":"pkg","in":"query","type":"string","required":true}
+  ],
+  "GET /node/history": [
+    {"name":"range","in":"query","type":"string"}
+  ],
+  "GET /shell/ws": [
+    {"name":"target","in":"query","type":"string"},
+    {"name":"cols","in":"query","type":"integer"},
+    {"name":"rows","in":"query","type":"integer"}
+  ],
+  "GET /storage/isos": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /storage/lxc-templates": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /storage/snippets": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /storage/snippets/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /storage/volumes": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "GET /tasks": [
+    {"name":"limit","in":"query","type":"integer"},
+    {"name":"status","in":"query","type":"string"},
+    {"name":"query","in":"query","type":"string"}
+  ],
+  "GET /tasks/{id}": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "GET /vms/{id}/cloudinit/dump": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "GET /vms/{id}/config": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "GET /vms/{id}/rrd": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "GET /vms/{id}/snapshots": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "GET /vms/{id}/status": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "GET /vms/{id}/vnc": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"node","in":"query","type":"string"}
+  ],
+  "POST /access/roles": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"privileges","in":"body","type":"list of string","required":true},
+    {"name":"description","in":"body","type":"string"}
+  ],
+  "POST /acls": [
+    {"name":"path","in":"body","type":"string","required":true},
+    {"name":"user","in":"body","type":"string","required":true},
+    {"name":"role","in":"body","type":"string","required":true},
+    {"name":"propagate","in":"body","type":"boolean"}
+  ],
+  "POST /auth/confirm": [
+    {"name":"password","in":"body","type":"string","required":true}
+  ],
+  "POST /auth/login": [
+    {"name":"username","in":"body","type":"string","required":true},
+    {"name":"password","in":"body","type":"string","required":true},
+    {"name":"totp_code","in":"body","type":"string"},
+    {"name":"realm","in":"body","type":"string"},
+    {"name":"keep","in":"body","type":"boolean","text":"\"Keep me signed in\""}
+  ],
+  "POST /auth/tfa": [
+    {"name":"tfa_ticket","in":"body","type":"string","required":true},
+    {"name":"method","in":"body","type":"string","required":true},
+    {"name":"code","in":"body","type":"string"},
+    {"name":"challenge","in":"body","type":"string"},
+    {"name":"id","in":"body","type":"string"},
+    {"name":"clientDataJSON","in":"body","type":"string"},
+    {"name":"authenticatorData","in":"body","type":"string"},
+    {"name":"signature","in":"body","type":"string"}
+  ],
+  "POST /auth/tfa/webauthn-start": [
+    {"name":"tfa_ticket","in":"body","type":"string","required":true}
+  ],
+  "POST /auth/webauthn/register/finish": [
+    {"name":"label","in":"body","type":"string"},
+    {"name":"challenge","in":"body","type":"string","required":true},
+    {"name":"clientDataJSON","in":"body","type":"string","required":true},
+    {"name":"attestationObject","in":"body","type":"string","required":true}
+  ],
+  "POST /backups/pbs-jobs": [
+    {"name":"kind","in":"body","type":"string","required":true},
+    {"name":"repository","in":"body","type":"string"},
+    {"name":"namespace","in":"body","type":"string"},
+    {"name":"source_repo","in":"body","type":"string"},
+    {"name":"keep_last","in":"body","type":"integer"},
+    {"name":"keep_daily","in":"body","type":"integer"},
+    {"name":"keep_weekly","in":"body","type":"integer"},
+    {"name":"keep_monthly","in":"body","type":"integer"},
+    {"name":"interval_hours","in":"body","type":"integer"},
+    {"name":"enabled","in":"body","type":"boolean"}
+  ],
+  "POST /backups/pbs-jobs/{id}/run": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "POST /backups/prune": [
+    {"name":"storage","in":"body","type":"string"},
+    {"name":"dry_run","in":"body","type":"boolean"},
+    {"name":"keep_last","in":"body","type":"integer"},
+    {"name":"keep_daily","in":"body","type":"integer"},
+    {"name":"keep_weekly","in":"body","type":"integer"},
+    {"name":"keep_monthly","in":"body","type":"integer"},
+    {"name":"keep_yearly","in":"body","type":"integer"}
+  ],
+  "POST /backups/upload": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"file","in":"file","type":"file","required":true}
+  ],
+  "POST /backups/{name}/encrypt": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "POST /backups/{name}/protect": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"protected","in":"body","type":"boolean"},
+    {"name":"notes","in":"body","type":"string"}
+  ],
+  "POST /backups/{name}/restore": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"target_storage","in":"body","type":"string"},
+    {"name":"target_id","in":"body","type":"integer"},
+    {"name":"target_name","in":"body","type":"string"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"disk_gb","in":"body","type":"integer"},
+    {"name":"force","in":"body","type":"boolean"},
+    {"name":"pool","in":"body","type":"string","text":"The resource pool for a new guest."}
+  ],
+  "POST /backups/{name}/sync": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "POST /backups/{name}/verify": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "POST /ceph/bootstrap": [
+    {"name":"public_network","in":"body","type":"string"}
+  ],
+  "POST /ceph/fs": [
+    {"name":"name","in":"body","type":"string","required":true}
+  ],
+  "POST /ceph/osd": [
+    {"name":"device","in":"body","type":"string","required":true}
+  ],
+  "POST /ceph/osds/{id}/{action}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"action","in":"path","type":"string","required":true},
+    {"name":"weight","in":"body","type":"number"}
+  ],
+  "POST /ceph/pools": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"pg_num","in":"body","type":"integer"},
+    {"name":"register_storage","in":"body","type":"boolean"}
+  ],
+  "POST /cluster/bulk": [
+    {"name":"action","in":"body","type":"string","required":true},
+    {"name":"vms","in":"body","type":"list of integer"},
+    {"name":"cts","in":"body","type":"list of string"},
+    {"name":"target_node","in":"body","type":"string"}
+  ],
+  "POST /cluster/cpu-models": [
+    {"name":"id","in":"body","type":"string","required":true},
+    {"name":"reported_model","in":"body","type":"string"},
+    {"name":"flags","in":"body","type":"string"},
+    {"name":"phys_bits","in":"body","type":"string"},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /cluster/create": [
+    {"name":"cluster_name","in":"body","type":"string","required":true},
+    {"name":"endpoint","in":"body","type":"string"}
+  ],
+  "POST /cluster/join": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"endpoint","in":"body","type":"string","required":true},
+    {"name":"token","in":"body","type":"string"}
+  ],
+  "POST /cluster/proxy": [
+    {"name":"node","in":"body","type":"string","required":true},
+    {"name":"method","in":"body","type":"string","required":true},
+    {"name":"path","in":"body","type":"string","required":true},
+    {"name":"body","in":"body","type":"object"}
+  ],
+  "POST /cluster/proxy-upload": [
+    {"name":"node","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string","required":true},
+    {"name":"file","in":"file","type":"file","required":true}
+  ],
+  "POST /containers": [
+    {"name":"job","in":"query","type":"string"},
+    {"name":"pool","in":"body","type":"string","text":"The resource pool it gets into."},
+    {"name":"ctid","in":"body","type":"integer"},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"dist","in":"body","type":"string","required":true},
+    {"name":"release","in":"body","type":"string","required":true},
+    {"name":"arch","in":"body","type":"string"},
+    {"name":"storage","in":"body","type":"string"},
+    {"name":"local_template","in":"body","type":"string"},
+    {"name":"tpl_storage","in":"body","type":"string"},
+    {"name":"disk_gb","in":"body","type":"integer"},
+    {"name":"cores","in":"body","type":"integer"},
+    {"name":"memory_mb","in":"body","type":"integer"},
+    {"name":"swap_mb","in":"body","type":"integer"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"net_mode","in":"body","type":"string"},
+    {"name":"ip_cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"ipv6_cidr","in":"body","type":"string"},
+    {"name":"ipv6_gateway","in":"body","type":"string"},
+    {"name":"vlan","in":"body","type":"integer"},
+    {"name":"mac_addr","in":"body","type":"string"},
+    {"name":"rate_mbps","in":"body","type":"integer"},
+    {"name":"dns","in":"body","type":"string"},
+    {"name":"password","in":"body","type":"string"},
+    {"name":"onboot","in":"body","type":"boolean"},
+    {"name":"unprivileged","in":"body","type":"boolean"},
+    {"name":"nesting","in":"body","type":"boolean"},
+    {"name":"tags","in":"body","type":"list of string"},
+    {"name":"startup_order","in":"body","type":"integer"},
+    {"name":"ssh_key","in":"body","type":"string"},
+    {"name":"searchdomain","in":"body","type":"string"},
+    {"name":"cpu_limit","in":"body","type":"number"},
+    {"name":"cpu_units","in":"body","type":"integer"}
+  ],
+  "POST /containers/{name}/backup": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"compression","in":"query","type":"string"},
+    {"name":"mode","in":"query","type":"string"}
+  ],
+  "POST /containers/{name}/clone": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"target_id","in":"body","type":"integer"},
+    {"name":"target_storage","in":"body","type":"string"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"pool","in":"body","type":"string"}
+  ],
+  "POST /containers/{name}/migrate": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"target_node","in":"body","type":"string","required":true},
+    {"name":"online","in":"body","type":"boolean"}
+  ],
+  "POST /containers/{name}/move-volume": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"storage","in":"body","type":"string","required":true},
+    {"name":"volume","in":"body","type":"string"},
+    {"name":"delete_source","in":"body","type":"boolean"}
+  ],
+  "POST /containers/{name}/resize": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"size_gb","in":"body","type":"integer","required":true},
+    {"name":"mode","in":"body","type":"string"},
+    {"name":"volume","in":"body","type":"string"}
+  ],
+  "POST /containers/{name}/snapshots": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"name","in":"body","type":"string"}
+  ],
+  "POST /containers/{name}/snapshots/{snap}/rollback": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"snap","in":"path","type":"string","required":true}
+  ],
+  "POST /containers/{name}/template": [
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "POST /containers/{name}/{action}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"action","in":"path","type":"string","required":true},
+    {"name":"force","in":"query","type":"string","text":"Remove the guest although it runs."}
+  ],
+  "POST /disks/format": [
+    {"name":"device","in":"body","type":"string","required":true},
+    {"name":"fstype","in":"body","type":"string","required":true}
+  ],
+  "POST /disks/init-gpt": [
+    {"name":"device","in":"body","type":"string","required":true}
+  ],
+  "POST /disks/mount": [
+    {"name":"device","in":"body","type":"string","required":true},
+    {"name":"label","in":"body","type":"string","required":true},
+    {"name":"register_pool","in":"body","type":"boolean"}
+  ],
+  "POST /disks/sleep": [
+    {"name":"device","in":"body","type":"string","required":true}
+  ],
+  "POST /disks/spindown": [
+    {"name":"device","in":"body","type":"string","required":true},
+    {"name":"timeout_mins","in":"body","type":"integer","required":true}
+  ],
+  "POST /disks/wipe": [
+    {"name":"device","in":"body","type":"string","required":true}
+  ],
+  "POST /esxi/sources": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"host","in":"body","type":"string","required":true},
+    {"name":"port","in":"body","type":"integer"},
+    {"name":"username","in":"body","type":"string"},
+    {"name":"password","in":"body","type":"string"},
+    {"name":"insecure_tls","in":"body","type":"boolean"},
+    {"name":"ca_cert_path","in":"body","type":"string"},
+    {"name":"datastore_path","in":"body","type":"string"}
+  ],
+  "POST /esxi/sources/{name}/import": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"vmx_path","in":"body","type":"string","required":true},
+    {"name":"disk_path","in":"body","type":"string"},
+    {"name":"name","in":"body","type":"string"},
+    {"name":"vmid","in":"body","type":"integer"},
+    {"name":"storage","in":"body","type":"string"},
+    {"name":"cores","in":"body","type":"integer"},
+    {"name":"memory_mb","in":"body","type":"integer"}
+  ],
+  "POST /firewall": [
+    {"name":"scope","in":"body","type":"string"},
+    {"name":"target_ip","in":"body","type":"string"},
+    {"name":"iface","in":"body","type":"string"},
+    {"name":"security_group","in":"body","type":"string"},
+    {"name":"macro_name","in":"body","type":"string"},
+    {"name":"direction","in":"body","type":"string","required":true},
+    {"name":"action","in":"body","type":"string","required":true},
+    {"name":"protocol","in":"body","type":"string","required":true},
+    {"name":"port","in":"body","type":"string"},
+    {"name":"src_ip","in":"body","type":"string"},
+    {"name":"src_port","in":"body","type":"string"},
+    {"name":"log_level","in":"body","type":"string"},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /firewall/aliases": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"cidr","in":"body","type":"string","required":true},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /firewall/groups": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"protocol","in":"body","type":"string"},
+    {"name":"ports","in":"body","type":"string"},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"rules","in":"body","type":"list of object {direction: string, action: string, protocol: string, ports: string, comment: string}"}
+  ],
+  "POST /firewall/ipsets": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"cidrs","in":"body","type":"list of string","required":true},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /groups": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"members","in":"body","type":"list of string","required":true},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /ha": [
+    {"name":"vmid","in":"body","type":"integer","required":true},
+    {"name":"resource_type","in":"body","type":"string"},
+    {"name":"ct_name","in":"body","type":"string"},
+    {"name":"group","in":"body","type":"string"},
+    {"name":"owner_node","in":"body","type":"string"},
+    {"name":"desired_state","in":"body","type":"string","required":true},
+    {"name":"max_restart","in":"body","type":"integer"},
+    {"name":"max_relocate","in":"body","type":"integer"},
+    {"name":"enabled","in":"body","type":"boolean"}
+  ],
+  "POST /ha/affinity": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"kind","in":"body","type":"string","required":true},
+    {"name":"resources","in":"body","type":"list of string","required":true},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /ha/groups": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"nodes","in":"body","type":"list of string","required":true},
+    {"name":"restricted","in":"body","type":"boolean"},
+    {"name":"nofailback","in":"body","type":"boolean"},
+    {"name":"priorities","in":"body","type":"object"},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /ha/maintenance": [
+    {"name":"node","in":"body","type":"string","required":true},
+    {"name":"enabled","in":"body","type":"boolean","required":true}
+  ],
+  "POST /ha/watchdog": [
+    {"name":"softdog_enabled","in":"body","type":"boolean"}
+  ],
+  "POST /mappings": [
+    {"name":"id","in":"body","type":"string","required":true},
+    {"name":"kind","in":"body","type":"string","required":true},
+    {"name":"device_id","in":"body","type":"string","required":true},
+    {"name":"node","in":"body","type":"string"},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "POST /nas/change": [
+    {"name":"root","in":"body","type":"string","required":true},
+    {"name":"action","in":"body","type":"folder, rename, move, trash, restore or delete","required":true},
+    {"name":"path","in":"body","type":"string"},
+    {"name":"name","in":"body","type":"string"},
+    {"name":"paths","in":"body","type":"list of string"},
+    {"name":"to","in":"body","type":"string"},
+    {"name":"ids","in":"body","type":"list of string"}
+  ],
+  "POST /nat": [
+    {"name":"guest_kind","in":"body","type":"string"},
+    {"name":"guest_name","in":"body","type":"string"},
+    {"name":"guest_ip","in":"body","type":"string","required":true},
+    {"name":"public_port","in":"body","type":"integer","text":"0 or absent = auto-allocate (Timely ranges / 2201-style for SSH)"},
+    {"name":"guest_port","in":"body","type":"integer","required":true},
+    {"name":"proto","in":"body","type":"string"},
+    {"name":"label","in":"body","type":"string"}
+  ],
+  "POST /nat/delete-guest": [
+    {"name":"guest_ip","in":"body","type":"string","required":true}
+  ],
+  "POST /nat/{id}/toggle": [
+    {"name":"id","in":"path","type":"string","required":true},
+    {"name":"enabled","in":"body","type":"boolean","required":true}
+  ],
+  "POST /network/bond": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"slaves","in":"body","type":"string","required":true},
+    {"name":"mode","in":"body","type":"string"},
+    {"name":"cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"xmit_hash_policy","in":"body","type":"string"},
+    {"name":"lacp_rate","in":"body","type":"string"}
+  ],
+  "POST /network/bridge": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"ports","in":"body","type":"string"},
+    {"name":"cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"ipv6_cidr","in":"body","type":"string"},
+    {"name":"vlan_aware","in":"body","type":"boolean"}
+  ],
+  "POST /network/vlan": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"raw_device","in":"body","type":"string"},
+    {"name":"cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"}
+  ],
+  "POST /node/apt-repos": [
+    {"name":"line","in":"body","type":"string","required":true},
+    {"name":"filename","in":"body","type":"string"}
+  ],
+  "POST /node/apt-repos/preset": [
+    {"name":"preset","in":"body","type":"string","required":true}
+  ],
+  "POST /node/apt-repos/toggle": [
+    {"name":"file","in":"body","type":"string","required":true},
+    {"name":"index","in":"body","type":"integer","required":true},
+    {"name":"enabled","in":"body","type":"boolean","required":true}
+  ],
+  "POST /node/certificates/upload": [
+    {"name":"cert_pem","in":"body","type":"string","required":true},
+    {"name":"key_pem","in":"body","type":"string","required":true}
+  ],
+  "POST /node/ksm": [
+    {"name":"enabled","in":"body","type":"boolean","required":true},
+    {"name":"pages_to_scan","in":"body","type":"integer"},
+    {"name":"sleep_millisecs","in":"body","type":"integer"}
+  ],
+  "POST /node/power/{action}": [
+    {"name":"action","in":"path","type":"string","required":true}
+  ],
+  "POST /node/services/{unit}/{action}": [
+    {"name":"unit","in":"path","type":"string","required":true},
+    {"name":"action","in":"path","type":"string","required":true}
+  ],
+  "POST /node/sriov": [
+    {"name":"bdf","in":"body","type":"string","required":true},
+    {"name":"numvfs","in":"body","type":"integer","required":true}
+  ],
+  "POST /node/system-info": [
+    {"name":"dns","in":"body","type":"string"},
+    {"name":"hosts","in":"body","type":"string"},
+    {"name":"timezone","in":"body","type":"string"}
+  ],
+  "POST /notifications/test": [
+    {"name":"title","in":"body","type":"string"},
+    {"name":"message","in":"body","type":"string"},
+    {"name":"target","in":"body","type":"string"},
+    {"name":"matcher","in":"body","type":"string"}
+  ],
+  "POST /raid/create": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"engine","in":"body","type":"string","required":true},
+    {"name":"level","in":"body","type":"string","required":true},
+    {"name":"devices","in":"body","type":"list of string","required":true}
+  ],
+  "POST /realms": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"kind","in":"body","type":"string","required":true},
+    {"name":"endpoint","in":"body","type":"string","required":true},
+    {"name":"base_dn_or_client","in":"body","type":"string","required":true},
+    {"name":"client_secret","in":"body","type":"string"},
+    {"name":"default_role","in":"body","type":"string"},
+    {"name":"tls_verify","in":"body","type":"boolean"},
+    {"name":"ca_cert_path","in":"body","type":"string"}
+  ],
+  "POST /realms/{name}/sync": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"dry_run","in":"body","type":"boolean"},
+    {"name":"bind_dn","in":"body","type":"string"},
+    {"name":"bind_password","in":"body","type":"string"}
+  ],
+  "POST /replication": [
+    {"name":"dataset","in":"body","type":"string","required":true},
+    {"name":"target_host","in":"body","type":"string","required":true},
+    {"name":"target_dataset","in":"body","type":"string","required":true},
+    {"name":"interval_mins","in":"body","type":"integer","required":true}
+  ],
+  "POST /resource-pools": [
+    {"name":"id","in":"body","type":"string","required":true},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"vms","in":"body","type":"list of integer"},
+    {"name":"cts","in":"body","type":"list of string"},
+    {"name":"storage","in":"body","type":"list of string"},
+    {"name":"networks","in":"body","type":"list of string"}
+  ],
+  "POST /schedules": [
+    {"name":"target_type","in":"body","type":"string"},
+    {"name":"node","in":"body","type":"string"},
+    {"name":"selection_mode","in":"body","type":"string"},
+    {"name":"pool","in":"body","type":"string"},
+    {"name":"vmid","in":"body","type":"integer"},
+    {"name":"ct_name","in":"body","type":"string"},
+    {"name":"target_storage","in":"body","type":"string"},
+    {"name":"compression","in":"body","type":"string"},
+    {"name":"interval_hours","in":"body","type":"integer","required":true},
+    {"name":"keep_last","in":"body","type":"integer"},
+    {"name":"keep_daily","in":"body","type":"integer"},
+    {"name":"keep_weekly","in":"body","type":"integer"},
+    {"name":"keep_monthly","in":"body","type":"integer"},
+    {"name":"keep_yearly","in":"body","type":"integer"},
+    {"name":"mode","in":"body","type":"string"},
+    {"name":"start_time","in":"body","type":"string"},
+    {"name":"enabled","in":"body","type":"boolean"}
+  ],
+  "POST /schedules/{id}/run": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "POST /sdn": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"zone","in":"body","type":"string"},
+    {"name":"zone_kind","in":"body","type":"string"},
+    {"name":"vni","in":"body","type":"integer"},
+    {"name":"s_vlan","in":"body","type":"integer"},
+    {"name":"peers","in":"body","type":"string"},
+    {"name":"cidr","in":"body","type":"string"},
+    {"name":"dhcp_range","in":"body","type":"string"},
+    {"name":"snat","in":"body","type":"boolean"},
+    {"name":"bgp_asn","in":"body","type":"integer"},
+    {"name":"evpn_peers","in":"body","type":"string"}
+  ],
+  "POST /sdn/ipam/allocate": [
+    {"name":"vnet","in":"body","type":"string","required":true}
+  ],
+  "POST /smb/shares": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"path","in":"body","type":"string","required":true},
+    {"name":"browseable","in":"body","type":"boolean"},
+    {"name":"read_only","in":"body","type":"boolean"},
+    {"name":"guest_ok","in":"body","type":"boolean"},
+    {"name":"valid_users","in":"body","type":"string"}
+  ],
+  "POST /smb/users": [
+    {"name":"username","in":"body","type":"string","required":true},
+    {"name":"password","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/iscsi": [
+    {"name":"portal","in":"body","type":"string","required":true},
+    {"name":"iqn","in":"body","type":"string"}
+  ],
+  "POST /storage/iscsi/logout": [
+    {"name":"portal","in":"body","type":"string","required":true},
+    {"name":"iqn","in":"body","type":"string"}
+  ],
+  "POST /storage/isos/download": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"url","in":"body","type":"string","required":true},
+    {"name":"filename","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/isos/upload": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"file","in":"file","type":"file","required":true}
+  ],
+  "POST /storage/lvmthin": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"device","in":"body","type":"string","required":true},
+    {"name":"add_storage","in":"body","type":"boolean"}
+  ],
+  "POST /storage/lxc-templates/download": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"dist","in":"body","type":"string"},
+    {"name":"release","in":"body","type":"string"},
+    {"name":"url","in":"body","type":"string"},
+    {"name":"filename","in":"body","type":"string"}
+  ],
+  "POST /storage/lxc-templates/download-url": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"url","in":"body","type":"string","required":true},
+    {"name":"filename","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/lxc-templates/oci": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"image_ref","in":"body","type":"string","required":true},
+    {"name":"filename","in":"body","type":"string"}
+  ],
+  "POST /storage/lxc-templates/update": [
+    {"name":"storage","in":"query","type":"string"}
+  ],
+  "POST /storage/lxc-templates/upload": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"file","in":"file","type":"file","required":true}
+  ],
+  "POST /storage/pools": [
+    {"name":"id","in":"body","type":"string","required":true},
+    {"name":"kind","in":"body","type":"string","required":true},
+    {"name":"target","in":"body","type":"string","required":true},
+    {"name":"content","in":"body","type":"string"},
+    {"name":"username","in":"body","type":"string"},
+    {"name":"password","in":"body","type":"string"}
+  ],
+  "POST /storage/snippets": [
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"content","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/zfs": [
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"raid_level","in":"body","type":"string"},
+    {"name":"devices","in":"body","type":"list of string","required":true},
+    {"name":"ashift","in":"body","type":"integer"},
+    {"name":"compression","in":"body","type":"string"},
+    {"name":"checksum","in":"body","type":"string"},
+    {"name":"add_storage","in":"body","type":"boolean"}
+  ],
+  "POST /storage/zfs/scrub": [
+    {"name":"pool","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/zfs/snapshots": [
+    {"name":"dataset","in":"body","type":"string","required":true},
+    {"name":"name","in":"body","type":"string","required":true}
+  ],
+  "POST /storage/zfs/snapshots/action": [
+    {"name":"target","in":"body","type":"string","required":true},
+    {"name":"action","in":"body","type":"string","required":true}
+  ],
+  "POST /tasks/{id}/cancel": [
+    {"name":"id","in":"path","type":"string","required":true}
+  ],
+  "POST /tokens": [
+    {"name":"user","in":"body","type":"string"},
+    {"name":"token_name","in":"body","type":"string","required":true},
+    {"name":"role","in":"body","type":"string","required":true},
+    {"name":"expires_at","in":"body","type":"integer"},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"privsep","in":"body","type":"boolean"},
+    {"name":"own_permissions","in":"body","type":"boolean"}
+  ],
+  "POST /users": [
+    {"name":"username","in":"body","type":"string","required":true},
+    {"name":"password","in":"body","type":"string","required":true},
+    {"name":"role","in":"body","type":"string","required":true},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"enable_totp","in":"body","type":"boolean"}
+  ],
+  "POST /vms": [
+    {"name":"job","in":"query","type":"string"},
+    {"name":"pool","in":"body","type":"string","text":"The resource pool it gets into."},
+    {"name":"id","in":"body","type":"integer"},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"sockets","in":"body","type":"integer"},
+    {"name":"cores","in":"body","type":"integer","required":true},
+    {"name":"cpu_type","in":"body","type":"string"},
+    {"name":"memory_mb","in":"body","type":"integer","required":true},
+    {"name":"balloon_min_mb","in":"body","type":"integer"},
+    {"name":"numa","in":"body","type":"boolean"},
+    {"name":"cpu_limit","in":"body","type":"number"},
+    {"name":"cpu_units","in":"body","type":"integer"},
+    {"name":"disk_gb","in":"body","type":"integer","required":true},
+    {"name":"storage","in":"body","type":"string"},
+    {"name":"disk_bus","in":"body","type":"string"},
+    {"name":"iso","in":"body","type":"string"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"net_mode","in":"body","type":"string"},
+    {"name":"vlan","in":"body","type":"integer"},
+    {"name":"net0_rate_mbps","in":"body","type":"integer"},
+    {"name":"bios","in":"body","type":"string"},
+    {"name":"display","in":"body","type":"string"},
+    {"name":"machine","in":"body","type":"string"},
+    {"name":"onboot","in":"body","type":"boolean"},
+    {"name":"tpm2","in":"body","type":"boolean"},
+    {"name":"agent","in":"body","type":"boolean"},
+    {"name":"disk_cache","in":"body","type":"string"},
+    {"name":"iothread","in":"body","type":"boolean"},
+    {"name":"nic_model","in":"body","type":"string"},
+    {"name":"mac_addr","in":"body","type":"string"},
+    {"name":"startup_order","in":"body","type":"integer"},
+    {"name":"startup_delay","in":"body","type":"integer"},
+    {"name":"tags","in":"body","type":"list of string"},
+    {"name":"os_type","in":"body","type":"string"},
+    {"name":"secure_boot","in":"body","type":"boolean"},
+    {"name":"protection","in":"body","type":"boolean"},
+    {"name":"rng","in":"body","type":"boolean"},
+    {"name":"tablet","in":"body","type":"boolean"},
+    {"name":"localtime","in":"body","type":"boolean"},
+    {"name":"hookscript","in":"body","type":"string"}
+  ],
+  "POST /vms/{id}/agent/{action}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"action","in":"path","type":"string","required":true}
+  ],
+  "POST /vms/{id}/backup": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"storage","in":"query","type":"string"},
+    {"name":"compression","in":"query","type":"string"},
+    {"name":"mode","in":"query","type":"string"}
+  ],
+  "POST /vms/{id}/cdrom": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"iso","in":"body","type":"string"}
+  ],
+  "POST /vms/{id}/clone": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"target_id","in":"body","type":"integer"},
+    {"name":"linked","in":"body","type":"boolean"},
+    {"name":"target_storage","in":"body","type":"string"},
+    {"name":"bridge","in":"body","type":"string","text":"For the first interface of the copy."},
+    {"name":"pool","in":"body","type":"string"}
+  ],
+  "POST /vms/{id}/cloudinit": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"user","in":"body","type":"string"},
+    {"name":"password","in":"body","type":"string"},
+    {"name":"ssh_key","in":"body","type":"string"},
+    {"name":"ip_cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"dns","in":"body","type":"string"},
+    {"name":"ipv6_cidr","in":"body","type":"string"},
+    {"name":"ipv6_gateway","in":"body","type":"string"},
+    {"name":"searchdomain","in":"body","type":"string"},
+    {"name":"custom_user_data","in":"body","type":"string"},
+    {"name":"cicustom","in":"body","type":"string"},
+    {"name":"ciupgrade","in":"body","type":"boolean"},
+    {"name":"remove_password","in":"body","type":"boolean"}
+  ],
+  "POST /vms/{id}/disks": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"size_gb","in":"body","type":"integer","required":true},
+    {"name":"storage","in":"body","type":"string"},
+    {"name":"bus","in":"body","type":"string"}
+  ],
+  "POST /vms/{id}/hotplug": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"memory_mb","in":"body","type":"integer"},
+    {"name":"cores","in":"body","type":"integer"},
+    {"name":"disk_gb","in":"body","type":"integer"},
+    {"name":"nic_bridge","in":"body","type":"string"},
+    {"name":"nic_vlan","in":"body","type":"integer"}
+  ],
+  "POST /vms/{id}/import-disk": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"source_path","in":"body","type":"string","required":true}
+  ],
+  "POST /vms/{id}/migrate": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"target_node","in":"body","type":"string","required":true},
+    {"name":"online","in":"body","type":"boolean"}
+  ],
+  "POST /vms/{id}/monitor": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"command","in":"body","type":"string","required":true}
+  ],
+  "POST /vms/{id}/move-disk": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"storage","in":"body","type":"string","required":true},
+    {"name":"disk_idx","in":"body","type":"integer"},
+    {"name":"delete_source","in":"body","type":"boolean"}
+  ],
+  "POST /vms/{id}/pending/revert": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "POST /vms/{id}/resize": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"size_gb","in":"body","type":"integer","required":true},
+    {"name":"disk_idx","in":"body","type":"integer"}
+  ],
+  "POST /vms/{id}/snapshots": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"name","in":"body","type":"string","required":true},
+    {"name":"description","in":"body","type":"string"},
+    {"name":"include_ram","in":"body","type":"boolean"}
+  ],
+  "POST /vms/{id}/snapshots/{name}/rollback": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"name","in":"path","type":"string","required":true}
+  ],
+  "POST /vms/{id}/spice-ticket": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "POST /vms/{id}/template": [
+    {"name":"id","in":"path","type":"integer","required":true}
+  ],
+  "POST /vms/{id}/{action}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"action","in":"path","type":"string","required":true}
+  ],
+  "PUT /access/roles/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"privileges","in":"body","type":"list of string"},
+    {"name":"description","in":"body","type":"string"}
+  ],
+  "PUT /acme": [
+    {"name":"domain","in":"body","type":"string","required":true},
+    {"name":"email","in":"body","type":"string","required":true},
+    {"name":"enabled","in":"body","type":"boolean","required":true},
+    {"name":"challenge_type","in":"body","type":"string"},
+    {"name":"dns_provider","in":"body","type":"string"},
+    {"name":"dns_api_token","in":"body","type":"string"}
+  ],
+  "PUT /backups/remote-config": [
+    {"name":"kind","in":"body","type":"string"},
+    {"name":"endpoint","in":"body","type":"string"},
+    {"name":"bucket_or_path","in":"body","type":"string"},
+    {"name":"access_key","in":"body","type":"string"},
+    {"name":"secret_key","in":"body","type":"string"},
+    {"name":"encryption_key","in":"body","type":"string"},
+    {"name":"auto_encrypt","in":"body","type":"boolean"},
+    {"name":"auto_sync","in":"body","type":"boolean"},
+    {"name":"tls_verify","in":"body","type":"boolean"},
+    {"name":"ca_cert_path","in":"body","type":"string"}
+  ],
+  "PUT /ceph/pools/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"size","in":"body","type":"integer"},
+    {"name":"min_size","in":"body","type":"integer"},
+    {"name":"pg_num","in":"body","type":"integer"}
+  ],
+  "PUT /containers/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"ctid","in":"body","type":"integer"},
+    {"name":"hostname","in":"body","type":"string"},
+    {"name":"cores","in":"body","type":"integer"},
+    {"name":"cpu_limit","in":"body","type":"number"},
+    {"name":"cpu_units","in":"body","type":"integer"},
+    {"name":"memory_mb","in":"body","type":"integer"},
+    {"name":"swap_mb","in":"body","type":"integer"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"net_mode","in":"body","type":"string"},
+    {"name":"ip_cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"ipv6_cidr","in":"body","type":"string"},
+    {"name":"ipv6_gateway","in":"body","type":"string"},
+    {"name":"vlan","in":"body","type":"integer"},
+    {"name":"mac_addr","in":"body","type":"string"},
+    {"name":"rate_mbps","in":"body","type":"integer"},
+    {"name":"dns","in":"body","type":"string"},
+    {"name":"searchdomain","in":"body","type":"string"},
+    {"name":"onboot","in":"body","type":"boolean"},
+    {"name":"nesting","in":"body","type":"boolean"},
+    {"name":"add_mount","in":"body","type":"string"},
+    {"name":"add_volume_mp","in":"body","type":"object {storage: string, size_gb: integer, mp_path: string}"},
+    {"name":"add_device","in":"body","type":"string"},
+    {"name":"extra_nic","in":"body","type":"string"},
+    {"name":"add_nic","in":"body","type":"object {bridge: string, ip_cidr: string, gateway: string, ipv6_cidr: string, ipv6_gateway: string, rate_mbps: integer, vlan: integer, mac_addr: string}"},
+    {"name":"remove_nic_idx","in":"body","type":"integer"},
+    {"name":"features_keyctl","in":"body","type":"boolean"},
+    {"name":"features_fuse","in":"body","type":"boolean"},
+    {"name":"features_mknod","in":"body","type":"boolean"},
+    {"name":"features_mount","in":"body","type":"string"},
+    {"name":"console_mode","in":"body","type":"string"},
+    {"name":"protection","in":"body","type":"boolean"},
+    {"name":"io_mbps","in":"body","type":"integer"},
+    {"name":"tags","in":"body","type":"list of string"},
+    {"name":"startup_order","in":"body","type":"integer"},
+    {"name":"remove_mount_idx","in":"body","type":"integer"},
+    {"name":"remove_device_idx","in":"body","type":"integer"},
+    {"name":"tty","in":"body","type":"integer"},
+    {"name":"entrypoint","in":"body","type":"string"},
+    {"name":"env_vars","in":"body","type":"list of string"},
+    {"name":"hookscript","in":"body","type":"string"}
+  ],
+  "PUT /datacenter/options": [
+    {"name":"keyboard","in":"body","type":"string"},
+    {"name":"language","in":"body","type":"string"},
+    {"name":"console","in":"body","type":"string"},
+    {"name":"migration_type","in":"body","type":"string"},
+    {"name":"migration_network","in":"body","type":"string"},
+    {"name":"mac_prefix","in":"body","type":"string"},
+    {"name":"max_workers","in":"body","type":"integer"},
+    {"name":"next_id_min","in":"body","type":"integer"},
+    {"name":"next_id_max","in":"body","type":"integer"}
+  ],
+  "PUT /firewall/guest-options": [
+    {"name":"scope","in":"query","type":"string","required":true},
+    {"name":"enabled","in":"body","type":"boolean"},
+    {"name":"policy_in","in":"body","type":"string"},
+    {"name":"policy_out","in":"body","type":"string"},
+    {"name":"dhcp","in":"body","type":"boolean"},
+    {"name":"macfilter","in":"body","type":"boolean"}
+  ],
+  "PUT /firewall/options": [
+    {"name":"enabled","in":"body","type":"boolean"},
+    {"name":"policy_in","in":"body","type":"string"},
+    {"name":"policy_out","in":"body","type":"string"},
+    {"name":"log_level","in":"body","type":"string"}
+  ],
+  "PUT /firewall/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"scope","in":"body","type":"string"},
+    {"name":"target_ip","in":"body","type":"string"},
+    {"name":"iface","in":"body","type":"string"},
+    {"name":"security_group","in":"body","type":"string"},
+    {"name":"macro_name","in":"body","type":"string"},
+    {"name":"direction","in":"body","type":"string"},
+    {"name":"action","in":"body","type":"string"},
+    {"name":"protocol","in":"body","type":"string"},
+    {"name":"port","in":"body","type":"string"},
+    {"name":"src_ip","in":"body","type":"string"},
+    {"name":"src_port","in":"body","type":"string"},
+    {"name":"log_level","in":"body","type":"string"},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"enabled","in":"body","type":"boolean"},
+    {"name":"move_dir","in":"body","type":"string"}
+  ],
+  "PUT /ha/watchdog": [
+    {"name":"softdog_enabled","in":"body","type":"boolean"}
+  ],
+  "PUT /metrics/config": [
+    {"name":"kind","in":"body","type":"string"},
+    {"name":"url","in":"body","type":"string"},
+    {"name":"org","in":"body","type":"string"},
+    {"name":"bucket","in":"body","type":"string"},
+    {"name":"token","in":"body","type":"string"},
+    {"name":"prefix","in":"body","type":"string"}
+  ],
+  "PUT /nas/upload": [
+    {"name":"root","in":"query","type":"string","required":true},
+    {"name":"path","in":"query","type":"string"},
+    {"name":"name","in":"query","type":"string","required":true},
+    {"name":"size","in":"query","type":"integer","required":true},
+    {"name":"modified","in":"query","type":"integer"},
+    {"name":"offset","in":"query","type":"integer","required":true},
+    {"name":"replace","in":"query","type":"1 or 0"}
+  ],
+  "PUT /network/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"cidr","in":"body","type":"string"},
+    {"name":"gateway","in":"body","type":"string"},
+    {"name":"ipv6_cidr","in":"body","type":"string"},
+    {"name":"ipv6_gateway","in":"body","type":"string"},
+    {"name":"dhcp","in":"body","type":"boolean"},
+    {"name":"ports","in":"body","type":"string"},
+    {"name":"vlan_aware","in":"body","type":"boolean"},
+    {"name":"autostart","in":"body","type":"boolean"},
+    {"name":"mtu","in":"body","type":"integer"},
+    {"name":"comment","in":"body","type":"string"}
+  ],
+  "PUT /notes": [
+    {"name":"key","in":"body","type":"string","required":true},
+    {"name":"text","in":"body","type":"string","required":true}
+  ],
+  "PUT /notifications": [
+    {"name":"webhook_url","in":"body","type":"string"},
+    {"name":"gotify_url","in":"body","type":"string"},
+    {"name":"gotify_token","in":"body","type":"string"},
+    {"name":"smtp_host","in":"body","type":"string"},
+    {"name":"smtp_port","in":"body","type":"integer"},
+    {"name":"smtp_user","in":"body","type":"string"},
+    {"name":"smtp_pass","in":"body","type":"string"},
+    {"name":"smtp_from","in":"body","type":"string"},
+    {"name":"smtp_to","in":"body","type":"string"},
+    {"name":"notify_on_backup","in":"body","type":"boolean"},
+    {"name":"notify_backup_success","in":"body","type":"boolean","text":"Routine backup success is silent by default (Stage 2: failures alarm, success does not spam the priority channel)."},
+    {"name":"notify_on_ha","in":"body","type":"boolean"},
+    {"name":"alert_backup_overdue","in":"body","type":"boolean","text":"Alarm when an enabled backup job has not succeeded within interval + grace (the \"no report\" alarm)."},
+    {"name":"overdue_grace_hours","in":"body","type":"integer"},
+    {"name":"alert_disk_full","in":"body","type":"boolean"},
+    {"name":"disk_threshold_pct","in":"body","type":"integer"},
+    {"name":"alert_login_failures","in":"body","type":"boolean"},
+    {"name":"alert_new_device","in":"body","type":"boolean","text":"Tell when somebody signs in with a browser that is new to the account."},
+    {"name":"login_failure_threshold","in":"body","type":"integer"},
+    {"name":"alert_guest_crash","in":"body","type":"boolean"},
+    {"name":"alert_service_health","in":"body","type":"boolean"},
+    {"name":"alert_cooldown_minutes","in":"body","type":"integer","text":"Same alert key re-sends at most once per this window."},
+    {"name":"subject_template","in":"body","type":"string"},
+    {"name":"body_template","in":"body","type":"string"},
+    {"name":"matchers","in":"body","type":"list of object {name: string, enabled: boolean, match_severity: string, match_field: string, target: string, comment: string}"}
+  ],
+  "PUT /security/policy": [
+    {"name":"enforce_2fa","in":"body","type":"boolean"}
+  ],
+  "PUT /smb/shares/{name}": [
+    {"name":"name","in":"path","type":"string","required":true},
+    {"name":"path","in":"body","type":"string"},
+    {"name":"browseable","in":"body","type":"boolean"},
+    {"name":"read_only","in":"body","type":"boolean"},
+    {"name":"guest_ok","in":"body","type":"boolean"},
+    {"name":"valid_users","in":"body","type":"string"},
+    {"name":"let_users_write","in":"body","type":"boolean","text":"Give the group of the shares the right to write to all that is in the folder. The owners stay."}
+  ],
+  "PUT /storage/pools/{id}": [
+    {"name":"id","in":"path","type":"string","required":true},
+    {"name":"content","in":"body","type":"string"},
+    {"name":"enabled","in":"body","type":"boolean"}
+  ],
+  "PUT /users/{username}": [
+    {"name":"username","in":"path","type":"string","required":true},
+    {"name":"password","in":"body","type":"string"},
+    {"name":"current_password","in":"body","type":"string"},
+    {"name":"role","in":"body","type":"string"},
+    {"name":"enabled","in":"body","type":"boolean"},
+    {"name":"comment","in":"body","type":"string"},
+    {"name":"enable_totp","in":"body","type":"boolean"}
+  ],
+  "PUT /vms/{id}": [
+    {"name":"id","in":"path","type":"integer","required":true},
+    {"name":"name","in":"body","type":"string"},
+    {"name":"sockets","in":"body","type":"integer"},
+    {"name":"cores","in":"body","type":"integer"},
+    {"name":"cpu_type","in":"body","type":"string"},
+    {"name":"memory_mb","in":"body","type":"integer"},
+    {"name":"balloon_min_mb","in":"body","type":"integer"},
+    {"name":"numa","in":"body","type":"boolean"},
+    {"name":"cpu_limit","in":"body","type":"number"},
+    {"name":"cpu_units","in":"body","type":"integer"},
+    {"name":"iso","in":"body","type":"string"},
+    {"name":"bridge","in":"body","type":"string"},
+    {"name":"net_mode","in":"body","type":"string"},
+    {"name":"vlan","in":"body","type":"integer"},
+    {"name":"net0_rate_mbps","in":"body","type":"integer"},
+    {"name":"bios","in":"body","type":"string"},
+    {"name":"machine","in":"body","type":"string"},
+    {"name":"onboot","in":"body","type":"boolean"},
+    {"name":"extra_nics","in":"body","type":"list of string"},
+    {"name":"pci_devices","in":"body","type":"list of string"},
+    {"name":"tpm2","in":"body","type":"boolean"},
+    {"name":"agent","in":"body","type":"boolean"},
+    {"name":"boot_order","in":"body","type":"string"},
+    {"name":"display","in":"body","type":"string"},
+    {"name":"usb_devices","in":"body","type":"list of string"},
+    {"name":"virtiofs_shares","in":"body","type":"list of string"},
+    {"name":"discard","in":"body","type":"boolean"},
+    {"name":"io_mbps","in":"body","type":"integer"},
+    {"name":"io_iops","in":"body","type":"integer"},
+    {"name":"disk_cache","in":"body","type":"string"},
+    {"name":"iothread","in":"body","type":"boolean"},
+    {"name":"nic_model","in":"body","type":"string"},
+    {"name":"mac_addr","in":"body","type":"string"},
+    {"name":"startup_order","in":"body","type":"integer"},
+    {"name":"startup_delay","in":"body","type":"integer"},
+    {"name":"tags","in":"body","type":"list of string"},
+    {"name":"clear_pending","in":"body","type":"boolean"},
+    {"name":"remove_cloudinit","in":"body","type":"boolean"},
+    {"name":"remove_virtiofs_idx","in":"body","type":"integer"},
+    {"name":"os_type","in":"body","type":"string"},
+    {"name":"secure_boot","in":"body","type":"boolean"},
+    {"name":"protection","in":"body","type":"boolean"},
+    {"name":"rng","in":"body","type":"boolean"},
+    {"name":"tablet","in":"body","type":"boolean"},
+    {"name":"localtime","in":"body","type":"boolean"},
+    {"name":"hookscript","in":"body","type":"string"}
+  ]
+}
