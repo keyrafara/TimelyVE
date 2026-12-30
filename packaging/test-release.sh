@@ -2,7 +2,11 @@
 # Tests released files in a virtual machine of its own:
 #
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
-#     an update with a running container, then a restart of the host
+#     an update with a running container, then a restart of the host. With
+#     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
+#     before and after it. That changes this computer (names, nginx, a CA).
+#   test-release.sh disks NEW.deb
+#     RAID, ZFS, LVM, snapshots and ISOs on empty disks, by test-disks.sh
 #   test-release.sh iso bios|uefi FILE.iso
 #     an installation from the ISO on an empty disk, then a start from it
 #
@@ -10,6 +14,7 @@
 # there already and the SSH key of its root, in place of a cloud image.
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-build/test-release}"
 SSH_PORT="${SSH_PORT:-2299}"
 WEB_PORT="${WEB_PORT:-18099}"
@@ -91,6 +96,33 @@ make() { api POST "/containers" "{\"name\":\"\$1\",\"dist\":\"alpine\",\"release
 END
 }
 
+# Names for the panel, a proxy in front of it, and a CA that Chrome trusts.
+# Without a certificate it trusts, Chrome uses no security keys.
+addresses() {
+  local names name san="IP:127.0.0.1"
+  names="$("$BROWSER" "$HERE/test-login.py" names)"
+  for name in $names; do san="$san,DNS:$name"; done
+  echo "127.0.0.1 $names" | sudo tee -a /etc/hosts >/dev/null
+  openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=Test CA" -keyout "$WORK/ca.key" -out "$WORK/ca.pem" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=panel" -keyout "$WORK/tls.key" -out "$WORK/tls.csr" 2>/dev/null
+  openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 30 \
+    -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san") -out "$WORK/tls.pem" 2>/dev/null
+  mkdir -p ~/.pki/nssdb
+  certutil -d sql:"$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
+  certutil -d sql:"$HOME/.pki/nssdb" -A -t C,, -n timely-test -i "$WORK/ca.pem"
+  sudo tee /etc/nginx/conf.d/timely-test.conf >/dev/null <<END
+ssl_certificate $WORK/tls.pem;
+ssl_certificate_key $WORK/tls.key;
+server { listen 443 ssl; server_name public.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; proxy_set_header Host \$host; } }
+server { listen 443 ssl; server_name inner.timely.test; location / { proxy_pass https://127.0.0.1:$WEB_PORT; } }
+END
+  sudo systemctl restart nginx
+}
+
+signing_in() {
+  WEB_PORT="$WEB_PORT" PASSWORD="$PASSWORD" "$BROWSER" "$HERE/test-login.py" "$1" "$WORK/login.json" || fail "signing in with Chrome, $1 the update"
+}
+
 update() {
   local system="$1" old="$2" new="$3" from to pid
   from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
@@ -112,8 +144,14 @@ update() {
 
   LIMIT=1500 on "export DEBIAN_FRONTEND=noninteractive; { [ -n '${IMAGE_READY:-}' ] || apt-get -qq update; } && apt-get -qq -y install /root/old.deb" > "$WORK/install.log" 2>&1 || fail "installation of $from"
   ok "installation of $from"
+  if [ -n "${BROWSER:-}" ]; then
+    addresses
+    copy "$WORK/tls.pem" /etc/timely/tls/cert.pem
+    copy "$WORK/tls.key" /etc/timely/tls/key.pem
+  fi
   on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy"
   until_ok 120 "login" on '. ./helpers; [ "$(login)" = 200 ]'
+  [ -z "${BROWSER:-}" ] || signing_in before
   LIMIT=600 on '. ./helpers; make before' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container"; }
   ok "a container runs"
   # Versions up to 1.1.1 do not set up SSH in Alpine, so it is tested in the new one.
@@ -136,6 +174,7 @@ END
   until_ok 120 "login after the update" on '. ./helpers; [ "$(login)" = 200 ]'
   check "the panel says $to" on ". ./helpers; api GET /version | grep -qF '$to'"
   check "a wrong password is refused" on '. ./helpers; [ "$(login wrong)" != 200 ]; login >/dev/null'
+  [ -z "${BROWSER:-}" ] || signing_in after
   check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
   check "and still reaches port 25" on "$mail"
@@ -151,6 +190,33 @@ END
   until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; fi
   until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
+}
+
+# --- disks --------------------------------------------------------------------
+
+disks() {
+  local new="$1" i extra=()
+  echo "disks: $(dpkg-deb -f "$new" Version), sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  SEED=()
+  [ -n "${IMAGE:-}" ] || cloud_image ubuntu-24.04
+  rm -f "$WORK/disk.qcow2"
+  qemu-img create -q -f qcow2 -b "$(realpath "$IMAGE")" -F "$(qemu-img info "$IMAGE" | awk '/^file format:/ {print $3}')" "$WORK/disk.qcow2" 20G
+  for i in $(seq 10); do
+    rm -f "$WORK/t$i.img"; truncate -s 2G "$WORK/t$i.img"
+    extra+=(-drive "file=$WORK/t$i.img,format=raw,if=none,id=t$i,cache=unsafe" -device "virtio-blk-pci,drive=t$i,serial=t$i")
+  done
+  machine -drive "file=$WORK/disk.qcow2,if=virtio,cache=unsafe" "${SEED[@]}" "${extra[@]}"
+  until_ok 400 "the machine is up" on true
+  LIMIT=400 on 'command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null' || true
+  helpers > "$WORK/helpers"
+  copy "$WORK/helpers" /root/helpers
+  copy "$HERE/test-disks.sh" /root/test-disks.sh
+  copy "$new" /root/new.deb
+  LIMIT=1500 on 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && apt-get -qq -y install /root/new.deb lvm2 zfsutils-linux' > "$WORK/install.log" 2>&1 || { tail -20 "$WORK/install.log"; fail "installation"; }
+  ok "installation"
+  on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy"
+  until_ok 120 "login" on '. ./helpers; [ "$(login)" = 200 ]'
+  LIMIT=1500 on 'bash /root/test-disks.sh' || fail "disks"
 }
 
 # --- the ISO --------------------------------------------------------------------
@@ -235,7 +301,8 @@ iso() {
 
 case "${1:-}" in
   update) [ $# -eq 4 ] || fail "update SYSTEM OLD.deb NEW.deb"; update "$2" "$3" "$4" ;;
+  disks) [ $# -eq 2 ] || fail "disks NEW.deb"; disks "$2" ;;
   iso) [ $# -eq 3 ] || fail "iso bios|uefi FILE.iso"; iso "$2" "$3" ;;
-  *) sed -n '2,11p' "$0"; exit 1 ;;
+  *) sed -n '2,16p' "$0"; exit 1 ;;
 esac
 echo "Everything passed"

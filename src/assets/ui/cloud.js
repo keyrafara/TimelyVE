@@ -1,6 +1,6 @@
 // What the public website may use of this host. Its token is an API token
 // (Datacenter -> Permissions -> API Tokens) with the role "Timely Cloud".
-import { $, api, esc, flash, formatBytes, state } from "./core.js?v=20261228a";
+import { $, api, esc, flash, formatBytes, state } from "./core.js?v=20261230a";
 
 export const CLOUD_ROLE = "TimelyCloud";
 
