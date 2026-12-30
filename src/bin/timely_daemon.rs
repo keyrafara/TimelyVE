@@ -79,7 +79,7 @@ use timely_core::firewall::{
 };
 use timely_core::kvm::{
     add_vm_disk_live, change_vm_cdrom, clone_vm_full_opts, convert_to_template, create_snapshot,
-    create_vm, delete_custom_cpu_model, delete_mapping, delete_snapshot, delete_vm, dump_cloudinit_config,
+    delete_custom_cpu_model, delete_mapping, delete_snapshot, delete_vm, dump_cloudinit_config,
     hide_cloudinit_password, update_cloudinit, get_vm_config, import_vm_disk, list_custom_cpu_models, list_mappings, list_mdev_devices, list_pci_devices, list_qemu_machine_types, list_sriov_devices,
     list_snapshots, list_usb_devices, list_vms, move_vm_disk_live_opts, qga_exec,
     qmp_hotplug_disk, qmp_hotplug_memory, qmp_hotplug_nic, qmp_hotplug_vcpu,
@@ -90,7 +90,7 @@ use timely_core::kvm::{
     UpdateVmRequest,
 };
 use timely_core::lxc::{
-    clone_container_opts, container_action, convert_ct_to_template, create_container, create_container_staged,
+    clone_container_opts, container_action, convert_ct_to_template, create_container_staged,
     create_ct_snapshot_named, delete_ct_snapshot, delete_lxc_template_in,
     download_lxc_template_in, download_lxc_template_url_in, list_containers, list_ct_snapshots,
     list_local_lxc_templates_in, list_lxc_templates_in, move_ct_volume_opts, pull_oci_template_in,
@@ -99,6 +99,7 @@ use timely_core::lxc::{
     UpdateContainerRequest,
 };
 use timely_core::login_limit::{ClientKey, Factor, LoginLimiter, MAX_USERNAME_LEN};
+use timely_core::pools::Place;
 use timely_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use timely_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
@@ -198,6 +199,9 @@ struct CloneVmRequest {
     target_id: Option<u32>,
     linked: Option<bool>,
     target_storage: Option<String>,
+    /// For the first interface of the copy.
+    bridge: Option<String>,
+    pool: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +209,8 @@ struct CloneCtRequest {
     name: String,
     target_id: Option<u32>,
     target_storage: Option<String>,
+    bridge: Option<String>,
+    pool: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1128,6 +1134,26 @@ async fn require_priv(
     Ok(info)
 }
 
+/// For a new guest: where it goes, and what it may use.
+async fn require_place(state: &AppState, headers: &HeaderMap, pool: Option<&str>) -> Result<(SessionInfo, Place), Refusal> {
+    let info = require_write(state, headers).await?;
+    let place = Place::for_new(&info, pool).map_err(refused)?;
+    Ok((info, place))
+}
+
+type Refusal = (StatusCode, Json<serde_json::Value>);
+
+fn refused(error: String) -> Refusal {
+    (StatusCode::FORBIDDEN, Json(json!({ "error": error })))
+}
+
+/// A backup for a limited account; see [`timely_core::pools::may_use_backup`].
+/// For the others `before` decides, as it always did.
+fn backup_allowed(info: &SessionInfo, storage: Option<&str>, name: &str, privilege: &str, before: bool) -> Result<(), Refusal> {
+    let allowed = if info.is_limited() { timely_core::pools::may_use_backup(info, storage, name, privilege) } else { before };
+    if allowed { Ok(()) } else { Err(refused(format!("Permission denied for the backup '{name}' on /storage/{}", storage.unwrap_or("local")))) }
+}
+
 fn peer_host_by_name(node_name: &str) -> Result<String, String> {
     let cl = load_cluster().ok_or_else(|| "Cluster not configured".to_string())?;
     let peer = cl
@@ -1235,6 +1261,11 @@ fn can_access_storage(info: &SessionInfo, storage: Option<&str>, write: bool) ->
     info.is_pve_admin()
         || (!write && info.reads_all())
         || can_access_object(info, &format!("/storage/{}", storage.unwrap_or("local")), write)
+}
+
+/// ISO images and templates on a storage, also for a pool that may use it.
+fn reads_storage(info: &SessionInfo, storage: Option<&str>) -> bool {
+    can_access_storage(info, storage, false) || info.is_limited() && timely_core::pools::may_read_storage(info, storage.unwrap_or("local"))
 }
 
 fn is_same_origin_ws(headers: &HeaderMap) -> bool {
@@ -3407,18 +3438,20 @@ struct CreateJob {
     result_id: Option<u32>,
     #[serde(skip)]
     seq: u64,
+    #[serde(skip)]
+    owner: String,
 }
 static CREATE_JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, CreateJob>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 static CREATE_JOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn create_job_new() -> String {
+fn create_job_new(info: &SessionInfo) -> String {
     let seq = CREATE_JOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Also different from those before a restart, which may still be asked for.
     let id = format!("cj{seq}-{}", timely_core::auth::random_hex(6));
     let mut map = CREATE_JOBS.lock().unwrap();
     map.retain(|_, j| !j.done || j.seq + 200 > seq);
-    map.insert(id.clone(), CreateJob { stage: "creating".into(), done: false, error: None, result_id: None, seq });
+    map.insert(id.clone(), CreateJob { stage: "creating".into(), done: false, error: None, result_id: None, seq, owner: session_acl_principal(info) });
     id
 }
 fn create_job_stage(id: &str, stage: &str) {
@@ -3437,8 +3470,9 @@ fn create_job_finish(id: &str, error: Option<String>, result_id: Option<u32>) {
 #[derive(Deserialize, Default)]
 struct CreateJobQuery { job: Option<String> }
 async fn api_get_create_job(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
-    match CREATE_JOBS.lock().unwrap().get(&id).cloned() {
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let own = |j: &CreateJob| info.is_pve_admin() || j.owner == session_acl_principal(&info);
+    match CREATE_JOBS.lock().unwrap().get(&id).filter(|j| own(j)).cloned() {
         Some(j) => Json(json!({ "data": j })).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "create job not found" }))).into_response(),
     }
@@ -3449,19 +3483,19 @@ fn created_text(kind: &str, name: &str, guest: &GuestRef) -> String {
 }
 
 async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
-    let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let (info, place) = match require_place(&state, &headers, req.pool.as_deref()).await { Ok(p) => p, Err(e) => return e.into_response() };
     if !info.is_admin() && req.hookscript.as_deref().is_some_and(|h| !h.trim().is_empty()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for hookscripts" }))).into_response();
     }
     let name = req.name.clone();
     if q.job.as_deref() == Some("1") {
-        let job_id = create_job_new();
+        let job_id = create_job_new(&info);
         let jid = job_id.clone();
         let tasks = state.tasks.clone();
         tokio::spawn(async move {
             let jid2 = jid.clone();
             let res = tokio::task::spawn_blocking(move || {
-                create_vm_staged(req, &|s| create_job_stage(&jid2, s))
+                create_vm_staged(req, &place, &|s| create_job_stage(&jid2, s))
             }).await.unwrap_or_else(|e| Err(format!("vm-create task panicked: {e}")));
             match &res {
                 Ok(vm) => {
@@ -3476,7 +3510,8 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
         });
         return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
     }
-    match create_vm(req) {
+    let made = tokio::task::spawn_blocking(move || create_vm_staged(req, &place, &|_| {})).await.unwrap_or_else(|e| Err(format!("vm-create task panicked: {e}")));
+    match made {
         Ok(vm) => { state.tasks.record_result("vm-create", &format!("vm-{} ({name})", vm.config.id), &Ok(created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id)))).await; (StatusCode::CREATED, Json(json!({ "data": vm_json(vm) }))).into_response() }
         Err(e) => { state.tasks.record_instant("vm-create", &name, &Err(e.clone())).await; (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response() }
     }
@@ -3498,6 +3533,10 @@ async fn api_update_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
         {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host device/path/hookscript assignment" }))).into_response();
         }
+    }
+    if info.is_limited() {
+        let checked = get_vm_config(id).and_then(|cfg| Place::of(&info, &GuestRef::Vm(id)).check_vm_change(&cfg, &req));
+        if let Err(e) = checked { return refused(e).into_response(); }
     }
     match update_vm(id, req) {
         Ok(cfg) => { state.tasks.record_instant("vm-config", &format!("vm-{id}"), &Ok(())).await; Json(json!({ "data": vm_json(cfg) })).into_response() }
@@ -3552,9 +3591,8 @@ async fn api_vm_monitor(State(state): State<AppState>, headers: HeaderMap, Path(
 }
 
 async fn api_move_vm_disk(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>, Json(req): Json<MoveDiskRequest>) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
-        return e.into_response();
-    }
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = Place::of(&info, &GuestRef::Vm(id)).storage(Some(&req.storage)) { return refused(e).into_response(); }
     let res = move_vm_disk_live_opts(id, req.disk_idx.unwrap_or(0), &req.storage, req.delete_source.unwrap_or(true)).await;
     state.tasks.record_instant("vm-move-disk", &format!("vm-{id}->{}", req.storage), &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
     match res {
@@ -3685,10 +3723,11 @@ async fn api_delete_snap(State(state): State<AppState>, headers: HeaderMap, Path
 
 async fn api_list_backups(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), false) {
+    if !reads_storage(&info, q.storage.as_deref()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
-    match list_backups_in(q.storage.as_deref()) {
+    let seen = |b: &timely_core::backup::BackupEntry| !info.is_limited() || timely_core::pools::may_use_backup(&info, q.storage.as_deref(), &b.name, "VM.Audit");
+    match list_backups_in(q.storage.as_deref()).map(|l| l.into_iter().filter(seen).collect::<Vec<_>>()) {
         Ok(list) => Json(json!({ "data": list })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
     }
@@ -3704,7 +3743,13 @@ async fn api_backup_vm(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
+    let mut q = q;
+    if info.is_limited() {
+        match Place::of(&info, &GuestRef::Vm(id)).storage(q.storage.as_deref()) {
+            Ok(id) => q.storage = id,
+            Err(e) => return refused(e).into_response(),
+        }
+    } else if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     let mode = q.mode.unwrap_or_else(|| "snapshot".into());
@@ -3788,9 +3833,11 @@ async fn api_restore_backup(
     Path(name): Path<String>,
     opts: Option<Json<RestoreOptions>>,
 ) -> impl IntoResponse {
-    let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let tid = state.tasks.start("restore", &name).await;
     let mut ropts = opts.map(|Json(o)| o).unwrap_or_default();
+    let (info, place) = match require_place(&state, &headers, ropts.pool.as_deref()).await { Ok(p) => p, Err(e) => return e.into_response() };
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", info.is_pve_admin()) { return e.into_response(); }
+    ropts.place = place;
+    let tid = state.tasks.start("restore", &name).await;
     ropts.trusted = info.is_admin();
     match restore_backup_opts_ext(q.storage.as_deref(), &name, ropts).await {
         Ok((msg, vmid)) => {
@@ -3805,7 +3852,8 @@ async fn api_restore_backup(
 }
 
 async fn api_delete_backup(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", info.is_pve_admin()) { return e.into_response(); }
     match delete_backup_in(q.storage.as_deref(), &name) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -3819,7 +3867,8 @@ async fn api_protect_backup(
     Path(name): Path<String>,
     Json(req): Json<BackupProtectRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", info.is_pve_admin()) { return e.into_response(); }
     match set_backup_protection_in(q.storage.as_deref(), &name, req.protected, req.notes) {
         Ok(entry) => Json(json!({ "ok": true, "data": entry })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -3844,17 +3893,17 @@ async fn api_list_cts(State(state): State<AppState>, headers: HeaderMap) -> impl
 }
 
 async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<CreateJobQuery>, Json(req): Json<CreateContainerRequest>) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    let (info, place) = match require_place(&state, &headers, req.pool.as_deref()).await { Ok(p) => p, Err(e) => return e.into_response() };
     let name = req.name.clone();
     if q.job.as_deref() == Some("1") {
-        let job_id = create_job_new();
+        let job_id = create_job_new(&info);
         let jid = job_id.clone();
         let tasks = state.tasks.clone();
         tokio::spawn(async move {
             let tid = tasks.start("ct-create", &name).await;
             let jid2 = jid.clone();
             let res = tokio::task::spawn_blocking(move || {
-                create_container_staged(req, &|s| create_job_stage(&jid2, s))
+                create_container_staged(req, &place, &|s| create_job_stage(&jid2, s))
             }).await.unwrap_or_else(|e| Err(format!("ct-create task panicked: {e}")));
             match res {
                 Ok(()) => {
@@ -3870,7 +3919,7 @@ async fn api_create_ct(State(state): State<AppState>, headers: HeaderMap, Query(
         return (StatusCode::ACCEPTED, Json(json!({ "data": { "job_id": job_id } }))).into_response();
     }
     let tid = state.tasks.start("ct-create", &name).await;
-    let res = tokio::task::spawn_blocking(move || create_container(req))
+    let res = tokio::task::spawn_blocking(move || create_container_staged(req, &place, &|_| {}))
         .await
         .unwrap_or_else(|e| Err(format!("ct-create task panicked: {e}")));
     match res {
@@ -3895,6 +3944,7 @@ async fn api_update_ct(
     if !info.is_admin() && (req.add_mount.is_some() || req.add_device.is_some() || req.hookscript.is_some()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host bind-mounts/devices/hookscripts" }))).into_response();
     }
+    if let Err(e) = Place::of(&info, &GuestRef::Ct(name.clone(), None)).check_ct_change(&name, &req) { return refused(e).into_response(); }
     let res = update_container(&name, req);
     state.tasks.record_instant("ct-config", &name, &res).await;
     match res {
@@ -3932,7 +3982,8 @@ async fn api_move_ct_volume(
     Path(name): Path<String>,
     Json(req): Json<MoveStorageReq>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.*").await { return e.into_response(); }
+    let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = Place::of(&info, &GuestRef::Ct(name.clone(), None)).storage(Some(&req.storage)) { return refused(e).into_response(); }
     let name_c = name.clone();
     let st = req.storage.clone();
     let vol = req.volume.clone();
@@ -3948,12 +3999,14 @@ async fn api_move_ct_volume(
 }
 
 async fn api_clone_ct(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>, Json(req): Json<CloneCtRequest>) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Allocate").await { return e.into_response(); }
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let place = match clone_place(&info, &format!("/cts/{name}"), "VM.Allocate", req.pool.as_deref()) { Ok(p) => p, Err(e) => return e.into_response() };
+    let bridge = req.bridge.clone();
     let src_c = name.clone();
     let dst_c = req.name.clone();
     let tid = req.target_id;
     let tst = req.target_storage.clone();
-    let res = tokio::task::spawn_blocking(move || clone_container_opts(&src_c, &dst_c, tid, tst.as_deref()))
+    let res = tokio::task::spawn_blocking(move || clone_container_opts(&src_c, &dst_c, tid, tst.as_deref(), bridge.as_deref(), &place))
         .await
         .unwrap_or_else(|e| Err(format!("ct-clone task panicked: {e}")))
         .map(|msg| format!("{msg}{}", timely_core::new_guest::take_notes(&GuestRef::Ct(req.name.clone(), None))));
@@ -3999,7 +4052,7 @@ async fn api_ct_action(State(state): State<AppState>, headers: HeaderMap, Path((
 async fn api_list_isos(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.reads_all() && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !reads_storage(&info, q.storage.as_deref()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     match list_isos_in(q.storage.as_deref()) {
@@ -4484,7 +4537,21 @@ async fn api_add_schedule(
     headers: HeaderMap,
     Json(req): Json<AddScheduleRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let mut req = req;
+    if info.is_limited() {
+        let selection = req.selection_mode.as_deref().unwrap_or("include");
+        let kind = req.target_type.as_deref().unwrap_or("vm");
+        let storage = timely_core::pools::may_change_schedule(&info, selection, kind, req.vmid, req.ct_name.as_deref(), req.pool.as_deref())
+            .and_then(|place| place.storage(req.target_storage.as_deref()));
+        match storage {
+            Ok(id) => req.target_storage = id,
+            Err(e) => return refused(e).into_response(),
+        }
+        req.node = None;
+    } else if !info.is_pve_admin() {
+        return refused("PVEAdmin or Administrator role required".into()).into_response();
+    }
     match add_schedule(req) {
         Ok(item) => {
             state.tasks.record_instant("backup-schedule-add", &format!("sched/{}", item.id), &Ok(())).await;
@@ -4494,12 +4561,25 @@ async fn api_add_schedule(
     }
 }
 
+async fn require_schedule(state: &AppState, headers: &HeaderMap, id: u64) -> Result<SessionInfo, Refusal> {
+    let info = require_write(state, headers).await?;
+    if info.is_pve_admin() {
+        return Ok(info);
+    }
+    let not_there = || refused(format!("Permission denied for the backup schedule {id}"));
+    let s = list_schedules().into_iter().find(|s| s.id == id).filter(|_| info.is_limited()).ok_or_else(not_there)?;
+    timely_core::pools::may_change_schedule(&info, &s.selection_mode, &s.target_type, s.vmid, s.ct_name.as_deref(), s.pool.as_deref())
+        .and_then(|place| place.storage(Some(&s.target_storage)))
+        .map_err(|_| not_there())?;
+    Ok(info)
+}
+
 async fn api_delete_schedule(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<u64>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pve_admin(&state, &headers).await { return e.into_response(); }
+    if let Err(e) = require_schedule(&state, &headers, id).await { return e.into_response(); }
     match delete_schedule(id) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -4511,7 +4591,7 @@ async fn api_run_schedule_now(
     headers: HeaderMap,
     Path(id): Path<u64>,
 ) -> impl IntoResponse {
-    let info = match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_schedule(&state, &headers, id).await { Ok(i) => i, Err(e) => return e.into_response() };
     let tid = state.tasks.start("backup-schedule-run", &format!("sched/{id}")).await;
     match run_schedule_now(id).await {
         Ok(msg) => {
@@ -4537,7 +4617,7 @@ async fn api_list_users(State(state): State<AppState>, headers: HeaderMap) -> im
     let users: Vec<_> = if info.reads_all() {
         list_users()
     } else {
-        list_users().into_iter().filter(|u| u.username == info.username).collect()
+        list_users().into_iter().filter(|u| u.username == info.username && !info.own_permissions).collect()
     };
     Json(json!({ "data": users })).into_response()
 }
@@ -4656,7 +4736,8 @@ async fn api_list_tokens(State(state): State<AppState>, headers: HeaderMap) -> i
     let toks: Vec<_> = if info.reads_all() {
         list_tokens()
     } else {
-        list_tokens().into_iter().filter(|t| t.user == info.username).collect()
+        let own = |id: &str| !info.own_permissions || info.token_id.as_deref() == Some(id);
+        list_tokens().into_iter().filter(|t| t.user == info.username && own(&t.id)).collect()
     };
     Json(json!({ "data": toks })).into_response()
 }
@@ -4699,16 +4780,32 @@ async fn api_list_usb(State(state): State<AppState>, headers: HeaderMap) -> impl
     Json(json!({ "data": list_usb_devices() })).into_response()
 }
 
+/// Where a copy may go. `before` is what the older roles need on the original;
+/// they put it in a pool only when they say so.
+fn clone_place(info: &SessionInfo, source: &str, before: &str, pool: Option<&str>) -> Result<Place, Refusal> {
+    let need = if info.is_limited() { "VM.Clone" } else { before };
+    if !has_privilege(info, source, need) {
+        return Err(refused(format!("Permission denied: missing {need} on {source}")));
+    }
+    if !info.is_limited() && pool.is_none_or(|p| p.trim().is_empty()) {
+        return Ok(Place::default());
+    }
+    Place::for_new(info, pool).map_err(refused)
+}
+
 async fn api_clone_vm(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<u32>,
     Json(req): Json<CloneVmRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Clone").await {
-        return e.into_response();
-    }
-    let res = clone_vm_full_opts(id, &req.name, req.target_id, req.linked.unwrap_or(false), req.target_storage.as_deref());
+    let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let place = match clone_place(&info, &format!("/vms/{id}"), "VM.Clone", req.pool.as_deref()) { Ok(p) => p, Err(e) => return e.into_response() };
+    let res = tokio::task::spawn_blocking(move || {
+        clone_vm_full_opts(id, &req.name, req.target_id, req.linked.unwrap_or(false), req.target_storage.as_deref(), req.bridge.as_deref(), &place)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("vm-clone task panicked: {e}")));
     state
         .tasks
         .record_result("vm-clone", &format!("vm/{id}"), &res.as_ref().map(|vm| created_text("VM", &vm.config.id.to_string(), &GuestRef::Vm(vm.config.id))).map_err(|e| e.clone()))
@@ -4738,15 +4835,24 @@ async fn api_template_vm(
     }
 }
 
+/// Without a storage a new disk goes to that of the VM.
+fn may_add_disk(info: &SessionInfo, id: u32, storage: Option<&str>) -> Result<(), Refusal> {
+    if !info.is_limited() {
+        return Ok(());
+    }
+    let own = get_vm_config(id).map_err(refused)?.storage;
+    let storage = storage.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&own);
+    Place::of(info, &GuestRef::Vm(id)).storage(Some(storage)).map(|_| ()).map_err(refused)
+}
+
 async fn api_add_vm_disk(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<u32>,
     Json(req): Json<AddDiskRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
-        return e.into_response();
-    }
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = may_add_disk(&info, id, req.storage.as_deref()) { return e.into_response(); }
     let res = add_vm_disk_live(id, req.size_gb, req.storage.as_deref(), req.bus.as_deref()).await;
     let tid = state.tasks.start("vm-add-disk", &format!("vm/{id}")).await;
     state.tasks.finish(&tid, res.is_ok(), res.as_ref().map(|(_, msg)| msg.clone()).unwrap_or_else(|e| e.clone())).await;
@@ -4787,9 +4893,11 @@ async fn api_change_vm_cdrom(
     Json(req): Json<ChangeCdromReq>,
 ) -> impl IntoResponse {
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_object(&info, &format!("/vms/{id}"), true) {
+    let object = format!("/vms/{id}");
+    if !can_access_object(&info, &object, true) && !has_privilege(&info, &object, "VM.Config.CDROM") {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /vms/{id}") }))).into_response();
     }
+    if let Err(e) = Place::of(&info, &GuestRef::Vm(id)).iso(req.iso.as_deref()) { return refused(e).into_response(); }
     let res = change_vm_cdrom(id, req.iso).await;
     state
         .tasks
@@ -4835,7 +4943,13 @@ async fn api_sync_cluster(State(state): State<AppState>, headers: HeaderMap) -> 
 async fn api_list_pools(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let mut list = list_pools();
-    list.retain(|p| can_access_storage(&info, Some(&p.id), false));
+    list.retain(|p| reads_storage(&info, Some(&p.id)));
+    if info.is_limited() {
+        for p in &mut list {
+            // Where the host keeps it.
+            [&mut p.target, &mut p.mountpoint, &mut p.needs_mount].into_iter().for_each(String::clear);
+        }
+    }
     Json(json!({ "data": list })).into_response()
 }
 
@@ -5121,7 +5235,7 @@ async fn api_create_zfs_snap(
 
 async fn api_list_lxc_templates(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), false) {
+    if !reads_storage(&info, q.storage.as_deref()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     if template_catalog_stale() {
@@ -5676,7 +5790,13 @@ async fn api_backup_ct(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
+    let mut q = q;
+    if info.is_limited() {
+        match Place::of(&info, &GuestRef::Ct(name.clone(), None)).storage(q.storage.as_deref()) {
+            Ok(id) => q.storage = id,
+            Err(e) => return refused(e).into_response(),
+        }
+    } else if !can_access_storage(&info, q.storage.as_deref(), true) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
     }
     let comp = q.compression.unwrap_or_else(|| "zstd".into());
@@ -6591,9 +6711,8 @@ async fn api_save_remote_backup(State(state): State<AppState>, headers: HeaderMa
 
 async fn api_verify_backup(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
-    }
+    let before = can_access_storage(&info, q.storage.as_deref(), true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     let tid = state.tasks.start("backup-verify", &name).await;
     match verify_backup_in(q.storage.as_deref(), &name).await {
         Ok(report) => {
@@ -6616,9 +6735,8 @@ async fn api_verify_backup(State(state): State<AppState>, headers: HeaderMap, Qu
 
 async fn api_encrypt_backup(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_write(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
-    }
+    let before = can_access_storage(&info, q.storage.as_deref(), true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     let res = encrypt_backup_in(q.storage.as_deref(), &name).await;
     state.tasks.record_instant("backup-encrypt", &name, &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
     record_audit(&info.username, "backup-encrypt", &name, res.is_ok(), "");
@@ -6644,9 +6762,8 @@ async fn api_sync_backup(State(state): State<AppState>, headers: HeaderMap, Quer
 
 async fn api_list_backup_files(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
-    }
+    let before = can_access_storage(&info, q.storage.as_deref(), true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     match list_backup_files(q.storage.as_deref(), &name).await {
         Ok(files) => Json(json!({ "data": files })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -6660,9 +6777,8 @@ async fn api_inspect_backup_config(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    if !can_access_storage(&info, q.storage.as_deref(), true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for /storage/{}", q.storage.as_deref().unwrap_or("local")) }))).into_response();
-    }
+    let before = can_access_storage(&info, q.storage.as_deref(), true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     match inspect_backup_config(q.storage.as_deref(), &name) {
         Ok(cfg) => Json(json!({ "config": timely_core::kvm::hide_password_in_text(&cfg) })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -6679,9 +6795,8 @@ async fn api_download_backup(
     let st_acl = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
     // Backup contents are guest filesystems: read-only auditor access
     // is not enough, require write-capable storage ACL.
-    if !info.is_pve_admin() && !can_access_object(&info, &st_acl, true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {st_acl}") }))).into_response();
-    }
+    let before = info.is_pve_admin() || can_access_object(&info, &st_acl, true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     let clean = match sanitize_filename(&name) {
         Ok(n) => n,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -6907,9 +7022,8 @@ async fn api_download_backup_file(State(state): State<AppState>, headers: Header
     let st_acl = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
     // Backup contents are guest filesystems: read-only auditor access
     // is not enough, require write-capable storage ACL.
-    if !info.is_pve_admin() && !can_access_object(&info, &st_acl, true) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {st_acl}") }))).into_response();
-    }
+    let before = info.is_pve_admin() || can_access_object(&info, &st_acl, true);
+    if let Err(e) = backup_allowed(&info, q.storage.as_deref(), &name, "VM.Backup", before) { return e.into_response(); }
     match extract_backup_file(q.storage.as_deref(), &name, &q.path).await {
         Ok(bytes) => {
             let fname = q.path.rsplit('/').next().unwrap_or("restored-file");
@@ -7040,6 +7154,12 @@ async fn api_vm_hotplug(State(state): State<AppState>, headers: HeaderMap, Path(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
+    if let Some(bridge) = req.nic_bridge.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        if let Err(e) = Place::of(&info, &GuestRef::Vm(id)).nic(bridge, req.nic_vlan) { return refused(e).into_response(); }
+    }
+    if req.disk_gb.is_some() {
+        if let Err(e) = may_add_disk(&info, id, None) { return e.into_response(); }
+    }
     let mut msgs = Vec::new();
     if let Some(mb) = req.memory_mb {
         match qmp_hotplug_memory(id, mb).await {

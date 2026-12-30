@@ -7,8 +7,10 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::forget::GuestRef;
 use crate::inside::Inside;
 use crate::kvm::{sanitize_tag, DATA_ROOT};
+use crate::pools::Place;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LxcTemplateView {
@@ -105,6 +107,9 @@ pub struct ContainerView {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateContainerRequest {
+    /// The resource pool it gets into.
+    #[serde(default)]
+    pub pool: Option<String>,
     pub ctid: Option<u32>,
     pub name: String,
     pub dist: String,
@@ -1269,13 +1274,13 @@ pub fn install_first_boot_ssh(rootfs: &Path) {
 }
 
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
-    create_container_staged(req, &|_| {})
+    create_container_staged(req, &Place::default(), &|_| {})
 }
 
 /// Create with honest stage reporting for the wizard progress UI:
 /// "creating" while the template rootfs is downloaded/extracted,
 /// "provisioning" while network/password/SSH/identity/config are applied.
-pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)) -> Result<(), String> {
+pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, stage: &dyn Fn(&str)) -> Result<(), String> {
     ensure_guest_dmi();
     stage("creating");
     let name = sanitize_tag(&req.name)?;
@@ -1283,6 +1288,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     if Path::new(&ct_dir).exists() {
         return Err(format!("Container '{name}' already exists"));
     }
+    place.check_new_ct(&mut req)?;
     if let Some(storage) = req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::known::storage(storage)?;
     }
@@ -1299,6 +1305,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
     }
     let new = crate::new_guest::claim_ct(&name, req.ctid)?;
     let assigned_id = new.id;
+    let joined = place.join(GuestRef::Ct(name.clone(), Some(assigned_id)))?;
 
     // Before a long download, not after it.
     let on_zfs = req.storage.as_deref().is_some_and(|sid| crate::storage_pools::list_pools().iter().any(|p| p.id == sid && p.kind == "zfs"));
@@ -1654,6 +1661,7 @@ pub fn create_container_staged(req: CreateContainerRequest, stage: &dyn Fn(&str)
         }
         crate::state::save_text(&cfg_path, &cfg)?;
     }
+    joined.keep();
     Ok(())
 }
 
@@ -3191,8 +3199,42 @@ fn resize_raw_loop_image(clean: &str, label: &str, img_path: &str, size_gb: u64,
     Ok(format!("Resized CT '{clean}' {label} from {cur_gb} GiB to {target_gb} GiB"))
 }
 
+/// A line that gives a container something of the host: a directory, a device,
+/// a script, or a disk that is not only its own.
+fn shares_with_host(line: &str, name: &str) -> bool {
+    let line = line.trim();
+    if line.strip_prefix("# timely-hookscript:").is_some_and(|h| !h.trim().is_empty()) {
+        return true;
+    }
+    let Some((key, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { return false };
+    let (key, value) = (key.trim(), value.trim());
+    let own_disk = |path: &str| {
+        let file = Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or("");
+        file == format!("ct-{name}.raw") || file.starts_with(&format!("ct-{name}-mp")) && file.ends_with(".raw")
+    };
+    match key {
+        "lxc.rootfs.path" => !value.strip_prefix("loop:").is_some_and(own_disk),
+        "lxc.mount.entry" => {
+            let source = value.split_whitespace().next().unwrap_or("");
+            source.starts_with('/') && source != "/dev/fuse" && !own_disk(source) && !source.starts_with(DMI_DIR)
+        }
+        _ => key == "lxc.mount.fstab" || key.starts_with("lxc.hook."),
+    }
+}
+
+/// Its first interface goes to this bridge.
+pub(crate) fn connect_to(lines: &mut Vec<String>, bridge: &str) {
+    let mode = if crate::network::is_nat_bridge(bridge) { "nat" } else { "bridge" };
+    lines.retain(|l| !["lxc.net.0.link", "lxc.net.0.type", "lxc.net.0.name", "lxc.net.0.flags", "# timely-net-mode:", "# timely-vlan:"].iter().any(|k| l.trim().starts_with(k)));
+    lines.push(format!("# timely-net-mode: {mode}"));
+    for (key, value) in [("type", "veth"), ("name", "eth0"), ("flags", "up"), ("link", bridge)] {
+        lines.push(format!("lxc.net.0.{key} = {value}"));
+    }
+    put_net_types_first(lines);
+}
+
 pub fn clone_container(src: &str, dst: &str) -> Result<String, String> {
-    clone_container_opts(src, dst, None, None)
+    clone_container_opts(src, dst, None, None, None, &Place::default())
 }
 
 pub fn clone_container_opts(
@@ -3200,9 +3242,27 @@ pub fn clone_container_opts(
     dst: &str,
     target_id: Option<u32>,
     target_storage: Option<&str>,
+    bridge: Option<&str>,
+    place: &Place,
 ) -> Result<String, String> {
     let s = sanitize_tag(src)?;
     let d = sanitize_tag(dst)?;
+    let target_storage = place.storage(target_storage)?;
+    let target_storage = target_storage.as_deref();
+    let bridge = bridge.map(str::trim).filter(|b| !b.is_empty());
+    if let Some(bridge) = bridge {
+        crate::known::bridge(bridge)?;
+    }
+    if place.is_limited() {
+        let mut lines: Vec<String> = fs::read_to_string(format!("/var/lib/lxc/{s}/config")).unwrap_or_default().lines().map(String::from).collect();
+        if let Some(line) = lines.iter().find(|l| shares_with_host(l, &s)) {
+            return Err(format!("Permission denied: only an Administrator or PVEAdmin can clone '{s}', which has '{}'", line.trim()));
+        }
+        if let Some(bridge) = bridge {
+            connect_to(&mut lines, bridge);
+        }
+        place.check_ct_config(&lines.join("\n"))?;
+    }
     crate::storage_pools::require_mounted(target_storage)?;
     crate::foreign::ensure_ct(&s)?;
     let dst_dir = format!("/var/lib/lxc/{d}");
@@ -3214,6 +3274,7 @@ pub fn clone_container_opts(
     }
     let new = crate::new_guest::claim_ct(&d, target_id)?;
     let new_id = new.id;
+    let joined = place.join(GuestRef::Ct(d.clone(), Some(new_id)))?;
     let (_, _, _, _, _, _, _, _, _, _, _, _, _, src_rootfs) = read_ct_config_meta(&s);
     if src_rootfs.ends_with(".raw") && Path::new(&src_rootfs).exists() {
         if find_ct_pid(&s).is_some() {
@@ -3268,9 +3329,13 @@ pub fn clone_container_opts(
         }
         lines.push(format!("lxc.uts.name = {d}"));
         lines.push(format!("lxc.rootfs.path = loop:{dst_raw_str}"));
+        if let Some(bridge) = bridge {
+            connect_to(&mut lines, bridge);
+        }
         own_identity(&mut lines, &d, new_id, true);
         crate::state::save_text(format!("{dst_dir}/config"), &format!("{}\n", lines.join("\n")))?;
         sync_ct_network_to_rootfs(&d);
+        joined.keep();
         return Ok(format!("Cloned .raw CT '{s}' to '{d}' (ID {new_id})"));
     }
 
@@ -3289,9 +3354,13 @@ pub fn clone_container_opts(
             .filter(|l| !matches!(l.trim(), "# timely-template" | "# timely-protection: 1"))
             .map(String::from)
             .collect();
+        if let Some(bridge) = bridge {
+            connect_to(&mut cleaned, bridge);
+        }
         own_identity(&mut cleaned, &d, new_id, true);
         crate::state::save_text(&cfg_path, &format!("{}\n", cleaned.join("\n"))).unwrap_or_else(|e| eprintln!("{e}"));
     }
+    joined.keep();
     Ok(format!("Cloned CT '{s}' to '{d}' (ID {new_id})"))
 }
 

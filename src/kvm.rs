@@ -7,6 +7,9 @@ use tokio::io::AsyncWriteExt;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
+use crate::forget::GuestRef;
+use crate::pools::Place;
+
 pub const DATA_ROOT: &str = "/var/lib/timely";
 pub const RUN_ROOT: &str = "/run/timely";
 
@@ -553,6 +556,9 @@ pub struct VmView {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateVmRequest {
+    /// The resource pool it gets into.
+    #[serde(default)]
+    pub pool: Option<String>,
     pub id: Option<u32>,
     pub name: String,
     pub sockets: Option<u32>,
@@ -2352,10 +2358,11 @@ fn image_ids(dirs: &[PathBuf]) -> Vec<u32> {
         .collect()
 }
 
-fn allocate_vnc_port(id: u32) -> u16 {
+pub(crate) fn allocate_vnc_port(id: u32) -> u16 {
     let used: std::collections::HashSet<u16> = list_vms()
         .unwrap_or_default()
         .into_iter()
+        .filter(|v| v.config.id != id)
         .map(|v| v.config.vnc_port)
         .collect();
     let start = 5900 + ((id % 900) as u16);
@@ -2369,12 +2376,12 @@ fn allocate_vnc_port(id: u32) -> u16 {
 }
 
 pub fn create_vm(req: CreateVmRequest) -> Result<VmView, String> {
-    create_vm_staged(req, &|_| {})
+    create_vm_staged(req, &Place::default(), &|_| {})
 }
 
 /// Create with honest stage reporting: "creating" while the disk image is
 /// provisioned, "provisioning" while identity/config are written.
-pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<VmView, String> {
+pub fn create_vm_staged(mut req: CreateVmRequest, place: &Place, stage: &dyn Fn(&str)) -> Result<VmView, String> {
     stage("creating");
     ensure_dirs()?;
     let name = req.name.trim().to_string();
@@ -2390,6 +2397,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     if let Some(machine) = req.machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         crate::known::machine(machine)?;
     }
+    place.check_new_vm(&mut req)?;
     let bridged = crate::network::normalize_net_mode(req.net_mode.as_deref())? == "bridge";
     if let Some(bridge) = req.bridge.as_deref().map(str::trim).filter(|b| bridged && !b.is_empty()) {
         crate::known::bridge(bridge)?;
@@ -2399,6 +2407,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     }
     let new = crate::new_guest::claim_vm(req.id)?;
     let id = new.id;
+    let joined = place.join(GuestRef::Vm(id))?;
 
     let storage_id = req
         .storage
@@ -2512,6 +2521,7 @@ pub fn create_vm_staged(req: CreateVmRequest, stage: &dyn Fn(&str)) -> Result<Vm
     normalize_config_strings(&mut cfg);
 
     crate::state::save_secret_json(vm_config_path(id), &cfg)?;
+    joined.keep();
 
     Ok(VmView {
         config: cfg,
@@ -4273,6 +4283,19 @@ pub fn own_addresses(cfg: &mut VmConfig, original_exists: bool) {
     }
 }
 
+/// Of the first disk and the others.
+fn vm_storages(cfg: &VmConfig) -> Vec<String> {
+    std::iter::once(cfg.storage.clone()).chain((0..cfg.extra_disks.len()).map(|i| extra_disk_storage_and_bus(cfg, i).0)).collect()
+}
+
+/// Its first interface goes to this bridge.
+pub(crate) fn connect_to(cfg: &mut VmConfig, bridge: &str) -> Result<(), String> {
+    cfg.bridge = sanitize_tag(bridge)?;
+    cfg.net_mode = if crate::network::is_nat_bridge(&cfg.bridge) { "nat".into() } else { "bridge".into() };
+    cfg.vlan = None;
+    Ok(())
+}
+
 pub fn clone_vm(source_id: u32, new_name: &str, target_id: Option<u32>) -> Result<VmView, String> {
     clone_vm_opts(source_id, new_name, target_id, false)
 }
@@ -4283,7 +4306,7 @@ pub fn clone_vm_opts(
     target_id: Option<u32>,
     linked: bool,
 ) -> Result<VmView, String> {
-    clone_vm_full_opts(source_id, new_name, target_id, linked, None)
+    clone_vm_full_opts(source_id, new_name, target_id, linked, None, None, &Place::default())
 }
 
 pub fn clone_vm_full_opts(
@@ -4292,9 +4315,23 @@ pub fn clone_vm_full_opts(
     target_id: Option<u32>,
     linked: bool,
     target_storage: Option<&str>,
+    bridge: Option<&str>,
+    place: &Place,
 ) -> Result<VmView, String> {
     ensure_dirs()?;
-    let src = get_vm_config(source_id)?;
+    let mut src = get_vm_config(source_id)?;
+    let target_storage = place.storage_for_copy(target_storage, &vm_storages(&src))?;
+    let target_storage = target_storage.as_deref();
+    if let Some(bridge) = bridge.map(str::trim).filter(|b| !b.is_empty()) {
+        crate::known::bridge(bridge)?;
+        connect_to(&mut src, bridge)?;
+    }
+    place.check_vm_nics(&src)?;
+    if place.is_limited() {
+        // They belong to the original.
+        sanitize_restored_config(&mut src, false);
+        src.iso = src.iso.filter(|i| place.iso(Some(i)).is_ok());
+    }
     crate::storage_pools::require_mounted(Some(target_storage.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&src.storage)))?;
     if linked && !src.is_template {
         return Err("Linked clones require a template VM".into());
@@ -4307,6 +4344,7 @@ pub fn clone_vm_full_opts(
     }
     let new = crate::new_guest::claim_vm(target_id)?;
     let new_id = new.id;
+    let joined = place.join(GuestRef::Vm(new_id))?;
     let norm_target_storage = target_storage
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -4426,6 +4464,7 @@ pub fn clone_vm_full_opts(
     own_addresses(&mut cloned, true);
     cloned.protection = false;
     crate::state::save_secret_json(vm_config_path(new_id), &cloned)?;
+    joined.keep();
     if let Some(ref ci) = cloned.cloudinit {
         let _ = generate_cloudinit_iso(new_id, ci.clone());
     }

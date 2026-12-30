@@ -173,15 +173,25 @@ pub fn session_acl_principal(info: &SessionInfo) -> String {
 }
 
 /// What permissions depend on, read once for one question.
-struct Rules {
-    acls: Vec<AclEntry>,
-    groups: Vec<UserGroup>,
-    pools: Vec<ResourcePool>,
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rules {
+    pub(crate) acls: Vec<AclEntry>,
+    pub(crate) groups: Vec<UserGroup>,
+    pub(crate) pools: Vec<ResourcePool>,
 }
 
 impl Rules {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         Self { acls: list_acls(), groups: list_groups(), pools: list_resource_pools() }
+    }
+
+    pub(crate) fn has_privilege(&self, info: &SessionInfo, path: &str, privilege: &str) -> bool {
+        info.is_admin() || self.allow(info, path, Ask::Privilege(privilege))
+    }
+
+    /// See [`can_access_object`].
+    pub(crate) fn may_write(&self, info: &SessionInfo, path: &str) -> bool {
+        info.is_admin() || self.allow(info, path, Ask::Write)
     }
 
     fn of<'a>(&'a self, info: &SessionInfo) -> Vec<&'a AclEntry> {
@@ -226,7 +236,7 @@ pub fn can_audit_host(info: &SessionInfo) -> bool {
 }
 
 pub fn has_privilege(info: &SessionInfo, object_path: &str, priv_name: &str) -> bool {
-    info.is_admin() || Rules::load().allow(info, object_path, Ask::Privilege(priv_name))
+    info.is_admin() || Rules::load().has_privilege(info, object_path, priv_name)
 }
 
 /// The privileges that changes of a guest ask for.

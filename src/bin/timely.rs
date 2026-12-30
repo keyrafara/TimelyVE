@@ -515,6 +515,7 @@ fn ct_create(args: &[String]) -> Result<(), String> {
         "Usage: timely ct create <name> [--dist debian] [--release trixie] [--disk GB] [--cores N] [--mem MiB] [--bridge vmbr1|vmbr0] [--mac MAC] [--ssh-key-file PATH] [--password PW] [--ctid N] [--storage POOL] [--unprivileged] [--nesting] [--onboot] [--start]",
     )?;
     let mut req = CreateContainerRequest {
+        pool: None,
         ctid: None,
         name: name.clone(),
         dist: "debian".into(),

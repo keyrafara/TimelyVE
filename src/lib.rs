@@ -27,6 +27,7 @@ pub mod nas_files;
 pub mod nat;
 pub mod network;
 pub mod new_guest;
+pub mod pools;
 pub mod raid;
 pub mod sdn;
 pub mod set_aside;

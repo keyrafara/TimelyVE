@@ -484,6 +484,7 @@ pub async fn import_esxi_vm(source_name: &str, req: ImportEsxiVmRequest) -> Resu
     };
     let disk_gb = vbytes.div_ceil(1024 * 1024 * 1024).max(1);
     create_vm(CreateVmRequest {
+        pool: None,
         id: Some(new_id),
         name: vm_name,
         sockets: Some(1),
