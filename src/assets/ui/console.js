@@ -1,4 +1,5 @@
-import { $, api, esc, state } from "./core.js?v=20261230b";
+import { $, api, esc, state } from "./core.js?v=20261230c";
+import { inIndonesian } from "./i18n.js?v=20261230c";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
@@ -442,8 +443,10 @@ export async function connectShell(target) {
       await api("/auth/confirm");
     } catch (err) {
       if (seq !== consoleSeq || !box.isConnected || err.message === "AUTH_REQUIRED") return;
-      if (usingXterm && term) term.writeln(`\x1b[33m[${err.message}]\x1b[0m`);
-      else appendShell(`\n[${err.message}]\n`);
+      // Consoles are not translated, but this is not from the shell.
+      const said = state.uiLang === "id" ? inIndonesian(err.message) : err.message;
+      if (usingXterm && term) term.writeln(`\x1b[33m[${said}]\x1b[0m`);
+      else appendShell(`\n[${said}]\n`);
       return;
     }
     if (seq !== consoleSeq || !box.isConnected) return;
