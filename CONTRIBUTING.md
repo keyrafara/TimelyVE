@@ -59,7 +59,8 @@ host can do, so everything new for it gets a name there.
 6. Set the versions in `release-test.yml` to the new ones.
 
 On a working branch `claude/**`, **Test a release** also runs when it or its
-scripts change: with a package built from that branch, and without the ISO.
+scripts change: with a package built from that branch. An ISO is made of it and
+installed as well when the message of the last commit has "Test the ISO".
 It also signs in with Chrome (`test-login.py`) and tries RAID, ZFS and LVM on
 virtual disks (`test-disks.sh`).
 `packaging/test-release.sh` runs on your computer as well, best with KVM.

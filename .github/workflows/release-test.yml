@@ -3,6 +3,8 @@ name: Test a release
 # Started by hand: takes the files of a release as people download them, and
 # installs them in virtual machines. After a change of the test itself on a
 # working branch: updates the last releases to a package built from that branch.
+# With "Test the ISO" in the message of the last commit, also makes an ISO of the
+# branch and installs it. That takes long, so once before a release is enough.
 # It changes nothing in the repository or the release.
 
 on:
@@ -14,7 +16,7 @@ on:
       before:
         description: "Version to update from"
         required: true
-        default: "1.3.0"
+        default: "1.3.1"
   push:
     branches: ["claude/**"]
     paths:
@@ -49,6 +51,44 @@ jobs:
         with:
           name: package
           path: build/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: target/release/timely-installer
+          retention-days: 3
+
+  image:
+    needs: package
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, 'Test the ISO')
+    name: ISO of this branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{package,installer}"
+          path: files
+      - name: Prepare the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y dpkg-dev mmdebstrap debootstrap squashfs-tools xorriso mtools \
+            debian-archive-keyring grub-common grub-pc-bin grub-efi-amd64-bin curl ca-certificates
+      - name: Build it as a release does
+        run: |
+          version="$(dpkg-deb -f files/package/*.deb Version)"
+          sudo bash installer/build-timely-iso.sh "$version" files/package/*.deb files/installer/timely-installer build
+          sudo chown -R "$(id -u):$(id -g)" build
+          ls -lh build/*.iso
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iso
+          path: build/*.iso
+          compression-level: 0
+          retention-days: 3
 
   update:
     needs: package
@@ -60,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [debian-13, ubuntu-24.04]
-        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.0"]') }}
+        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1"]') }}
     env:
       BEFORE: ${{ matrix.before }}
     steps:
@@ -133,8 +173,9 @@ jobs:
           if-no-files-found: ignore
 
   iso:
+    needs: image
     name: ISO with ${{ matrix.firmware }}
-    if: github.event_name == 'workflow_dispatch'
+    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || needs.image.result == 'success')"
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -150,12 +191,19 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qq install -y qemu-system-x86 qemu-utils ovmf
           sudo chmod 666 /dev/kvm
+      - name: Take the ISO of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: iso
+          path: files
       - name: Download the ISO
+        if: github.event_name == 'workflow_dispatch'
         run: |
           gh release download "timelyve-v$VERSION" -R "$GITHUB_REPOSITORY" -D files -p '*.iso' -p SHA256SUMS
           cd files && sha256sum --ignore-missing -c SHA256SUMS
       - name: Install it and start from the disk
-        run: bash packaging/test-release.sh iso "${{ matrix.firmware }}" "files/timelyve-${VERSION}-amd64.iso"
+        run: bash packaging/test-release.sh iso "${{ matrix.firmware }}" files/timelyve-*-amd64.iso
       - name: Keep the logs and the last screen
         if: always()
         uses: actions/upload-artifact@v4

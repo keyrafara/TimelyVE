@@ -5,6 +5,11 @@ key, a code of an app and a recovery key, under every address the panel has.
   test-login.py names            the names that have to lead to this computer
   test-login.py before STATE     on the old version: makes users and keys
   test-login.py after STATE      on the new version: the same users come in
+  test-login.py stay STATE       signs in on two devices, one of them to stay
+  test-login.py stayed STATE     after a restart of the host: both are still
+                                 signed in, and one signs out the other
+  test-login.py asked STATE      with a password that was entered long ago: the
+                                 terminal of the host asks for it again
 
 test-release.sh calls it around an update. The security key is the virtual one
 of Chrome. WEB_PORT is the port of the panel here, PASSWORD the one of root.
@@ -48,9 +53,9 @@ def app_code(secret):
 class Visit:
     """A browser that was never here before, with a security key plugged in."""
 
-    def __init__(self, browser, where, keys=()):
+    def __init__(self, browser, where, keys=(), signed_in=None):
         self.where, self.origin = where, ORIGINS[where]
-        self.context = browser.new_context()
+        self.context = browser.new_context(storage_state=signed_in)
         self.page = self.context.new_page()
         self.cdp = self.context.new_cdp_session(self.page)
         self.cdp.send("WebAuthn.enable")
@@ -61,7 +66,8 @@ class Visit:
         for k in keys:
             self.cdp.send("WebAuthn.addCredential", {"authenticatorId": self.key, "credential": k})
         self.page.goto(self.origin + "/")
-        self.page.wait_for_selector("#login-form", state="visible")
+        if not signed_in:
+            self.page.wait_for_selector("#login-form", state="visible")
 
     def __enter__(self):
         return self
@@ -69,9 +75,11 @@ class Visit:
     def __exit__(self, *_):
         self.context.close()
 
-    def password(self, user, password):
+    def password(self, user, password, keep=False):
         self.page.fill("#login-user", user)
         self.page.fill("#login-pass", password)
+        if keep:
+            self.page.check("#login-keep")
         self.page.click("#login-submit-btn")
 
     def came_in(self, user):
@@ -119,6 +127,36 @@ class Visit:
             return "ok";
           } catch (e) { return e.name + ": " + e.message; }
         }""", label)
+
+    def shows(self, selector, seconds=30):
+        try:
+            self.page.wait_for_selector(selector, state="visible", timeout=seconds * 1000)
+            return True
+        except Exception:
+            return False
+
+    def until(self, what, seconds=20):
+        """Asked again and again. The page itself may not evaluate texts."""
+        for _ in range(seconds * 4):
+            if what():
+                return True
+            self.page.wait_for_timeout(250)
+        return False
+
+    def terminal(self):
+        """Opens the one of the host, and counts what the panel connects."""
+        self.sockets = []
+        self.page.on("websocket", self.sockets.append)
+        self.page.click('.pve-tree-pane [data-scope="node"]')
+        self.page.click('.ctx-item[data-tab="shell"]')
+
+    def connected(self):
+        """The shell of the host answers."""
+        return self.until(lambda: self.sockets and "root@" in self.page.inner_text("#shell-output-box"), 40)
+
+    def answer(self, password):
+        self.page.fill("#timely-dialog-input", password)
+        self.page.click("#timely-dialog-ok")
 
     def keys(self):
         """What is on the key now, with its counter."""
@@ -231,21 +269,71 @@ def after(browser, state):
         with_key(browser, where, "fresh", keys, "and signs in")
 
 
+def stay(browser, state):
+    state["devices"] = {}
+    for name, keep in (("kept", True), ("normal", False)):
+        with Visit(browser, "domain") as v:
+            v.password("root", PASSWORD, keep)
+            check(f"a {name} login", v.came_in("root"))
+            cookie = next(c for c in v.context.cookies() if c["name"] == "TimelySession")
+            days = (cookie["expires"] - time.time()) / 86400
+            check(f"{name}: the browser keeps it {'after it is closed' if keep else 'until it is closed'}", days > 7 if keep else cookie["expires"] == -1)
+            state["devices"][name] = v.context.storage_state()
+
+
+def stayed(browser, state):
+    devices = state["devices"]
+    with Visit(browser, "domain", signed_in=devices["kept"]) as a, Visit(browser, "domain", signed_in=devices["normal"]) as b:
+        check("a kept login is still signed in", a.came_in("root"))
+        check("and so is a normal one", b.came_in("root"))
+        b.terminal()
+        check("the terminal of the host opens without a question", b.connected())
+        a.page.click("#profile-btn")
+        a.page.click("#open-devices-btn")
+        check("the devices are listed", a.shows(".device .status-tag") and a.page.locator(".device").count() > 1)
+        a.page.click("#devices-others-btn")
+        check("signed out elsewhere: the terminal ends at once", b.until(b.sockets[0].is_closed, 5))
+        b.page.reload()
+        check("and that device is at the login", b.shows("#login-form"))
+        check("only one device is left", a.until(lambda: a.page.locator(".device").count() == 1))
+        check("the device that did it stays", a.fetch("GET", "/auth/session")["body"].get("username") == "root")
+
+
+def asked(browser, state):
+    with Visit(browser, "domain", signed_in=state["devices"]["kept"]) as v:
+        check("still signed in", v.came_in("root"))
+        v.terminal()
+        check("the terminal of the host asks for the password", v.shows("#timely-dialog-input"))
+        v.page.click("#timely-dialog-cancel")
+        v.page.wait_for_timeout(1000)
+        check("without it there is no terminal", not v.sockets)
+        v.page.click("#shell-connect-btn")
+        check("it asks again", v.shows("#timely-dialog-input"))
+        v.answer("wrong " + PASSWORD)
+        refused = v.until(lambda: v.page.is_visible("#timely-dialog-msg") and "Wrong password" in v.page.inner_text("#timely-dialog-msg"))
+        check("a wrong password is refused", refused and not v.sockets)
+        v.answer(PASSWORD)
+        check("the right one opens the terminal", v.connected())
+
+
+STEPS = {"before": before, "after": after, "stay": stay, "stayed": stayed, "asked": asked}
+
+
 def main():
     if sys.argv[1:] == ["names"]:
         print(" ".join(NAMES))
         return
-    if len(sys.argv) != 3 or sys.argv[1] not in ("before", "after"):
+    if len(sys.argv) != 3 or sys.argv[1] not in STEPS:
         sys.exit(__doc__)
     from playwright.sync_api import sync_playwright
 
     state = {}
-    if sys.argv[1] == "after":
+    if sys.argv[1] != "before":
         with open(sys.argv[2]) as f:
             state = json.load(f)
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome")
-        (before if sys.argv[1] == "before" else after)(browser, state)
+        STEPS[sys.argv[1]](browser, state)
         browser.close()
     with open(sys.argv[2], "w") as f:
         json.dump(state, f)
