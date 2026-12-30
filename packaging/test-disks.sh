@@ -189,6 +189,14 @@ for _ in $(seq 30); do [ "$(isos)" = slow.iso ] && break; sleep 1; done
 [ "$(isos)" = slow.iso ] || fail "the download ended with the browser"
 check "it arrives although the browser was closed" cmp /root/web/slow.iso /var/lib/timely/isos/slow.iso
 check "and leaves nothing behind" sh -c '[ -z "$(ls -A /var/lib/timely/isos/.uploads)" ]'
+cp /root/web/slow.iso /root/web/slow.tar.gz
+templates() { api GET /storage/lxc-templates | python3 -c 'import json,sys; print(" ".join(i["name"] for i in json.load(sys.stdin)["local"]))'; }
+curl -sk --max-time 3 -b /root/cookie -X POST -H 'content-type: application/json' -d "{\"url\":\"http://$here:8088/slow.tar.gz\",\"filename\":\"slow.tar.gz\"}" "$P/storage/lxc-templates/download-url" >/dev/null
+[ -z "$(templates)" ] || fail "half a template is in the list"
+ok "nor is a container template"
+for _ in $(seq 30); do [ "$(templates)" = slow.tar.gz ] && break; sleep 1; done
+[ "$(templates)" = slow.tar.gz ] || fail "the download of the template ended with the browser"
+check "it arrives as well" cmp /root/web/slow.tar.gz /var/lib/timely/template/cache/slow.tar.gz
 refuses "an address of the host itself" "loopback" POST /storage/isos/download '{"url":"http://127.0.0.1:8088/slow.iso","filename":"own.iso"}'
 ok "an address of the host itself is refused"
 kill %1 2>/dev/null
