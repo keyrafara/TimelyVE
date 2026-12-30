@@ -94,7 +94,7 @@ def websocket(path):
 
 
 does("", None, "POST", "/auth/login", {"username": "root", "password": password})
-shop, other = token("shop", "shop"), token("other", "other")
+shop, other = token("pool-shop", "shop"), token("pool-other", "other")
 ok("two pools, each with a token")
 
 # --- networks and containers
@@ -129,7 +129,7 @@ refuses("a container of the host", shop, "POST", "/containers/before/stop", {})
 refuses("a port for another pool", shop, "POST", "/nat", {"ct": "other-web", "guest_port": 22})
 refuses("a port to any address", shop, "POST", "/nat", {"guest_ip": where["other-web"], "guest_port": 22})
 for more in ({"bridge": foreign}, {"net_mode": "nat"}, {"bridge": net, "pool": "other"}): refuses(f"a container with {more}", shop, "POST", "/containers", container("shop-no", **more), by=(400, 403))
-for method, path, body in (("GET", "/users", None), ("GET", "/audit", None), ("POST", "/users", {"username": "x", "password": "second pass:2", "role": "PVEAdmin"}), ("POST", "/acls", {"user": "root!shop", "path": "/", "role": "PVEAdmin"}),
+for method, path, body in (("GET", "/users", None), ("GET", "/audit", None), ("POST", "/users", {"username": "x", "password": "second pass:2", "role": "PVEAdmin"}), ("POST", "/acls", {"user": "root!pool-shop", "path": "/", "role": "PVEAdmin"}),
                            ("POST", "/resource-pools", {"id": "shop", "limits": {}}), ("POST", "/node/power/reboot", {}), ("GET", "/resource-pools/other", None), ("GET", "/resource-pools/other/networks", None)):
     status, answer = call(shop, method, path, body)
     if status != 403 and not (path == "/users" and method == "GET" and "other" not in str(answer)): fail(f"{method} {path}: {status} {answer}")
