@@ -136,7 +136,7 @@ fn now() -> u64 {
 /// Whose backup this is, by its name: `vm:100` or `ct:web`.
 fn guest_of(archive: &str) -> Option<String> {
     let name = archive.strip_suffix(".enc").unwrap_or(archive);
-    if !name.ends_with(".tar.zst") && !name.ends_with(".tar.gz") {
+    if !name.ends_with(".tar.zst") && !name.ends_with(".tar.gz") && !crate::incremental::is(name) {
         return None;
     }
     if let Some(rest) = name.strip_prefix("timely-backup-vm-") {
@@ -403,6 +403,11 @@ fn require_memory(mb: u64) -> Result<(), String> {
 /// What is in the archive, without unpacking it to a disk.
 async fn unpacked_size(archive: &Path) -> Result<u64, String> {
     let name = archive.to_string_lossy();
+    if crate::incremental::is(&name) {
+        let (dir, own) = (archive.parent().unwrap_or(Path::new(".")), archive.file_name().unwrap_or_default().to_string_lossy());
+        // As raw disks first, and then as images.
+        return crate::incremental::data_size(dir, &own).map(|bytes| bytes * 2);
+    }
     let pack = if name.trim_end_matches(".enc").ends_with(".gz") { "-z" } else { "--zstd" };
     let open = if name.ends_with(".enc") { "openssl enc -d -aes-256-cbc -pbkdf2 -in \"$1\" -pass env:TIMELY_BAK_KEY" } else { "cat \"$1\"" };
     let out = tokio::process::Command::new("bash")
@@ -564,7 +569,7 @@ mod tests {
         let backups: Vec<(String, u64)> = [
             ("timely-backup-vm-100-10.tar.zst", 10),
             ("timely-backup-vm-100-30.tar.zst.enc", 30),
-            ("timely-backup-vm-101-20.tar.gz", 20),
+            ("timely-backup-vm-101-20.vminc", 20),
             ("vzdump-lxc-web-1-1798046986.tar.zst", 25),
             ("vzdump-qemu-7-2026.vma.zst", 99),
             ("something.txt", 99),

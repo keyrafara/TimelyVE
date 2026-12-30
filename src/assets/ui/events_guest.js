@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230l";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230l";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230m";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230m";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -262,7 +262,7 @@ export async function handleGuestClick(e, ctx) {
       state.vmBakStorage = st;
       flash(`Starting VM ${vmBak.dataset.vmBackup} backup on '${st}' (mode: ${mode})...`);
       try {
-        const res = await api(`/vms/${vmBak.dataset.vmBackup}/backup?storage=${encodeURIComponent(st)}&mode=${encodeURIComponent(mode)}`, "POST");
+        const res = await api(`/vms/${vmBak.dataset.vmBackup}/backup?storage=${encodeURIComponent(st)}&mode=${encodeURIComponent(mode)}${$("#vm-bak-incremental")?.checked ? "&incremental=1" : ""}`, "POST");
         if (res.task_id) {
           let finished = false;
           for (let i = 0; i < 1200; i += 1) {

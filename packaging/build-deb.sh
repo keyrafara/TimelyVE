@@ -56,6 +56,10 @@ timelyve (${VERSION}) trixie; urgency=medium
     answer no longer keeps a login waiting.
   * Speed limits for backups, restores, replication and moving guests: one for the
     host under Datacenter > Options, and one for each job. There is none by default.
+  * Incremental backups of VMs, if you choose them: only what changed since the last
+    one is stored, each can be restored and removed by itself, and everything is
+    read back and compared before a backup counts as made. The whole disk is still
+    read. Full backups stay the default.
   * Restore tests under Datacenter > Backup: on a schedule a backup is restored as a
     temporary guest without a network, started and removed again, and a notification
     is sent if that fails. They are off until you switch them on.

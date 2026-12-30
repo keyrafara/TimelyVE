@@ -20,6 +20,7 @@ pub mod forget;
 pub mod guest_dhcp;
 pub mod guest_ports;
 pub mod ha;
+pub mod incremental;
 mod inside;
 pub mod known;
 pub mod lease;

@@ -37,6 +37,7 @@ also restart the machine once.
 | `lease.rs`, `ha.rs` | High availability. `lease.rs` has the rules about who may start a guest, tried with thousands of failures in its tests; `ha.rs` asks the other nodes, resets the watchdog and takes over guests |
 | `cluster.rs`, `moving.rs`, `shared_files.rs` | Nodes, common settings, guests that move. `moving.rs` keeps note of a move, so that a power failure in between does not leave two of a guest |
 | `speed.rs` | Speed limits of backups, restores and moves. A job has its limit in the task it runs in, and `timely pace` slows down programs that have no limit of their own |
+| `incremental.rs` | Incremental backups of VMs. The whole disk is read and compared by the SHA-256 of its blocks; `.incremental` beside the backups holds the blocks. Its tests change, damage and remove things at random and compare every byte |
 | `restore_test.rs` | Restores a backup into a temporary guest without a network, starts and removes it. What was begun is noted first, so that nothing stays after a crash |
 | `quota.rs` | Limits of resource pools for CPU, RAM and disk. What makes a guest larger holds a `Room` until its settings are saved |
 | `api_doc.rs`, `api_doc.txt`, `api_params.json` | The page API. A new route goes into `api_doc.txt`; `TIMELY_WRITE_API_PARAMS=1 cargo test api_doc` writes the parameters. A test fails when a route is missing |
@@ -76,8 +77,8 @@ fourth machine with their storage, and signs in with a real LDAP server and a re
 OpenID Connect server (`test-realms.py`). It runs when it changes itself, and by hand.
 
 **Test backups** (`test-backup.py`) makes and restores backups with a speed limit and
-compares the disks, and tries restore tests, also when the panel is killed in the
-middle of one. It runs when it or the code for backups changes.
+compares the disks, tries incremental backups with damaged and missing parts, and
+restore tests, also when the panel is killed in the middle of one. It runs when it or the code for backups changes.
 
 ## Never tested
 

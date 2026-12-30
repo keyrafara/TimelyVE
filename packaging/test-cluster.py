@@ -244,6 +244,49 @@ until(120, "n3 lost its power in the middle: the VM runs once", lambda: len(runs
 at = runs_vm(vm)[0]
 time.sleep(70 * SLOW)
 check(runs_vm(vm) == [at] and [n for n in NODES if on(n, f"ls /var/lib/timely/vms/{vm}.json 2>/dev/null; true")] == [at], f"and is on n{at} only")
+on(at, f"timely vm stop {vm}; kill -9 $(cat /run/timely/vm-{vm}.pid)", check=False)
+until(30, "it is off", lambda: runs_vm(vm) == [])
+
+# --- a host that dies while an incremental backup is made --------------------------------
+
+def dirty(mb): on(at, f"head -c {mb}M /dev/urandom > /root/w && qemu-io -f qcow2 -c 'write -s /root/w 400M {mb}M' {disk} && rm /root/w", 300)
+def incremental(**options):
+    old = backups()
+    query = "&".join(f"{k}={v}" for k, v in options.items())
+    does("", at, "POST", f"/vms/{vm}/backup?incremental=1&{query}")
+    return old
+def backups(): return {b["name"] for b in does("", at, "GET", "/backups")}
+def new(old): return (backups() - old).pop() if backups() - old else None
+def restored(name):
+    does("", at, "POST", f"/backups/{name}/restore", {"target_id": 900})
+    seen = on(at, "qemu-img convert -O raw /var/lib/timely/images/vm-900.qcow2 /root/x.raw && sha256sum < /root/x.raw; rm -f /root/x.raw", 300)
+    does("", at, "DELETE", "/vms/900?confirm=1")
+    return seen
+was = content(at)
+old = incremental()
+until(180, "an incremental backup", lambda: new(old))
+first = new(old)
+on(at, "sync")
+for wait in (0, 2, 4):
+    dirty(150)
+    old = incremental(speed_limit_mbps=25)
+    on(at, "for i in $(seq 1200); do ls /var/lib/timely/backups/.incremental/*.part >/dev/null 2>&1 && break; sleep 0.1; done")
+    time.sleep(wait)
+    power_off(at)
+    start(at)
+    login(at)
+    until(60, "the VM starts with the host", lambda: runs_vm(vm) == [at])
+    on(at, f"timely vm stop {vm}; kill -9 $(cat /run/timely/vm-{vm}.pid)", check=False)
+    until(30, "it is off", lambda: runs_vm(vm) == [])
+    check(backups() == old, f"n{at} lost its power {wait} s after it began: the next one is not in the list")
+    check(restored(first) == was, "the first one is still the disk, byte for byte")
+is_now = content(at)
+old = incremental()
+until(300, "another one afterwards", lambda: new(old))
+second = new(old)
+check(restored(second) == is_now and restored(first) == was, "both are right, byte for byte")
+check(on(at, "ls /var/lib/timely/backups/.incremental/*.part 2>/dev/null; true") == "", "and nothing of the others is left")
+for name in (first, second): does("", at, "DELETE", f"/backups/{name}")
 does("", at, "DELETE", f"/vms/{vm}?confirm=1&force=1")
 
 # --- replication ------------------------------------------------------------------------
