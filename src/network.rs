@@ -166,6 +166,8 @@ fn nat_service(bridge: String) -> Service {
         range: "10.10.200.50,10.10.200.250,255.255.255.0".into(),
         pid_file: NAT_PID_FILE.into(),
         lease_file: "/run/timely-nat-dnsmasq.leases".into(),
+        closed: false,
+        fixed: Vec::new(),
     }
 }
 
@@ -176,6 +178,8 @@ fn vmbr1_service() -> Service {
         range: "10.10.10.100,10.10.10.200,255.255.255.0".into(),
         pid_file: GUEST_PID_FILE.into(),
         lease_file: "/run/timely-guest-dnsmasq.leases".into(),
+        closed: false,
+        fixed: Vec::new(),
     }
 }
 

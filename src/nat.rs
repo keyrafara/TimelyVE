@@ -16,6 +16,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
+use crate::forget::GuestRef;
+
 const CONFIG_FILE: &str = "/etc/timely/nat-gateway.json";
 const COMMENT_PREFIX: &str = "timely-nat:";
 /// Ports that must never be forwarded (panel itself).
@@ -28,6 +30,12 @@ pub struct NatRule {
     pub guest_kind: String, // ct | vm | manual
     #[serde(default)]
     pub guest_name: String,
+    /// Of the guest, if the rule belongs to one of this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_id: Option<u32>,
+    /// The resource pool in whose private network the guest is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool: String,
     pub guest_ip: String,
     pub public_port: u16,
     pub guest_port: u16,
@@ -52,13 +60,28 @@ fn default_proto() -> String { "tcp".into() }
 fn default_true() -> bool { true }
 fn default_source() -> String { "managed".into() }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct AddNatRuleRequest {
     #[serde(default)]
     pub guest_kind: String,
     #[serde(default)]
     pub guest_name: String,
+    /// Left out with `vmid` or `ct`.
+    #[serde(default)]
     pub guest_ip: String,
+    /// A VM in a private network of a resource pool; its address is found here.
+    #[serde(default)]
+    pub vmid: Option<u32>,
+    /// A container in such a network.
+    #[serde(default)]
+    pub ct: Option<String>,
+    /// Which of them, if the guest is in more than one.
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(skip)]
+    pub guest_id: Option<u32>,
+    #[serde(skip)]
+    pub pool: String,
     /// 0 or absent = auto-allocate (Timely ranges / 2201-style for SSH)
     #[serde(default)]
     pub public_port: u16,
@@ -209,14 +232,16 @@ fn ensure_ip_forward() {
     }
 }
 
+const PORT_RANGES: [(u16, u16); 3] = [(1000, 2500), (10000, 10500), (10501, 10600)];
+
 /// Timely allocation ranges; SSH is 2201-style sequential.
 fn alloc_range(guest_port: u16, proto: &str) -> (u16, u16) {
     // Native Timely ranges: normal targets (incl. SSH) random free
     // 1000-2500, Minecraft Java 10000-10500, Bedrock UDP 10501-10600.
     match (guest_port, proto) {
-        (25565, _) => (10000, 10500),
-        (19132, "udp") => (10501, 10600),
-        _ => (1000, 2500),
+        (25565, _) => PORT_RANGES[1],
+        (19132, "udp") => PORT_RANGES[2],
+        _ => PORT_RANGES[0],
     }
 }
 
@@ -412,6 +437,8 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
             id: format!("ext-{proto}-{dport}"),
             guest_kind: String::new(),
             guest_name,
+            guest_id: None,
+            pool: String::new(),
             guest_ip: gip.clone(),
             public_port: *dport,
             guest_port: *gport,
@@ -441,6 +468,78 @@ pub fn overview(guests: Vec<NatGuest>) -> NatOverview {
         rules,
         guests,
     }
+}
+
+impl NatRule {
+    /// The guest that the rule belongs to.
+    pub fn guest(&self) -> Option<GuestRef> {
+        match (self.guest_kind.as_str(), self.guest_id) {
+            ("vm", Some(id)) => Some(GuestRef::Vm(id)),
+            ("ct", Some(id)) => Some(GuestRef::Ct(self.guest_name.clone(), Some(id))),
+            _ => None,
+        }
+    }
+}
+
+impl AddNatRuleRequest {
+    pub fn guest(&self) -> Result<Option<GuestRef>, String> {
+        match (self.vmid, self.ct.as_deref().map(str::trim).filter(|c| !c.is_empty())) {
+            (Some(_), Some(_)) => Err("Give `vmid` or `ct`, not both".into()),
+            (Some(id), None) => Ok(Some(GuestRef::Vm(id))),
+            (None, Some(name)) => Ok(Some(GuestRef::Ct(crate::kvm::sanitize_tag(name)?, None))),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
+/// Public ports that a pool can have.
+const PORTS_OF_POOL: usize = 100;
+
+/// A port for a guest in a private network. `any_port`: the public port may be
+/// outside of the ranges that ports are given from.
+pub fn add_for_guest(guest: &GuestRef, req: AddNatRuleRequest, any_port: bool) -> Result<NatRule, String> {
+    let lock = crate::state::lock();
+    let port = req.public_port;
+    if !any_port && port != 0 && !PORT_RANGES.iter().any(|(from, to)| (*from..=*to).contains(&port)) {
+        let ranges: Vec<String> = PORT_RANGES.iter().map(|(from, to)| format!("{from}-{to}")).collect();
+        return Err(format!("Public port {port} cannot be chosen. Take one of {}, or 0 for any free one", ranges.join(", ")));
+    }
+    let (kind, name, id) = match guest {
+        GuestRef::Vm(id) => ("vm", crate::kvm::get_vm_config(*id)?.name, *id),
+        GuestRef::Ct(name, _) => ("ct", name.clone(), crate::lxc::ct_id(name).ok_or_else(|| format!("There is no container '{name}'"))?),
+    };
+    let place = crate::private_net::place_of(guest, req.network.as_deref().map(str::trim).filter(|n| !n.is_empty()))?;
+    if load_rules().iter().filter(|r| r.pool == place.pool).count() >= PORTS_OF_POOL {
+        return Err(format!("A resource pool can have {PORTS_OF_POOL} public ports"));
+    }
+    let rule = add_rule(&AddNatRuleRequest { guest_kind: kind.into(), guest_name: name, guest_id: Some(id), guest_ip: place.ip.clone(), pool: place.pool, ..req })?;
+    drop(lock);
+    crate::private_net::follow(&place.ip);
+    Ok(rule)
+}
+
+/// Guests in private networks that have a port, and their address.
+pub(crate) fn addresses() -> Vec<(GuestRef, String)> {
+    load_rules().iter().filter(|r| !r.pool.is_empty()).filter_map(|r| Some((r.guest()?, r.guest_ip.clone()))).collect()
+}
+
+pub fn rule(id: &str) -> Option<NatRule> {
+    load_rules().into_iter().find(|r| r.id == id)
+}
+
+/// The network is removed, and another gets its addresses.
+pub(crate) fn delete_rules_in(cidr: &str) -> Result<(), String> {
+    remove_where(|r| crate::sdn::ip_matches_cidr(&r.guest_ip, cidr)).map(|_| ())
+}
+
+fn remove_where(which: impl Fn(&NatRule) -> bool) -> Result<usize, String> {
+    let _lock = crate::state::lock();
+    let (gone, keep): (Vec<NatRule>, Vec<NatRule>) = load_rules().into_iter().partition(which);
+    gone.iter().for_each(remove_rule_iptables);
+    if !gone.is_empty() {
+        save_rules(&keep)?;
+    }
+    Ok(gone.len())
 }
 
 pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
@@ -496,6 +595,8 @@ pub fn add_rule(req: &AddNatRuleRequest) -> Result<NatRule, String> {
         id,
         guest_kind: req.guest_kind.clone(),
         guest_name: req.guest_name.clone(),
+        guest_id: req.guest_id,
+        pool: req.pool.clone(),
         guest_ip: req.guest_ip.clone(),
         public_port,
         guest_port: req.guest_port,
@@ -556,6 +657,7 @@ pub fn add_timely_port_bundle(kind: &str, name: &str, guest_ip: &str) -> Result<
             guest_port: *guest_port,
             proto: proto.to_string(),
             label: "timely port pack".into(),
+            ..Default::default()
         };
         created.push(add_rule(&req)?);
     }
@@ -598,19 +700,30 @@ pub fn delete_guest_rules(guest_ip: &str) -> Result<DeleteGuestResult, String> {
     Ok(DeleteGuestResult { guest_ip: guest_ip.into(), deleted, external_remaining })
 }
 
+/// Whether a rule goes with this guest. `alone`: no other guest of its kind has
+/// this name. `pooled`: it is in a resource pool, and whoever has that may give
+/// it any name and address.
+fn goes_with(r: &NatRule, guest: &GuestRef, name: &str, ip: &str, alone: bool, pooled: bool) -> bool {
+    if let Some(of) = r.guest() {
+        return crate::quota::same(&of, guest);
+    }
+    let kind = if matches!(guest, GuestRef::Vm(_)) { "vm" } else { "ct" };
+    let same_kind = r.guest_kind == kind || !pooled && !matches!(r.guest_kind.as_str(), "vm" | "ct");
+    if !r.guest_name.is_empty() && r.guest_name == name {
+        return same_kind && alone;
+    }
+    !pooled && !ip.is_empty() && r.guest_ip == ip
+}
+
 /// Guest-delete hook: remove managed forwards belonging to a deleted
-/// guest, matched by name or IP. External/legacy rules stay untouched.
-pub fn delete_rules_for_guest(name: &str, guest_ip: &str) -> usize {
-    let _lock = crate::state::lock();
-    let mut rules = load_rules();
-    let (mine, keep): (Vec<NatRule>, Vec<NatRule>) = rules.drain(..).partition(|r| {
-        (!name.is_empty() && r.guest_name == name)
-            || (!guest_ip.is_empty() && r.guest_ip == guest_ip)
-    });
-    let n = mine.len();
-    for rule in &mine { remove_rule_iptables(rule); }
-    if n > 0 { let _ = save_rules(&keep); }
-    n
+/// guest. External/legacy rules stay untouched.
+pub fn delete_rules_for_guest(guest: &GuestRef, name: &str, guest_ip: &str) -> usize {
+    let alone = matches!(guest, GuestRef::Ct(..)) || !crate::kvm::local_vm_ids().into_iter().filter(|id| !matches!(guest, GuestRef::Vm(gone) if gone == id)).any(|id| crate::kvm::get_vm_config(id).is_ok_and(|c| c.name == name));
+    let pooled = crate::auth::list_resource_pools().iter().any(|p| crate::pools::holds(p, guest));
+    remove_where(|r| goes_with(r, guest, name, guest_ip, alone, pooled)).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        0
+    })
 }
 
 pub fn delete_rule(id: &str) -> Result<(), String> {
@@ -649,7 +762,7 @@ mod tests {
     fn reserved_panel_port_rejected() {
         let req = AddNatRuleRequest {
             guest_kind: "ct".into(), guest_name: "x".into(), guest_ip: "10.0.0.5".into(),
-            public_port: 8006, guest_port: 80, proto: "tcp".into(), label: String::new(),
+            public_port: 8006, guest_port: 80, proto: "tcp".into(), ..Default::default()
         };
         assert!(validate(&req, &[]).is_err());
     }
@@ -663,8 +776,40 @@ mod tests {
     fn public_guest_ip_rejected() {
         let req = AddNatRuleRequest {
             guest_kind: "ct".into(), guest_name: "x".into(), guest_ip: "8.8.8.8".into(),
-            public_port: 2201, guest_port: 22, proto: "tcp".into(), label: String::new(),
+            public_port: 2201, guest_port: 22, proto: "tcp".into(), ..Default::default()
         };
         assert!(validate(&req, &[]).is_err());
+    }
+
+    #[test]
+    fn a_rule_goes_with_its_own_guest_only() {
+        let rule = |kind: &str, name: &str, id: Option<u32>| NatRule { guest_id: id, ..serde_json::from_str(&format!(r#"{{"id":"nat-1","guest_kind":"{kind}","guest_name":"{name}","guest_ip":"10.0.0.5","public_port":1000,"guest_port":80}}"#)).unwrap() };
+        let vm = GuestRef::Vm(100);
+        let goes = |r: &NatRule, name: &str, ip: &str, alone: bool, pooled: bool| goes_with(r, &vm, name, ip, alone, pooled);
+        // With an ID nothing else counts.
+        assert!(goes(&rule("vm", "web", Some(100)), "other", "", false, true));
+        assert!(!goes(&rule("vm", "web", Some(101)), "web", "10.0.0.5", true, false));
+        // Rules of earlier versions.
+        for kind in ["vm", "manual", ""] {
+            assert!(goes(&rule(kind, "web", None), "web", "", true, false), "{kind}");
+            assert!(goes(&rule(kind, "", None), "web", "10.0.0.5", false, false), "{kind}");
+        }
+        assert!(!goes(&rule("ct", "web", None), "web", "", true, false));
+        assert!(!goes(&rule("vm", "web", None), "web", "", false, false));
+        // Somebody else chose the name and the address of this guest.
+        assert!(goes(&rule("vm", "web", None), "web", "", true, true));
+        for r in [rule("", "web", None), rule("manual", "web", None), rule("", "", None), rule("vm", "db", None)] {
+            assert!(!goes(&r, "web", "10.0.0.5", true, true), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_port_can_be_for_a_guest_or_for_an_address() {
+        let of = |json: &str| serde_json::from_str::<AddNatRuleRequest>(json).unwrap().guest();
+        assert_eq!(of(r#"{"guest_port":80,"vmid":100}"#), Ok(Some(GuestRef::Vm(100))));
+        assert_eq!(of(r#"{"guest_port":80,"ct":" web "}"#), Ok(Some(GuestRef::Ct("web".into(), None))));
+        assert_eq!(of(r#"{"guest_port":80,"guest_ip":"10.0.0.5","ct":""}"#), Ok(None));
+        assert!(of(r#"{"guest_port":80,"vmid":100,"ct":"web"}"#).is_err() && of(r#"{"guest_port":80,"ct":"../a"}"#).is_err());
+        assert!(PORT_RANGES.iter().all(|(from, to)| from < to && *from > 1023 - 24 && !(*from..=*to).contains(&8006)));
     }
 }

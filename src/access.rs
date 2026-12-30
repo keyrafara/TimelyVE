@@ -7,12 +7,13 @@ use crate::roles::{list_custom_roles, CustomRole};
 
 /// Everything in one resource pool, and nothing without a permission on one.
 pub const POOL_ADMIN: &str = "PVEPoolAdmin";
-const POOL_ADMIN_PRIVILEGES: [&str; 15] = [
+const POOL_ADMIN_PRIVILEGES: [&str; 16] = [
     "Datastore.AllocateSpace",
     "Datastore.Audit",
     "NAT.Allocate",
     "NAT.Audit",
     "Pool.Audit",
+    "SDN.Allocate",
     "SDN.Audit",
     "SDN.Use",
     "VM.Allocate",

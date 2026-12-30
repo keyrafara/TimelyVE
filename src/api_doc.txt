@@ -100,6 +100,9 @@ POST /backups/pbs-jobs/{id}/run | Administrator | Run a job now
 == Pools, users and permissions
 GET /resource-pools | Pool.Audit on /pool/{id} | Resource pools that the account may see, with what their guests have and what is left of the limits
 GET /resource-pools/{id} | Pool.Audit on /pool/{id} | One pool, also with the free space of its storages
+GET /resource-pools/{id}/networks | SDN.Audit on /pool/{id} | Private networks of the pool. Their guests reach each other and the internet, nothing else
+POST /resource-pools/{id}/networks | SDN.Allocate on /pool/{id} | Make a private network; the answer has its name for the bridge of a guest
+DELETE /resource-pools/{id}/networks/{name} | SDN.Allocate on /pool/{id} | Remove a private network that no guest uses
 POST /resource-pools | Administrator | Create a pool or change it; what is left out stays
 DELETE /resource-pools/{id} | Administrator | Remove a pool, not its guests
 GET /access/roles | signed in | Roles, and the privileges a role can be made of
@@ -201,12 +204,12 @@ PUT /network/{name} | Administrator | Change an interface
 DELETE /network/{name} | Administrator | Remove an interface
 POST /network/apply | Administrator | Use the changes of the network
 POST /network/revert | Administrator | Drop the changes of the network
-GET /nat | Administrator | Forwarded ports, and what is needed to add one
-POST /nat | Administrator | Forward a public port to a guest
+GET /nat | NAT.Audit on the guest | Forwarded ports of the guests that the account may see, and the public address
+POST /nat | NAT.Allocate on the guest | Forward a public port to a guest. With vmid or ct for a guest in a private network; only an Administrator can give an address instead, or a public port outside of 1000-2500 and 10000-10600
 POST /nat/bundle | Administrator | Forward SSH and a range of ports to a guest
 POST /nat/delete-guest | Administrator | Remove all forwarded ports of a guest
-DELETE /nat/{id} | Administrator | Remove a forwarded port
-POST /nat/{id}/toggle | Administrator | Switch a forwarded port on or off
+DELETE /nat/{id} | NAT.Allocate on the guest | Remove a forwarded port
+POST /nat/{id}/toggle | NAT.Allocate on the guest | Switch a forwarded port on or off
 GET /sdn | Sys.Audit on /nodes | Virtual networks
 POST /sdn | Administrator | Create or change a virtual network
 DELETE /sdn/{name} | Administrator | Remove a virtual network
