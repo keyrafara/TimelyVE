@@ -672,6 +672,39 @@ impl UpdateVmRequest {
         self.iso.is_some() || !rest.is_cdrom_only()
     }
 
+    /// The privileges on the VM that the change needs.
+    pub fn privileges(&self) -> Vec<&'static str> {
+        let Self {
+            name, sockets, cores, cpu_type, memory_mb, balloon_min_mb, numa,
+            cpu_limit, cpu_units, iso, bridge, net_mode, vlan, net0_rate_mbps, bios, machine,
+            onboot, extra_nics, pci_devices, tpm2, agent, boot_order, display,
+            usb_devices, virtiofs_shares, discard, io_mbps, io_iops, disk_cache,
+            iothread, nic_model, mac_addr, startup_order, startup_delay, tags,
+            clear_pending, remove_cloudinit, remove_virtiofs_idx, os_type,
+            secure_boot, protection, rng, tablet, localtime, hookscript,
+        } = self;
+        let cpu = sockets.is_some() || cores.is_some() || cpu_type.is_some() || numa.is_some() || cpu_limit.is_some() || cpu_units.is_some();
+        let network = bridge.is_some() || net_mode.is_some() || vlan.is_some() || net0_rate_mbps.is_some()
+            || extra_nics.is_some() || nic_model.is_some() || mac_addr.is_some();
+        let disk = discard.is_some() || io_mbps.is_some() || io_iops.is_some() || disk_cache.is_some() || iothread.is_some();
+        let options = name.is_some() || onboot.is_some() || agent.is_some() || boot_order.is_some() || display.is_some()
+            || startup_order.is_some() || startup_delay.is_some() || tags.is_some() || os_type.is_some()
+            || protection.is_some() || tablet.is_some() || localtime.is_some();
+        let all = bios.is_some() || machine.is_some() || pci_devices.is_some() || tpm2.is_some() || usb_devices.is_some()
+            || virtiofs_shares.is_some() || clear_pending.is_some() || remove_virtiofs_idx.is_some() || secure_boot.is_some()
+            || rng.is_some() || hookscript.is_some();
+        needed(&[
+            (all, "VM.Config.*"),
+            (iso.is_some(), "VM.Config.CDROM"),
+            (cpu, "VM.Config.CPU"),
+            (memory_mb.is_some() || balloon_min_mb.is_some(), "VM.Config.Memory"),
+            (disk, "VM.Config.Disk"),
+            (network, "VM.Config.Network"),
+            (options, "VM.Config.Options"),
+            (remove_cloudinit.is_some(), "VM.Config.Cloudinit"),
+        ])
+    }
+
     /// Returns true only when `iso` is set and every other field is `None`.
     pub fn is_cdrom_only(&self) -> bool {
         let Self {
@@ -713,6 +746,12 @@ pub struct SnapshotInfo {
     pub description: String,
     #[serde(default)]
     pub include_ram: bool,
+}
+
+/// The privileges of the parts that change, or all when none does.
+pub(crate) fn needed(parts: &[(bool, &'static str)]) -> Vec<&'static str> {
+    let needed: Vec<_> = parts.iter().filter(|(changes, _)| *changes).map(|(_, p)| *p).collect();
+    if needed.is_empty() { vec!["VM.Config.*"] } else { needed }
 }
 
 fn vms_dir() -> PathBuf {
@@ -5047,6 +5086,20 @@ mod tests {
         restored.pending.clear();
         assert_eq!(restored.cores, 2);
         assert!(restored.pending.is_empty());
+    }
+
+    #[test]
+    fn a_change_needs_the_privileges_of_its_parts() {
+        let of = |j: &str| serde_json::from_str::<UpdateVmRequest>(j).unwrap().privileges();
+        assert_eq!(of("{}"), ["VM.Config.*"]);
+        assert_eq!(of(r#"{"iso":"a.iso"}"#), ["VM.Config.CDROM"]);
+        assert_eq!(of(r#"{"cores":2,"memory_mb":512}"#), ["VM.Config.CPU", "VM.Config.Memory"]);
+        assert_eq!(of(r#"{"bridge":"vmbr0","name":"x","disk_cache":"none"}"#), ["VM.Config.Disk", "VM.Config.Network", "VM.Config.Options"]);
+        assert_eq!(of(r#"{"iso":"a.iso","hookscript":"x"}"#), ["VM.Config.*", "VM.Config.CDROM"]);
+        let ct = |j: &str| serde_json::from_str::<crate::lxc::UpdateContainerRequest>(j).unwrap().privileges();
+        assert_eq!(ct("{}"), ["VM.Config.*"]);
+        assert_eq!(ct(r#"{"cores":2,"swap_mb":0,"onboot":true}"#), ["VM.Config.CPU", "VM.Config.Memory", "VM.Config.Options"]);
+        assert_eq!(ct(r#"{"nesting":true,"vlan":3,"remove_mount_idx":0}"#), ["VM.Config.*", "VM.Config.Disk", "VM.Config.Network"]);
     }
 
     #[test]

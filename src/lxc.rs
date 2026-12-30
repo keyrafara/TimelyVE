@@ -232,6 +232,35 @@ pub struct UpdateContainerRequest {
     pub hookscript: Option<String>,
 }
 
+impl UpdateContainerRequest {
+    /// The privileges on the container that the change needs.
+    pub fn privileges(&self) -> Vec<&'static str> {
+        let Self {
+            ctid, hostname, cores, cpu_limit, cpu_units, memory_mb, swap_mb, bridge, net_mode, ip_cidr, gateway,
+            ipv6_cidr, ipv6_gateway, vlan, mac_addr, rate_mbps, dns, searchdomain, onboot, nesting, add_mount,
+            add_volume_mp, add_device, extra_nic, add_nic, remove_nic_idx, features_keyctl, features_fuse,
+            features_mknod, features_mount, console_mode, protection, io_mbps, tags, startup_order, remove_mount_idx,
+            remove_device_idx, tty, entrypoint, env_vars, hookscript,
+        } = self;
+        let network = bridge.is_some() || net_mode.is_some() || ip_cidr.is_some() || gateway.is_some() || ipv6_cidr.is_some()
+            || ipv6_gateway.is_some() || vlan.is_some() || mac_addr.is_some() || rate_mbps.is_some() || dns.is_some()
+            || searchdomain.is_some() || extra_nic.is_some() || add_nic.is_some() || remove_nic_idx.is_some();
+        let options = hostname.is_some() || onboot.is_some() || console_mode.is_some() || protection.is_some() || tags.is_some()
+            || startup_order.is_some() || tty.is_some() || entrypoint.is_some() || env_vars.is_some();
+        let all = ctid.is_some() || nesting.is_some() || add_mount.is_some() || add_device.is_some() || features_keyctl.is_some()
+            || features_fuse.is_some() || features_mknod.is_some() || features_mount.is_some() || remove_device_idx.is_some()
+            || hookscript.is_some();
+        crate::kvm::needed(&[
+            (all, "VM.Config.*"),
+            (cores.is_some() || cpu_limit.is_some() || cpu_units.is_some(), "VM.Config.CPU"),
+            (memory_mb.is_some() || swap_mb.is_some(), "VM.Config.Memory"),
+            (add_volume_mp.is_some() || remove_mount_idx.is_some() || io_mbps.is_some(), "VM.Config.Disk"),
+            (network, "VM.Config.Network"),
+            (options, "VM.Config.Options"),
+        ])
+    }
+}
+
 pub fn validate_ip_cidr(raw: &str, v6: bool) -> Result<String, String> {
     let s = raw.trim();
     let Some((ip_part, mask_part)) = s.split_once('/') else {

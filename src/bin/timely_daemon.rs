@@ -100,6 +100,7 @@ use timely_core::lxc::{
 };
 use timely_core::login_limit::{ClientKey, Factor, LoginLimiter, MAX_USERNAME_LEN};
 use timely_core::pools::Place;
+use timely_core::roles::{create_role, delete_role, update_role, CreateRoleRequest, UpdateRoleRequest};
 use timely_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
 use timely_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
@@ -449,6 +450,19 @@ struct HotplugRequest {
     nic_vlan: Option<u16>,
 }
 
+impl HotplugRequest {
+    fn privileges(&self) -> Vec<&'static str> {
+        let parts = [
+            (self.memory_mb.is_some(), "VM.Config.Memory"),
+            (self.cores.is_some(), "VM.Config.CPU"),
+            (self.disk_gb.is_some(), "VM.Config.Disk"),
+            (self.nic_bridge.is_some() || self.nic_vlan.is_some(), "VM.Config.Network"),
+        ];
+        let needed: Vec<_> = parts.into_iter().filter(|(changes, _)| *changes).map(|(_, p)| p).collect();
+        if needed.is_empty() { vec!["VM.Config.*"] } else { needed }
+    }
+}
+
 #[derive(Deserialize)]
 struct FwIpSetRequest {
     name: String,
@@ -756,7 +770,8 @@ async fn main() {
         .route("/api/v1/schedules", get(api_list_schedules).post(api_add_schedule))
         .route("/api/v1/schedules/{id}", delete(api_delete_schedule))
         .route("/api/v1/schedules/{id}/run", post(api_run_schedule_now))
-        .route("/api/v1/access/roles", get(api_list_roles))
+        .route("/api/v1/access/roles", get(api_list_roles).post(api_create_role))
+        .route("/api/v1/access/roles/{name}", put(api_update_role).delete(api_delete_role))
         .route("/api/v1/users", get(api_list_users).post(api_create_user))
         .route("/api/v1/users/{username}", put(api_update_user).delete(api_delete_user))
         .route("/api/v1/groups", get(api_list_groups).post(api_upsert_group))
@@ -1132,6 +1147,15 @@ async fn require_priv(
         ));
     }
     Ok(info)
+}
+
+/// All of them on the same object.
+async fn require_privs(state: &AppState, headers: &HeaderMap, object_path: &str, privileges: &[&str]) -> Result<SessionInfo, Refusal> {
+    let info = require_auth(state, headers).await?;
+    match privileges.iter().find(|p| !has_privilege(&info, object_path, p)) {
+        Some(missing) => Err((StatusCode::FORBIDDEN, Json(json!({ "error": format!("Permission denied: missing {missing} on {object_path}") })))),
+        None => Ok(info),
+    }
 }
 
 /// For a new guest: where it goes, and what it may use.
@@ -3518,8 +3542,7 @@ async fn api_create_vm(State(state): State<AppState>, headers: HeaderMap, Query(
 }
 
 async fn api_update_vm(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>, Json(req): Json<UpdateVmRequest>) -> impl IntoResponse {
-    let need_priv = if req.is_cdrom_only() { "VM.Config.CDROM" } else { "VM.Config.*" };
-    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), need_priv).await {
+    let info = match require_privs(&state, &headers, &format!("/vms/{id}"), &req.privileges()).await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
@@ -3591,7 +3614,7 @@ async fn api_vm_monitor(State(state): State<AppState>, headers: HeaderMap, Path(
 }
 
 async fn api_move_vm_disk(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>, Json(req): Json<MoveDiskRequest>) -> impl IntoResponse {
-    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Disk").await { Ok(i) => i, Err(e) => return e.into_response() };
     if let Err(e) = Place::of(&info, &GuestRef::Vm(id)).storage(Some(&req.storage)) { return refused(e).into_response(); }
     let res = move_vm_disk_live_opts(id, req.disk_idx.unwrap_or(0), &req.storage, req.delete_source.unwrap_or(true)).await;
     state.tasks.record_instant("vm-move-disk", &format!("vm-{id}->{}", req.storage), &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
@@ -3940,7 +3963,7 @@ async fn api_update_ct(
     Path(name): Path<String>,
     Json(req): Json<UpdateContainerRequest>,
 ) -> impl IntoResponse {
-    let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_privs(&state, &headers, &format!("/cts/{name}"), &req.privileges()).await { Ok(i) => i, Err(e) => return e.into_response() };
     if !info.is_admin() && (req.add_mount.is_some() || req.add_device.is_some() || req.hookscript.is_some()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Administrator role required for host bind-mounts/devices/hookscripts" }))).into_response();
     }
@@ -3954,7 +3977,7 @@ async fn api_update_ct(
 }
 
 async fn api_resize_ct(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>, Json(req): Json<ResizeCtRequest>) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.*").await { return e.into_response(); }
+    if let Err(e) = require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.Disk").await { return e.into_response(); }
     let name_c = name.clone();
     let sz = req.size_gb;
     let mode = req.mode.unwrap_or_else(|| "add".into());
@@ -3982,7 +4005,7 @@ async fn api_move_ct_volume(
     Path(name): Path<String>,
     Json(req): Json<MoveStorageReq>,
 ) -> impl IntoResponse {
-    let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_priv(&state, &headers, &format!("/cts/{name}"), "VM.Config.Disk").await { Ok(i) => i, Err(e) => return e.into_response() };
     if let Err(e) = Place::of(&info, &GuestRef::Ct(name.clone(), None)).storage(Some(&req.storage)) { return refused(e).into_response(); }
     let name_c = name.clone();
     let st = req.storage.clone();
@@ -4123,7 +4146,7 @@ struct SaveSnippetReq {
 async fn api_list_pool_volumes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.reads_all() && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, info.is_limited()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     Json(json!({ "data": list_pool_volumes_in(q.storage.as_deref()) })).into_response()
@@ -4142,7 +4165,7 @@ async fn api_delete_orphan_volume(State(state): State<AppState>, headers: Header
 async fn api_list_snippets(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.reads_all() && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, info.is_limited()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     Json(json!({ "data": list_snippets_in(q.storage.as_deref()) })).into_response()
@@ -4151,7 +4174,7 @@ async fn api_list_snippets(State(state): State<AppState>, headers: HeaderMap, Qu
 async fn api_read_snippet(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StorageQuery>, Path(name): Path<String>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let sp = format!("/storage/{}", q.storage.as_deref().unwrap_or("local"));
-    if !info.reads_all() && !can_access_object(&info, &sp, false) {
+    if !info.reads_all() && !can_access_object(&info, &sp, info.is_limited()) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for {sp}") }))).into_response();
     }
     match read_snippet_in(q.storage.as_deref(), &name) {
@@ -4320,9 +4343,9 @@ fn fw_iface_matches_scope(scope: &str, iface: Option<&str>) -> bool {
 async fn api_add_fw(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AddFirewallRuleRequest>) -> impl IntoResponse {
     let sc = req.scope.as_deref().unwrap_or("datacenter").to_string();
     let info = if let Some(id) = sc.strip_prefix("vm:") {
-        match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() }
+        match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() }
     } else if let Some(ct) = sc.strip_prefix("ct:") {
-        match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() }
+        match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() }
     } else {
         match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() }
     };
@@ -4344,13 +4367,13 @@ async fn api_update_fw(
     let existing_scope = get_rule_scope(id).unwrap_or_else(|| "datacenter".into());
     let req_scope = req.scope.as_deref().unwrap_or(&existing_scope);
     let info = if let Some(vid) = existing_scope.strip_prefix("vm:") {
-        let i = match require_priv(&state, &headers, &format!("/vms/{vid}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+        let i = match require_priv(&state, &headers, &format!("/vms/{vid}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() };
         if req_scope != existing_scope && !i.is_pve_admin() {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for firewall rule #{id}") }))).into_response();
         }
         i
     } else if let Some(ct) = existing_scope.strip_prefix("ct:") {
-        let i = match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+        let i = match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() };
         if req_scope != existing_scope && !i.is_pve_admin() {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": format!("ACL denied for firewall rule #{id}") }))).into_response();
         }
@@ -4370,9 +4393,9 @@ async fn api_update_fw(
 async fn api_delete_fw(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
     let existing_scope = get_rule_scope(id).unwrap_or_else(|| "datacenter".into());
     if let Some(vid) = existing_scope.strip_prefix("vm:") {
-        if let Err(e) = require_priv(&state, &headers, &format!("/vms/{vid}"), "VM.Config.*").await { return e.into_response(); }
+        if let Err(e) = require_priv(&state, &headers, &format!("/vms/{vid}"), "VM.Config.Network").await { return e.into_response(); }
     } else if let Some(ct) = existing_scope.strip_prefix("ct:") {
-        if let Err(e) = require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.*").await { return e.into_response(); }
+        if let Err(e) = require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.Network").await { return e.into_response(); }
     } else if let Err(e) = require_pve_admin(&state, &headers).await {
         return e.into_response();
     }
@@ -4416,9 +4439,9 @@ async fn api_save_guest_fw_options(
     Json(req): Json<GuestFwOptions>,
 ) -> impl IntoResponse {
     let info = if let Some(id) = q.scope.strip_prefix("vm:") {
-        match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() }
+        match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() }
     } else if let Some(ct) = q.scope.strip_prefix("ct:") {
-        match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() }
+        match require_priv(&state, &headers, &format!("/cts/{ct}"), "VM.Config.Network").await { Ok(i) => i, Err(e) => return e.into_response() }
     } else {
         match require_pve_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() }
     };
@@ -4500,9 +4523,8 @@ async fn api_vm_cloudinit(
     Path(id): Path<u32>,
     Json(req): Json<CloudInitRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
-        return e.into_response();
-    }
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Cloudinit").await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = Place::of(&info, &GuestRef::Vm(id)).check_cloudinit(&req.settings) { return refused(e).into_response(); }
     let res = update_cloudinit(id, req.settings, req.remove_password);
     let mut live_reloaded = false;
     if let Ok(ref path) = res {
@@ -4609,7 +4631,40 @@ async fn api_run_schedule_now(
 
 async fn api_list_roles(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_roles() })).into_response()
+    Json(json!({ "data": list_roles(), "privileges": timely_core::roles::PRIVILEGES })).into_response()
+}
+
+async fn api_create_role(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<CreateRoleRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
+    let made = create_role(&req);
+    record_audit(&info.username, "role-create", &req.name, made.is_ok(), "");
+    match made {
+        Ok(role) => (StatusCode::CREATED, Json(json!({ "data": role }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+/// Counts at once, also for those who are signed in.
+async fn api_update_role(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>, Json(req): Json<UpdateRoleRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if let Err(e) = require_recent_password(&state, &headers).await { return e.into_response(); }
+    let changed = update_role(&name, &req);
+    record_audit(&info.username, "role-update", &name, changed.is_ok(), "");
+    match changed {
+        Ok(role) => Json(json!({ "data": role })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_delete_role(State(state): State<AppState>, headers: HeaderMap, Path(name): Path<String>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let removed = delete_role(&name);
+    record_audit(&info.username, "role-delete", &name, removed.is_ok(), "");
+    match removed {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn api_list_users(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -4851,7 +4906,7 @@ async fn api_add_vm_disk(
     Path(id): Path<u32>,
     Json(req): Json<AddDiskRequest>,
 ) -> impl IntoResponse {
-    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await { Ok(i) => i, Err(e) => return e.into_response() };
+    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Disk").await { Ok(i) => i, Err(e) => return e.into_response() };
     if let Err(e) = may_add_disk(&info, id, req.storage.as_deref()) { return e.into_response(); }
     let res = add_vm_disk_live(id, req.size_gb, req.storage.as_deref(), req.bus.as_deref()).await;
     let tid = state.tasks.start("vm-add-disk", &format!("vm/{id}")).await;
@@ -4867,7 +4922,7 @@ async fn api_remove_vm_disk(
     headers: HeaderMap,
     Path((id, idx)): Path<(u32, usize)>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
+    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Disk").await {
         return e.into_response();
     }
     let res = remove_vm_extra_disk(id, idx);
@@ -5548,7 +5603,7 @@ async fn api_resize_vm_disk(
     Path(id): Path<u32>,
     Json(req): Json<ResizeVmDiskRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
+    if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Disk").await {
         return e.into_response();
     }
     let res = resize_vm_disk_idx(id, req.size_gb, req.disk_idx.unwrap_or(0));
@@ -7150,7 +7205,7 @@ async fn api_list_audit(
 }
 
 async fn api_vm_hotplug(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>, Json(req): Json<HotplugRequest>) -> impl IntoResponse {
-    let info = match require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.*").await {
+    let info = match require_privs(&state, &headers, &format!("/vms/{id}"), &req.privileges()).await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };

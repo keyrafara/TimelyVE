@@ -28,6 +28,7 @@ pub mod nat;
 pub mod network;
 pub mod new_guest;
 pub mod pools;
+pub mod roles;
 pub mod raid;
 pub mod sdn;
 pub mod set_aside;

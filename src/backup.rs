@@ -3660,6 +3660,7 @@ pub async fn encrypt_backup_in(storage: Option<&str>, name: &str) -> Result<Stri
         let _ = fs::remove_file(&dst);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    crate::pools::copy_backup_owner(&dir, &clean, &enc_name)?;
     write_checksum_sidecar_in_dir(&dir, &enc_name)?;
     Ok(enc_name)
 }

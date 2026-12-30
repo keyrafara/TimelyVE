@@ -2782,6 +2782,7 @@ pub async fn sync_cluster_configs() -> Result<usize, String> {
         ("/var/lib/timely/fw-ipsets.json", "/var/lib/timely/fw-ipsets.json"),
         ("/var/lib/timely/fw-options.json", "/var/lib/timely/fw-options.json"),
         ("/var/lib/timely/fw-guest-options.json", "/var/lib/timely/fw-guest-options.json"),
+        ("/etc/timely/roles.json", "/etc/timely/roles.json"),
         ("/etc/timely/acl.json", "/etc/timely/acl.json"),
         ("/etc/timely/groups.json", "/etc/timely/groups.json"),
         ("/etc/timely/users.json", "/etc/timely/users.json"),
