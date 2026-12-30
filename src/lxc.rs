@@ -1465,12 +1465,16 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
 
     stage("provisioning");
     // Apply DNS, static network config (disabling template DHCP), & root password before packing into loop image
-    let effective_dns = req
-        .dns
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains('\n'))
-        .map(String::from)
+    let given = req.dns.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n'));
+    let gateway = req.bridge.as_deref().map(str::trim).filter(|_| bridged).and_then(crate::private_net::gateway_of);
+    let fixed = [&req.ip_cidr, &req.ipv6_cidr].into_iter().flatten().any(|a| a.contains('/'));
+    let dns = match &gateway {
+        // The resolvers of the host may be out of reach there.
+        Some(g) if given.is_some() || fixed => Some(crate::private_net::reachable(g, given.unwrap_or(""))),
+        _ => given.map(String::from),
+    };
+    let effective_dns = dns
+        .clone()
         .or_else(|| {
             fs::read_to_string("/etc/resolv.conf").ok().and_then(|raw| {
                 let ns: Vec<&str> = raw
@@ -1486,13 +1490,15 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
                 }
             })
         });
-    if let Some(dns) = req.dns.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
+    if let Some(dns) = &dns {
         let content: String = dns
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|x| !x.is_empty())
             .map(|x| format!("nameserver {x}\n"))
             .collect();
         if !content.is_empty() {
+            let mark = gateway.as_ref().map(|_| format!("{}\n", crate::private_net::RESOLV_MARK)).unwrap_or_default();
+            let content = mark + &content;
             if let Some(disk) = Inside::open(Path::new(&orig_rootfs)) {
                 disk.write("etc/resolv.conf", &content, None, None);
             }
@@ -2742,10 +2748,16 @@ fn apply_rootfs_sync_at(
     extra_nics_net: &[(usize, Option<String>, Option<String>, Option<String>, Option<String>)],
     unpriv: bool,
     has_eth0: bool,
+    gateway: Option<&str>,
 ) {
     const NETPLAN: &str = "etc/netplan/10-lxc.yaml";
     let owner = unpriv.then_some(100_000);
     let Some(disk) = Inside::open(root) else { return };
+    let set = dns.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n'));
+    let now = disk.read("etc/resolv.conf").unwrap_or_default();
+    let fixed = [ip4, ip6].into_iter().flatten().any(|a| a.contains('/'));
+    let (dns, in_file) = crate::private_net::resolvers_inside(gateway, set, fixed, &now);
+    let dns = dns.as_deref();
     if has_eth0 {
         apply_ct_static_net_to_rootfs(root, ip4, gw4, ip6, gw6, dns);
     } else {
@@ -2810,12 +2822,15 @@ fn apply_rootfs_sync_at(
         if let Some(sd) = searchdomain.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
             rconf.push(format!("search {sd}"));
         }
-        if let Some(d) = dns.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\n')) {
+        if let Some(d) = dns.filter(|_| in_file || !rconf.is_empty()) {
             for s in d.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()) {
                 rconf.push(format!("nameserver {s}"));
             }
         }
         if !rconf.is_empty() {
+            if gateway.is_some() {
+                rconf.insert(0, crate::private_net::RESOLV_MARK.into());
+            }
             disk.write("etc/resolv.conf", &format!("{}\n", rconf.join("\n")), None, owner);
         }
     }
@@ -2833,6 +2848,7 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
     let mut gw6: Option<String> = None;
     let mut dns: Option<String> = None;
     let mut searchdomain: Option<String> = None;
+    let mut gateway: Option<String> = None;
     let mut extra_map: std::collections::BTreeMap<usize, (Option<String>, Option<String>, Option<String>, Option<String>)> =
         std::collections::BTreeMap::new();
     for line in cfg.lines() {
@@ -2863,6 +2879,7 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
                         .to_string();
                 }
                 "lxc.uts.name" if !val.is_empty() => hostname = Some(val),
+                "lxc.net.0.link" => gateway = crate::private_net::gateway_of(&val),
                 "lxc.net.0.ipv4.address" if !val.is_empty() => ip4 = Some(val),
                 "lxc.net.0.ipv4.gateway" if !val.is_empty() => gw4 = Some(val),
                 "lxc.net.0.ipv6.address" if !val.is_empty() => ip6 = Some(val),
@@ -2912,6 +2929,7 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
                 &extra_vec,
                 unpriv,
                 has_eth0,
+                gateway.as_deref(),
             );
         }
     } else if Path::new(&rootfs_path).is_dir() {
@@ -2927,6 +2945,7 @@ pub fn sync_ct_network_to_rootfs(name: &str) {
             &extra_vec,
             unpriv,
             has_eth0,
+            gateway.as_deref(),
         );
     }
 }
@@ -5380,6 +5399,28 @@ mod tests {
         let dhcp = fs::read_to_string(dir.join("etc/netplan/10-lxc.yaml")).unwrap();
         assert!(dhcp.contains("dhcp4: true"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_container_keeps_its_resolver_through_a_change_of_networks() {
+        let work = crate::workdir::WorkDir::new("dns-test").unwrap();
+        let root = work.path().join("rootfs");
+        fs::create_dir_all(root.join("etc/systemd/network")).unwrap();
+        let file = root.join("etc/resolv.conf");
+        let sync = |ip: Option<&str>, dns: Option<&str>, gateway: Option<&str>| {
+            apply_rootfs_sync_at(&root, Some("web"), ip, None, None, None, dns, None, &[], false, true, gateway);
+            (fs::read_to_string(&file).unwrap(), fs::read_to_string(root.join("etc/systemd/network/05-timely-eth0.network")).unwrap_or_default())
+        };
+        let lan = "nameserver 192.168.1.1\n";
+        fs::write(&file, lan).unwrap();
+        // Outside of a private network nothing is changed.
+        assert_eq!(sync(Some("192.168.1.9/24"), None, None).0, lan);
+        let (resolv, network) = sync(Some("10.201.3.9/24"), None, Some("10.201.3.1"));
+        assert!(resolv.ends_with("\nnameserver 10.201.3.1\n") && network.contains("DNS=10.201.3.1\n"));
+        assert_eq!(sync(Some("10.201.3.9/24"), None, Some("10.201.3.1")).0, resolv);
+        assert!(sync(None, Some("192.168.1.1, 1.1.1.1"), Some("10.201.3.1")).0.ends_with("TimelyVE\nnameserver 1.1.1.1\n"));
+        fs::write(&file, &resolv).unwrap();
+        assert!(!sync(Some("192.168.1.9/24"), None, None).0.contains("10.201.3.1"));
     }
 
     #[test]

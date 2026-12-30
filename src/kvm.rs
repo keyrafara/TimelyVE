@@ -4174,10 +4174,22 @@ pub fn dump_cloudinit_config(id: u32) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// The resolvers for cloud-init. In a private network those that are reached
+/// there; without an address of its own the VM is told by DHCP.
+fn cloudinit_dns(ci: &CloudInitConfig, gateway: Option<&str>) -> String {
+    let set = ci.dns.trim();
+    match gateway {
+        Some(g) if !set.is_empty() || !ci.ip_cidr.trim().is_empty() => crate::private_net::reachable(g, set),
+        _ => set.to_string(),
+    }
+}
+
 pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, String> {
     ensure_dirs()?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cfg = get_vm_config(id)?;
+    let gateway = Some(&cfg.bridge).filter(|_| cfg.net_mode == "bridge").and_then(|b| crate::private_net::gateway_of(b));
+    let dns = cloudinit_dns(&ci, gateway.as_deref());
     let work = Path::new(RUN_ROOT).join(format!("ci-{id}"));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -4199,7 +4211,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
     let has_v4 = !ci.ip_cidr.trim().is_empty();
     let has_v6 = !ci.ipv6_cidr.trim().is_empty();
     let has_search = !ci.searchdomain.trim().is_empty();
-    if has_v4 || has_v6 || has_search || !ci.dns.trim().is_empty() {
+    if has_v4 || has_v6 || has_search || !dns.is_empty() {
         let mac0 = if cfg.mac_addr.is_empty() {
             default_mac_for_id(id, 0)
         } else {
@@ -4233,8 +4245,7 @@ pub fn generate_cloudinit_iso(id: u32, ci: CloudInitConfig) -> Result<String, St
                 net.push_str(&format!("      - to: \"::/0\"\n        via: {}\n", ci.ipv6_gateway.trim()));
             }
         }
-        let dns_list: Vec<String> = ci
-            .dns
+        let dns_list: Vec<String> = dns
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
@@ -4999,6 +5010,18 @@ mod tests {
         assert_eq!(v["data"][0]["cloudinit"]["password_set"], true);
         assert_eq!(hide_password_in_text("name: x\ncipassword: s3cret\n"), "name: x\ncipassword: ********\n");
         assert!(!hide_password_in_text(r#"{"cloudinit":{"password":"s3cret"}}"#).contains("s3cret"));
+    }
+
+    #[test]
+    fn cloudinit_has_a_resolver_in_a_private_network() {
+        let ci = |ip: &str, dns: &str| CloudInitConfig { ip_cidr: ip.into(), dns: dns.into(), ..Default::default() };
+        let gw = Some("10.201.3.1");
+        assert_eq!(cloudinit_dns(&ci("10.201.3.9/24", ""), gw), "10.201.3.1");
+        assert_eq!(cloudinit_dns(&ci("10.201.3.9/24", "192.168.1.1"), gw), "10.201.3.1");
+        assert_eq!(cloudinit_dns(&ci("", "1.1.1.1"), gw), "1.1.1.1");
+        assert_eq!(cloudinit_dns(&ci("", ""), gw), "");
+        assert_eq!(cloudinit_dns(&ci("192.168.1.9/24", ""), None), "");
+        assert_eq!(cloudinit_dns(&ci("192.168.1.9/24", "192.168.1.1"), None), "192.168.1.1");
     }
 
     #[test]
