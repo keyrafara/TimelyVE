@@ -2,23 +2,25 @@ name: Test a release
 
 # Started by hand: takes the files of a release as people download them, and
 # installs them in virtual machines. After a change of the test itself on a
-# working branch: updates the last release to a package built from that branch.
+# working branch: updates the last releases to a package built from that branch.
 # It changes nothing in the repository or the release.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Released version to test, e.g. 1.3.0"
+        description: "Released version to test, e.g. 1.3.1"
         required: true
       before:
         description: "Version to update from"
         required: true
-        default: "1.2.0"
+        default: "1.3.0"
   push:
     branches: ["claude/**"]
     paths:
       - packaging/test-release.sh
+      - packaging/test-login.py
+      - packaging/test-disks.sh
       - .github/workflows/release-test.yml
 
 permissions:
@@ -26,7 +28,6 @@ permissions:
 
 env:
   VERSION: ${{ inputs.version }}
-  BEFORE: ${{ inputs.before || '1.2.0' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -52,13 +53,16 @@ jobs:
   update:
     needs: package
     if: "!cancelled() && needs.package.result != 'failure'"
-    name: Update on ${{ matrix.system }}
+    name: Update ${{ matrix.before }} on ${{ matrix.system }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         system: [debian-13, ubuntu-24.04]
+        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.0"]') }}
+    env:
+      BEFORE: ${{ matrix.before }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,8 +70,10 @@ jobs:
       - name: Prepare the runner
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils nginx libnss3-tools
           sudo chmod 666 /dev/kvm
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" -q install playwright
       - name: Download the release
         run: |
           for v in "$BEFORE" $VERSION; do
@@ -81,12 +87,48 @@ jobs:
           name: package
           path: files/new
       - name: Test the update
-        run: bash packaging/test-release.sh update "${{ matrix.system }}" "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" files/"${VERSION:-new}"/timelyve_*_amd64.deb
+        run: BROWSER="$RUNNER_TEMP/browser/bin/python" bash packaging/test-release.sh update "${{ matrix.system }}" "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" files/"${VERSION:-new}"/timelyve_*_amd64.deb
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: update-${{ matrix.system }}
+          name: update-${{ matrix.system }}-${{ matrix.before }}
+          path: build/test-release/*.log
+          if-no-files-found: ignore
+
+  disks:
+    needs: package
+    if: "!cancelled() && needs.package.result != 'failure'"
+    name: RAID, ZFS and LVM
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download the release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          gh release download "timelyve-v$VERSION" -R "$GITHUB_REPOSITORY" -D files/new -p '*.deb' -p SHA256SUMS
+          cd files/new && sha256sum --ignore-missing -c SHA256SUMS
+      - name: Take the package of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: files/new
+      - name: Test the disks
+        run: bash packaging/test-release.sh disks files/new/timelyve_*_amd64.deb
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: disks
           path: build/test-release/*.log
           if-no-files-found: ignore
 

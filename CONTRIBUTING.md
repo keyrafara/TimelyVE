@@ -56,10 +56,12 @@ host can do, so everything new for it gets a name there.
    takes the published files, updates Debian 13 and Ubuntu 24.04 with a running
    container, and installs the ISO with BIOS and UEFI. Only then tell people to
    install it.
-6. Set the versions at the top of `release-test.yml` to the new ones.
+6. Set the versions in `release-test.yml` to the new ones.
 
 On a working branch `claude/**`, **Test a release** also runs when it or its
-script changes: with a package built from that branch, and without the ISO.
+scripts change: with a package built from that branch, and without the ISO.
+It also signs in with Chrome (`test-login.py`) and tries RAID, ZFS and LVM on
+virtual disks (`test-disks.sh`).
 `packaging/test-release.sh` runs on your computer as well, best with KVM.
 
 ## Never tested
@@ -68,7 +70,7 @@ Nobody has tried these for real, or not since they were written. Say so when you
 change them, and take a result as news:
 
 - clusters, moving guests between hosts, and high availability with real hosts
-- ZFS, LVM-thin, RBD and iSCSI storage, RAID on real disks, a network storage
+- RBD and iSCSI storage, ZFS, LVM-thin and RAID on real disks, a network storage
   that disappears
 - an update while virtual machines run, and passing real devices to them
 - certificates from the real Let's Encrypt, and sign-in with LDAP or OIDC

@@ -21,27 +21,20 @@ install -m 0644 LICENSE "$STAGE/usr/share/doc/timelyve/copyright"
 cat > "$STAGE/usr/share/doc/timelyve/changelog.Debian" <<EOF
 timelyve (${VERSION}) trixie; urgency=medium
 
-  * New containers get SSH even when the network comes late, another apt is at
-    work, or their setup is interrupted.
-  * Guests behind NAT get their internet and their ports back by themselves when
-    all firewall rules of the host were taken away, for example by a restart of
-    nftables. So does the firewall of the panel.
-  * Containers without a network start. A container whose making was interrupted
-    leaves no disk behind when it is removed.
-  * Whether a running container starts with the host is shown as it is set now.
-  * Timely Cloud: a server or a bigger disk that does not fit on the storage is
-    refused, also for requests at the same moment. A nightly backup that does
-    not fit is skipped and reported. The website can suspend one server.
-  * Timely Cloud: servers that the website made cannot reach port 25 of others
-    any more, also those that are there already. Ports 465 and 587 are open. An
-    administrator can allow port 25 for one server, under Network.
-  * Timely Cloud: one server cannot use up the connections of the host. The
-    limit can be changed in the settings of Timely Cloud.
-  * Timely Cloud: servers with little memory no longer lose a program when they
-    write a lot, the ports and limits of a server follow when an administrator
-    gives it another address, and what is suspended while it is being made or
-    installed stays off.
-  * Guests made in the panel are not changed by any of these limits.
+  * RAID and ZFS are made with the level that was chosen. "RAID 5 / RAIDZ" and
+    "RAID 6 / RAIDZ2" with ZFS made a mirror before. A level that the engine
+    does not have is refused.
+  * A disk that something is still built on, such as LVM, is not formatted.
+  * The download of an ISO goes on when the browser is closed, and the ISO
+    appears when it is complete.
+  * One file out of a backup can have up to 64 MiB. For a larger one, restore
+    the whole backup.
+  * A snapshot of a VM that could not be deleted stays in the list.
+  * Sign-in with OIDC needs the final address of its server, redirects are not
+    followed. With "Verify TLS" it has to start with https://.
+  * Security keys work under the name they were registered with, as before, and
+    the messages about them say so. More checks for realms, downloads, firewall
+    rules and mail.
 
  -- TimelyVE <hi@yardansh.com>  $(date -R)
 EOF
