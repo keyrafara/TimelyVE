@@ -1,0 +1,55 @@
+name: Test backups
+
+# Makes and restores backups of a VM and a container on the runner itself, and
+# compares what is in them. It changes nothing in the repository.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - packaging/test-backup.py
+      - src/backup.rs
+      - src/speed.rs
+      - .github/workflows/backup-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backups:
+    name: Backups
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the package
+        run: |
+          cargo build --release --locked
+          bash packaging/build-deb.sh build
+      - name: Install the panel on this runner
+        run: |
+          sudo apt-get -qq update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ./build/*.deb > install.log 2>&1 || { tail -20 install.log; exit 1; }
+          printf 'user=root\npass=rootpw12345\n' | sudo tee /etc/timely/admin.conf > /dev/null
+          sudo systemctl restart timely-daemon
+          ip link show vmbr0 > /dev/null 2>&1 || { sudo ip link add vmbr0 type bridge; sudo ip link set vmbr0 up; }
+          base=https://images.linuxcontainers.org
+          path="$(curl -fsSL --retry 3 "$base/meta/1.0/index-system" | grep '^alpine;3\.[0-9]*;amd64;default;' | sort -t';' -k2,2V | tail -1 | cut -d';' -f6)"
+          curl -fsSL --retry 3 -o rootfs.tar.xz "$base$path/rootfs.tar.xz"
+          curl -fsSL --retry 3 "$base${path}SHA256SUMS" | grep ' rootfs.tar.xz$' | sha256sum -c -
+          sudo mkdir -p /var/lib/timely/template/cache
+          xz -dc rootfs.tar.xz | gzip -1 | sudo tee /var/lib/timely/template/cache/container.tar.gz > /dev/null
+          sleep 5
+      - name: Try it
+        run: sudo python3 packaging/test-backup.py rootpw12345
+      - name: What the panel said
+        if: failure()
+        run: sudo journalctl -u 'timely-*' --no-pager | tail -60

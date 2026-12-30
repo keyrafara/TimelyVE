@@ -61,7 +61,8 @@ jobs:
           sudo apt-get -qq update
           sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ./build/*.deb slapd ldap-utils > install.log 2>&1 || { tail -20 install.log; exit 1; }
           sudo systemctl stop slapd
-          sudo aa-complain slapd || sudo aa-disable slapd || true
+          # Its profile allows only the usual directories.
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.slapd
           printf 'user=root\npass=rootpw12345\n' | sudo tee /etc/timely/admin.conf > /dev/null
           sudo systemctl restart timely-daemon timely-proxy
           docker create --name dex ghcr.io/dexidp/dex:v2.41.1
