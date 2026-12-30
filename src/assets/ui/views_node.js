@@ -1,7 +1,7 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230c";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261230c";
-import { renderShellPane } from "./console.js?v=20261230c";
-import { renderNasView } from "./nas.js?v=20261230c";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230d";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261230d";
+import { renderShellPane } from "./console.js?v=20261230d";
+import { renderNasView } from "./nas.js?v=20261230d";
 
 // What TimelyVE does for guests on a bridge, or why it does nothing.
 const GUEST_SERVICE = {
@@ -402,7 +402,7 @@ export function renderNodeView(t, host, toolbar) {
         </form>` : ""}
         ${state.openDrawer === "smb-user" ? `<form id="smb-user-form" class="drawer-form field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>SMB Username</label><input name="username" required placeholder="nasadmin" /></div>
-          <div class="field-group" style="margin:0;"><label>Password</label><input name="password" type="password" required minlength="4" /></div>
+          <div class="field-group" style="margin:0;"><label>Password</label><input name="password" type="password" required minlength="8" /></div>
           <button type="submit" class="btn-primary">Save SMB User</button>
         </form>` : ""}
         <div class="table-wrap"><table><thead><tr><th>Share Name</th><th>Path</th><th>Access</th><th>Permission</th><th>Action</th></tr></thead>

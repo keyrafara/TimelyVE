@@ -120,6 +120,9 @@ pub struct NotificationConfig {
     pub disk_threshold_pct: u64,
     #[serde(default = "default_notify_true")]
     pub alert_login_failures: bool,
+    /// Tell when somebody signs in with a browser that is new to the account.
+    #[serde(default = "default_notify_true")]
+    pub alert_new_device: bool,
     #[serde(default = "default_login_failure_threshold")]
     pub login_failure_threshold: u64,
     #[serde(default = "default_notify_true")]
@@ -467,6 +470,7 @@ pub fn get_notification_config() -> NotificationConfig {
             smtp_port: 587,
             notify_on_backup: true,
             notify_on_ha: true,
+            alert_new_device: true,
             ..NotificationConfig::default()
         })
 }
@@ -562,6 +566,16 @@ pub fn resolve_notification_targets(
         return Ok(targets_for_matcher(&m.target));
     }
     Ok(allowed_notification_targets(cfg, title, message))
+}
+
+/// The login for curl. A value may have spaces, quotes and backslashes, but it
+/// stays in one line, or a line break would start an entry of its own.
+fn netrc_entry(host: &str, user: &str, password: &str) -> String {
+    let quoted = |s: &str| {
+        let line: String = s.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+        format!("\"{}\"", line.replace('\\', "\\\\").replace('"', "\\\""))
+    };
+    format!("machine {} login {} password {}\n", quoted(host), quoted(user), quoted(password))
 }
 
 pub async fn dispatch_notification_filtered(
@@ -664,13 +678,7 @@ pub async fn dispatch_notification_filtered(
         }
         let has_auth = !cfg.smtp_user.trim().is_empty();
         if has_auth {
-            // One line, or a line break in a value would start an entry of its own.
-            let line = format!(
-                "machine {} login {} password {}\n",
-                sanitize_hdr(cfg.smtp_host.trim()),
-                sanitize_hdr(cfg.smtp_user.trim()),
-                sanitize_hdr(&cfg.smtp_pass)
-            );
+            let line = netrc_entry(cfg.smtp_host.trim(), cfg.smtp_user.trim(), &cfg.smtp_pass);
             written = written.and_then(|_| crate::auth::write_secret_new_file(&netrc_path, line.as_bytes()));
             cmd.args(["--netrc-file", &netrc_path]);
         }
@@ -899,6 +907,34 @@ pub async fn alert_login_failures(username: String, client_ip: String, count: us
         ),
     )
     .await;
+}
+
+/// Somebody signed in with a browser that is new to the account.
+pub async fn alert_new_device(login: crate::devices::Login, at: u64) {
+    if !get_notification_config().alert_new_device {
+        return;
+    }
+    let time = tokio::process::Command::new("date").args(["-d", &format!("@{at}"), "+%Y-%m-%d %H:%M %Z"]).output().await;
+    let time = time.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let _ = dispatch_alert(
+        "new-device",
+        "notice",
+        // Every one counts, so none is held back as a repetition.
+        &format!("new-device:{}", crate::auth::random_hex(8)),
+        "Sign-in with a new device",
+        &new_device_text(&login, &host_label(), &time),
+    )
+    .await;
+}
+
+fn new_device_text(login: &crate::devices::Login, host: &str, time: &str) -> String {
+    let who: String = login.username.chars().filter(|c| !c.is_control()).collect();
+    let realm = if login.realm.is_empty() { String::new() } else { format!(" ({})", login.realm) };
+    let ip = if login.ip.is_empty() { "unknown" } else { &login.ip };
+    format!(
+        "{who}{realm} signed in on {host} with a device that is new to this account: {}, IP address {ip}, {time}. If this was not you, sign it out under \"Signed-in devices\" in the user menu and change your password.",
+        crate::devices::device_name(&login.user_agent)
+    )
 }
 
 /// Watchdog tick, called every 60s from timely-ha alongside the backup
@@ -1820,8 +1856,84 @@ mod tests {
         // Failure-only default: success notification opt-in.
         let cfg: NotificationConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.notify_on_backup && !cfg.notify_backup_success);
-        assert!(cfg.alert_backup_overdue && cfg.alert_disk_full && cfg.alert_login_failures);
+        assert!(cfg.alert_backup_overdue && cfg.alert_disk_full && cfg.alert_login_failures && cfg.alert_new_device);
         assert_eq!(cfg.alert_cooldown_minutes, 60);
         assert!(configured_notification_targets(&cfg).is_empty());
+    }
+
+    #[test]
+    fn a_new_device_is_described() {
+        let login = crate::devices::Login {
+            username: "alice\r\nBcc: x".into(),
+            realm: "corp".into(),
+            external: true,
+            ip: "192.0.2.7".into(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0".into(),
+            ..Default::default()
+        };
+        let text = new_device_text(&login, "pve1", "2026-12-30 14:05 WIB");
+        assert!(text.starts_with("aliceBcc: x (corp) signed in on pve1 with a device that is new to this account: Firefox on Linux, IP address 192.0.2.7, 2026-12-30 14:05 WIB."), "{text}");
+        assert!(text.contains("\"Signed-in devices\" in the user menu"));
+        let bare = new_device_text(&crate::devices::Login { username: "root".into(), ..Default::default() }, "pve1", "now");
+        assert!(bare.starts_with("root signed in on pve1") && bare.contains("Unknown browser, IP address unknown, now."), "{bare}");
+    }
+
+    /// Takes one mail and says which "\0user\0password" it came with.
+    fn mail_server() -> (u16, std::thread::JoinHandle<Option<Vec<u8>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let took = std::thread::spawn(move || {
+            let (mut out, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(out.try_clone().unwrap()).lines();
+            let (mut login, mut in_mail) = (None, false);
+            write!(out, "220 test\r\n").unwrap();
+            while let Some(Ok(line)) = lines.next() {
+                let answer = if in_mail {
+                    if line != "." { continue; }
+                    in_mail = false;
+                    "250 taken"
+                } else if line.starts_with("EHLO") {
+                    "250-test\r\n250 AUTH PLAIN"
+                } else if let Some(sent) = line.strip_prefix("AUTH PLAIN") {
+                    if sent.is_empty() { write!(out, "334 \r\n").unwrap(); }
+                    let sent = if sent.is_empty() { lines.next().unwrap().unwrap() } else { sent.trim().to_string() };
+                    login = crate::auth::base64url_decode(&sent.replace('+', "-").replace('/', "_")).ok();
+                    "235 in"
+                } else if line == "DATA" {
+                    in_mail = true;
+                    "354 go on"
+                } else {
+                    "250 ok"
+                };
+                if write!(out, "{answer}\r\n").is_err() { break; }
+            }
+            login
+        });
+        (port, took)
+    }
+
+    #[test]
+    fn a_mail_password_arrives_whole() {
+        let dir = std::env::temp_dir().join(format!("timely-mail-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mail"), "Subject: x\r\n\r\nx\r\n").unwrap();
+        for password in ["plain", "abcd efgh ijkl mnop", r#"a"b\c d\\"#, r#""quoted""#, "#hash 'x' \\n", " both ends ", "kata sandi é"] {
+            let user = "me@example.com";
+            fs::write(dir.join("netrc"), netrc_entry("127.0.0.1", user, password)).unwrap();
+            let (port, took) = mail_server();
+            let out = Command::new("curl")
+                .args(["-sSf", "--noproxy", "*", "--max-time", "8", "--mail-from", "a@example.com", "--mail-rcpt", "b@example.com", "--url"])
+                .arg(format!("smtp://127.0.0.1:{port}"))
+                .arg("--netrc-file").arg(dir.join("netrc"))
+                .arg("--upload-file").arg(dir.join("mail"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{password:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let got = took.join().unwrap().expect("no login");
+            assert_eq!(String::from_utf8_lossy(&got), format!("\0{user}\0{password}"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(netrc_entry("h", "u", "a\nmachine b").lines().count(), 1);
     }
 }

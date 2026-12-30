@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
+use crate::browsers::{Browsers, Mark};
 use crate::devices::{Device, DeviceView, Devices, Login};
 use crate::kvm::sanitize_tag;
 
@@ -292,7 +293,7 @@ fn base64url_nopad(data: &[u8]) -> String {
     out
 }
 
-fn base64url_decode(s: &str) -> Result<Vec<u8>, ()> {
+pub(crate) fn base64url_decode(s: &str) -> Result<Vec<u8>, ()> {
     let mut val: u32 = 0;
     let mut bits = 0u8;
     let mut out = Vec::new();
@@ -1164,6 +1165,7 @@ pub struct TfaPending {
 pub struct AuthStore {
     devices: Arc<RwLock<Devices>>,
     consoles: OpenConsoles,
+    browsers: Arc<Mutex<Browsers>>,
     oidc_states: Arc<RwLock<HashMap<String, OidcPending>>>,
     webauthn_challenges: Arc<RwLock<HashMap<String, (String, u64)>>>,
     tfa_tickets: Arc<RwLock<HashMap<String, TfaPending>>>,
@@ -1219,6 +1221,7 @@ impl AuthStore {
         Self {
             devices: Arc::new(RwLock::new(Devices::load(Path::new(crate::devices::FILE), unix_now()))),
             consoles: OpenConsoles::default(),
+            browsers: Arc::new(Mutex::new(Browsers::load(Path::new(crate::browsers::FILE)))),
             oidc_states: Arc::new(RwLock::new(HashMap::new())),
             webauthn_challenges: Arc::new(RwLock::new(HashMap::new())),
             tfa_tickets: Arc::new(RwLock::new(HashMap::new())),
@@ -1560,6 +1563,14 @@ impl AuthStore {
         devices.add(login, &credential, unix_now())
     }
 
+    /// Notes the browser of a login. True when this account never signed in
+    /// with it.
+    pub fn is_new_browser(&self, login: &Login, mark: &Mark) -> bool {
+        let mut browsers = self.browsers.lock().unwrap_or_else(|e| e.into_inner());
+        // Not for a user who was removed a moment ago.
+        credential_of(&login.username, &login.realm, login.external).is_some() && browsers.signed_in(login, mark, unix_now())
+    }
+
     /// The device with this token, as long as it is signed in.
     pub async fn device(&self, token: &str) -> Option<Device> {
         let now = unix_now();
@@ -1603,8 +1614,15 @@ impl AuthStore {
         self.sign_out(|d| !d.external && d.username == username).await;
     }
 
-    pub async fn sign_out_realm(&self, realm: &str) {
+    /// For a user who was removed.
+    pub async fn forget_user(&self, username: &str) {
+        self.sign_out_user(username).await;
+        self.browsers.lock().unwrap_or_else(|e| e.into_inner()).forget_user(username);
+    }
+
+    pub async fn forget_realm(&self, realm: &str) {
         self.sign_out(|d| d.external && d.realm == realm).await;
+        self.browsers.lock().unwrap_or_else(|e| e.into_inner()).forget_realm(realm);
     }
 
     pub async fn revoke(&self, token: &str) {
@@ -1938,13 +1956,13 @@ pub fn update_user(username: &str, req: UpdateUserRequest) -> Result<(UserView, 
         }
         if let Some(ref pass) = req.password {
             if !pass.is_empty() {
-                if pass.len() < 4 || pass.contains('\n') || pass.contains('\r') {
-                    return Err("Password must be at least 4 characters and single-line".into());
+                if pass.len() < 8 || pass.contains('\n') || pass.contains('\r') {
+                    return Err("Password must be at least 8 characters and single-line".into());
                 }
                 let hashed = hash_password(pass)?;
                 write_secret_file(std::path::Path::new(AUTH_FILE), &format!("user=root\npass={hashed}\n"))?;
             } else if req.enable_totp.is_none() {
-                return Err("Password must be at least 4 characters and single-line".into());
+                return Err("Password must be at least 8 characters and single-line".into());
             }
         }
         let mut users = load_users();
@@ -2287,13 +2305,12 @@ pub fn delete_token(id: &str) -> Result<(), String> {
 }
 
 pub fn extract_cookie_token(cookie_header: Option<&str>) -> Option<String> {
-    let raw = cookie_header?;
-    for part in raw.split(';') {
-        if let Some(val) = part.trim().strip_prefix("TimelySession=") {
-            return Some(val.to_string());
-        }
-    }
-    None
+    cookie_named(cookie_header, "TimelySession=")
+}
+
+/// The value after `name`, which ends with the `=`.
+pub fn cookie_named(cookie_header: Option<&str>, name: &str) -> Option<String> {
+    cookie_header?.split(';').find_map(|part| part.trim().strip_prefix(name)).map(str::to_string)
 }
 
 pub fn extract_api_token(auth_header: Option<&str>) -> Option<(String, String)> {

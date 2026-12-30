@@ -1,6 +1,6 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230c";
-import { CLOUD_ROLE, openCloudSettings } from "./cloud.js?v=20261230c";
-import { renderContextNav } from "./tree.js?v=20261230c";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230d";
+import { CLOUD_ROLE, openCloudSettings } from "./cloud.js?v=20261230d";
+import { renderContextNav } from "./tree.js?v=20261230d";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -969,6 +969,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           alert_backup_overdue: fd.get("alert_backup_overdue") === "1",
           alert_disk_full: fd.get("alert_disk_full") === "1",
           alert_login_failures: fd.get("alert_login_failures") === "1",
+          alert_new_device: fd.get("alert_new_device") === "1",
           alert_guest_crash: fd.get("alert_guest_crash") === "1",
           alert_service_health: fd.get("alert_service_health") === "1",
           overdue_grace_hours: Number(fd.get("overdue_grace_hours") || 6),
