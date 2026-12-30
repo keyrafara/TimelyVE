@@ -34,4 +34,19 @@ for dir in /var/lib/*/vms; do
 done
 found="$(grep -lE '^# [a-z]+-ctid: [0-9]+' /var/lib/lxc/*/config 2>/dev/null | xargs -r -d '\n' grep -LE '^# timely-ctid: ' | head -n1)" || true
 [ -z "$found" ] || stop "$found was written by an earlier version of this panel."
+
+# Up to 1.4.0 a website could have servers for its customers on a host (Timely Cloud). This
+# version does not know them or their networks.
+website() {
+  echo "timelyve: $1" >&2
+  echo "This host works with a website (Timely Cloud), and this version no longer can." >&2
+  echo "Stay on 1.4.0. Nothing was changed." >&2
+  exit 1
+}
+if tr -d ' \n\t' 2>/dev/null < /etc/timely/cloud.json | grep -qE '"customers":\[[^]]'; then
+  website "/etc/timely/cloud.json has customers."
+fi
+found="$(grep -slE '^lxc\.net\.[0-9]+\.link *= *tcloud[0-9]' /var/lib/lxc/*/config | head -n1)" || true
+[ -n "$found" ] || found="$(grep -rslE '"tcloud[0-9]+"' /var/lib/timely/vms | head -n1)" || true
+[ -z "$found" ] || website "a guest is in the network of a customer: $found"
 exit 0

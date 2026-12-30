@@ -31,7 +31,6 @@ also restart the machine once.
 | `lxc.rs`, `ct_*.rs`, `first_ssh.sh` | Containers, their images, volumes and profiles, SSH at the first start |
 | `kvm.rs` | Virtual machines |
 | `network.rs`, `nat.rs`, `vmbr1.rs`, `guest_dhcp.rs`, `firewall.rs` | Networks, ports, DHCP, firewall |
-| `cloud.rs`, `cloud_net.rs`, `cloud_server.rs`, `space.rs` | Timely Cloud: customers and limits, their networks, what happens in a server, what the storage can still give |
 | `storage*.rs`, `backup.rs`, `raid.rs`, `smb.rs`, `nas_files.rs` | Storage, backups, shares, the page Files |
 | `auth.rs`, `devices.rs`, `browsers.rs`, `login_limit.rs` | Users, tokens, roles, sign-in, the devices that are signed in, and which ones are new |
 | `state.rs` | Every file in `/etc/timely` is changed under its lock and saved as a whole |
@@ -39,8 +38,7 @@ also restart the machine once.
 | `packaging/timelyve/` | Units and scripts of the package |
 
 Old settings have to work: a new field gets a default, and an update must not
-restart or change a guest. The website asks `abilities` in `/cloud/info` what a
-host can do, so everything new for it gets a name there.
+restart or change a guest.
 
 ## Making a release
 
@@ -77,4 +75,4 @@ change them, and take a result as news:
 - certificates from the real Let's Encrypt, and sign-in with LDAP or OIDC
 - shares opened from Windows, macOS and phones
 - the ISO on real hardware, and with Secure Boot
-- mail to real servers, and many customers of Timely Cloud on one host
+- mail to real servers

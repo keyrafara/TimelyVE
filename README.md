@@ -69,7 +69,6 @@ the host sits behind a shared public IPv4 address.
 | **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
 | **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
 | **API** | REST API under `/api/v1`, including an asynchronous create-job API with honest provisioning stages |
-| **Timely Cloud** | Connects a public website where people manage their own servers: a token of its own, and limits that this host enforces ([details](#timely-cloud)) |
 | **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
 ## Quick install
@@ -175,91 +174,6 @@ Browser ──HTTPS :8006──▶ timely-proxy ──▶ timely-daemon ──�
 | `timely-guests` | Guest lifecycle management |
 | `timely` | Administration CLI |
 | `timely-installer` | Offline TUI installer used by the ISO |
-
-## Timely Cloud
-
-A public website where people manage their own servers can use this host,
-without an account for them in this panel. TimelyVE does not include that
-website; it gives it a small API and keeps the limits.
-
-- The website gets **an API token of its own**: under **Datacenter →
-  Permissions → API Tokens**, create one with the role **Timely Cloud**. It
-  works for the requests below and for nothing else: no other guest, no user,
-  no setting of the host, no shell. Keep it on the server of the website, never
-  in the browser. A host has one such token. If you revoke it, the servers made
-  with it stay and go on running, and the next token manages them again.
-- **Edit** in the row of the token changes the storage, the images on offer,
-  the limits for everything together, and how people reach their servers. What
-  is there until then follows from the host.
-- The servers are in the tree like all other guests, with the tag `cloud`.
-- Each **customer** has limits for servers, CPU cores, memory and disk. The
-  website sets them. The limits for **all customers together** are set in
-  the panel only.
-- New servers are unprivileged containers, made from the images you put on
-  offer. Virtual machines cannot be made this way yet. A guest that exists
-  already can be handed to a customer, who can then start and stop it, and
-  nothing more.
-- Every customer has **a network of their own** (`10.201.0.0/16` and the
-  following ones). Servers of one customer reach each other and the internet,
-  but no other customer, no other guest, not this host and not its LAN.
-- **Port 25 is closed** for servers that the website made: they cannot send mail
-  directly to the mail servers of others. Ports 465 and 587 are open. An
-  administrator can allow it for one server under Network, the website cannot.
-- **One server cannot use up the connections of the host.** By default it has
-  room for one sixteenth of them; an administrator can change that in the
-  settings of Timely Cloud. Both limits need the network of the customer, which
-  servers made with 1.1.0 do not have (`private_network` is `false`).
-- Every new server gets **a port for SSH** on this host, and customers can open
-  ten more. Behind a router, forward the range of ports to the host.
-- A new server or a bigger disk is refused when it does not fit on the storage:
-  what the disks of all guests there may still take is not free any more, and
-  5% of the storage, at least 2 GiB, stay free. In the panel an administrator
-  can still give out more.
-- Backups are stored next to the servers and do not count as disk of the
-  customer: up to three of their own and three nightly ones for each server.
-  They never take what is promised to the disks of servers. When it gets tight,
-  a backup is skipped, and the administrator gets a notification.
-
-Send the whole line that the panel shows, `Authorization:
-TimelyAPIToken=root!<name>=<secret>`, with every request to `/api/v1/cloud`.
-A key made with 1.1.0 or 1.1.1 becomes the token `root!timely-cloud` at the
-update: send it as `TimelyAPIToken=root!timely-cloud=<key>`.
-
-Answers have `data`, or `error` with a reason. `409` means that something else
-is being done with the server at the moment. A suspended customer can only be
-looked at, and their servers stopped.
-
-| Request | What it does |
-| --- | --- |
-| `GET /info` | Version, images on offer, `limits` of a new customer, `total`: the limits for all customers together, `disk_free_gb`: what the storage can still give to new servers, left out when that is not known, `public_host`, and `abilities`: what this host can do |
-| `GET /customers`, `GET /customers/{id}` | Customers with limits, usage and servers |
-| `POST /customers` | `{"id":"ann","name":"Ann","limits":{"servers":2,"cores":2,"memory_mb":2048,"disk_gb":20}}`; without `limits`, those of a new customer |
-| `PUT /customers/{id}`, `DELETE /customers/{id}` | Change `name`, `limits`, `suspended`; remove a customer without servers |
-| `POST /customers/{id}/servers` | `{"label":"web","image":"debian/trixie","cores":1,"memory_mb":512,"disk_gb":5,"password":"…","ssh_key":"…","request_id":"…"}` answers with a `job`. The same `request_id` makes no second server |
-| `GET /jobs/{job}` | `stage`, `done`, `error`, and the `log` of a script |
-
-These begin with `/customers/{id}/servers/{server}`:
-
-| Request | What it does |
-| --- | --- |
-| `GET` | Status, size, address, usage, `ssh`, `ssh_ready`: the setup of a new server is over, `ports`, `busy`, `suspended`, `port_25_open` |
-| `PUT` | `{"cores":2,"memory_mb":1024,"disk_gb":10}`; a disk only grows. Answers with `restart_needed` |
-| `DELETE` | Remove a stopped server with its disk, ports and backups |
-| `POST /start`, `/stop`, `/restart`, `/kill` | |
-| `POST /ports`, `DELETE /ports/{port}` | `{"port":8080,"protocol":"tcp","label":"web"}`; the host chooses the public port |
-| `POST /password` | `{"password":"…"}` for root, while the server runs |
-| `PUT /ssh-keys` | `{"keys":["…"]}` replaces the keys that came from the website |
-| `POST /reinstall` | `{"image":"…","password":"…","ssh_key":"…"}` answers with a `job`. If it fails, the old system stays |
-| `POST /setup` | `{"script":"…"}` runs it as root in the server, for up to 30 minutes, and answers with a `job` |
-| `GET /backups`, `POST /backups` | List; make one, which answers with a `job` |
-| `DELETE /backups/{backup}`, `POST /backups/{backup}/restore` | Restoring answers with a `job` |
-| `PUT /backups/nightly` | `{"on":true}`. When there is no room for one, it is skipped, and `backups_nightly_problem` of the server says `space` |
-| `PUT /suspended` | `{"on":true}` stops one server. Until `false`, it does not start with the host, and every request that would change or start it is refused; only `DELETE` works, unless the customer is suspended too. Nothing in it is lost. `409`: it is marked already and stops when you ask again |
-| `POST /console` | `{"ticket":"…"}` for one console, valid for 30 seconds |
-
-`GET /console?ticket=…` is a WebSocket and needs no key: binary frames are the
-terminal in both directions, and a text frame `{"cols":80,"rows":24}` sets its
-size.
 
 ## Building from source
 

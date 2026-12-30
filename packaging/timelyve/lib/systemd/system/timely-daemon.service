@@ -9,6 +9,7 @@ Wants=network-online.target
 Type=simple
 KillMode=process
 EnvironmentFile=-/etc/default/timely
+ExecStartPre=-/usr/lib/timelyve/remove-website
 ExecStart=/usr/bin/timely-daemon
 Restart=on-failure
 RestartSec=3

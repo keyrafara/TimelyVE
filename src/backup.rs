@@ -454,7 +454,7 @@ fn archive_integrity_ok(path: &Path, name: &str) -> Result<(), String> {
 /// integrity pass. The result is persisted to `<name>.verify.json`.
 /// Returns Err only when the backup does not exist; a corrupt archive
 /// is Ok(report) with `ok == false`.
-pub fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> {
+fn verify_backup_in_dir(dir: &Path, name: &str) -> Result<VerifyReport, String> {
     let clean = sanitize_filename(name)?;
     let path = dir.join(&clean);
     if !path.is_file() {
@@ -1857,7 +1857,7 @@ async fn restore_backup_from_path(
 
 /// For tar, which leaves all of this out otherwise: programs in a restored
 /// container would have lost their capabilities.
-pub(crate) const ATTRIBUTES: [&str; 4] = ["--acls", "--xattrs", "--xattrs-include=security.capability", "--xattrs-include=user.*"];
+const ATTRIBUTES: [&str; 4] = ["--acls", "--xattrs", "--xattrs-include=security.capability", "--xattrs-include=user.*"];
 
 fn ct_id_in(config: &str) -> Option<u32> {
     config.lines().find_map(|l| l.trim().strip_prefix("# timely-ctid:")?.trim().parse().ok())
@@ -2547,10 +2547,6 @@ pub fn build_lxc_config_from_pct(ct_name: &str, pct_conf: &str) -> String {
         cfg.push('\n');
     }
     crate::lxc::with_own_profile(&cfg, crate::lxc::has_lxc_apparmor_profile()).unwrap_or(cfg)
-}
-
-pub fn delete_backup(name: &str) -> Result<(), String> {
-    delete_backup_in(None, name)
 }
 
 pub fn delete_backup_in_dir(dir: &Path, name: &str) -> Result<(), String> {

@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230d";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230d";
+import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261230e";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20261230e";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -363,12 +363,6 @@ export async function handleGuestClick(e, ctx) {
     if (snapDel && (await uiConfirm("Delete Snapshot", `Delete snapshot ${snapDel.dataset.snapDel}?`))) {
       try { await api(`/vms/${state.scopeId}/snapshots/${encodeURIComponent(snapDel.dataset.snapDel)}`, "DELETE"); await refreshAll(); }
       catch (err) { state.error = err.message; renderMain(); }
-      return true;
-    }
-    const port25 = e.target.closest("[data-ct-port25]");
-    if (port25) {
-      try { await api("/cloud/port-25", "PUT", { id: state.scopeId, on: port25.dataset.ctPort25 === "1" }); await refreshAll(); }
-      catch (err) { flash(err.message, true); }
       return true;
     }
     const ctAct = e.target.closest("[data-ct-act]");

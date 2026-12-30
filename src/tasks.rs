@@ -130,10 +130,7 @@ impl TaskStore {
 
     pub async fn start(&self, action: &str, target: &str) -> String {
         let user = ACTING_USER.try_with(|u| u.borrow().clone()).unwrap_or_default();
-        self.start_as(action, target, if user.is_empty() { "root" } else { &user }).await
-    }
-
-    pub async fn start_as(&self, action: &str, target: &str, user: &str) -> String {
+        let user = if user.is_empty() { "root".to_string() } else { user };
         let now = now_secs();
         let host = fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
@@ -150,7 +147,7 @@ impl TaskStore {
             finished_at: None,
             output: String::new(),
             node: host,
-            user: user.to_string(),
+            user: user.clone(),
             pid: None,
         };
         if guard.len() >= 200 {

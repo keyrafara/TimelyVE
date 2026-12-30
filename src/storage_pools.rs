@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use crate::kvm::{sanitize_tag, DATA_ROOT};
 
@@ -174,85 +171,21 @@ pub fn require_mounted(storage_id: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Asks nothing of the storage itself, which may be a network mount without a
-/// server.
-pub fn kind_of(id: &str) -> Option<String> {
-    if id == "local" {
-        return Some("dir".into());
-    }
-    load_custom_pools().into_iter().find(|p| p.id == id).map(|p| p.kind)
-}
-
-/// Looks that did not come back yet, and since when.
-static LOOKS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
-
-/// What `look` finds, or `None` if it takes longer. A dead network mount holds
-/// it forever, so there is only one at a time for each `key`.
-pub fn in_time<T: Send + 'static>(key: &str, limit: Duration, look: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
-    let end = Instant::now() + limit;
-    loop {
-        {
-            let mut all = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
-            let all = all.get_or_insert_with(HashMap::new);
-            match all.get(key) {
-                None => {
-                    all.insert(key.to_string(), Instant::now());
-                    break;
-                }
-                Some(since) if since.elapsed() >= limit => return None,
-                Some(_) => {}
-            }
-        }
-        if Instant::now() >= end {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // Goes also when `look` panics or its thread cannot be started.
-    struct Looking(String);
-    impl Drop for Looking {
-        fn drop(&mut self) {
-            LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|all| all.remove(&self.0));
-        }
-    }
-    let (tell, told) = std::sync::mpsc::channel();
-    let looking = Looking(key.to_string());
-    let started = std::thread::Builder::new().spawn(move || {
-        let looking = looking;
-        let found = look();
-        drop(looking);
-        let _ = tell.send(found);
-    });
-    started.ok()?;
-    told.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten()
-}
-
 /// A storage that keeps its disks as files or datasets.
 #[derive(Debug, Clone)]
 pub struct FileRoot {
-    pub id: String,
     pub path: std::path::PathBuf,
     pub network: bool,
-    pub zfs: Option<String>,
 }
 
 /// Asks nothing of the storages themselves.
 pub fn file_roots() -> Vec<FileRoot> {
-    let mut all = vec![FileRoot { id: "local".into(), path: DATA_ROOT.into(), network: false, zfs: None }];
+    let mut all = vec![FileRoot { path: DATA_ROOT.into(), network: false }];
     all.extend(load_custom_pools().into_iter().filter_map(|p| {
         let path = pool_root_checked(Some(&p.id)).ok()?;
-        let zfs = (p.kind == "zfs").then(|| p.target.trim_matches('/').to_string()).filter(|t| !t.is_empty());
-        Some(FileRoot { network: is_shared_storage_kind(&p.kind), id: p.id, path, zfs })
+        Some(FileRoot { network: is_shared_storage_kind(&p.kind), path })
     }));
     all
-}
-
-/// The storage that a disk is on. An old container in a folder of its own gets
-/// its disk on `local`.
-pub fn root_of(disk: &str) -> Option<FileRoot> {
-    let all = file_roots();
-    let on = all.iter().filter(|r| r.path != Path::new("/") && Path::new(disk).starts_with(&r.path)).max_by_key(|r| r.path.as_os_str().len());
-    on.or(all.first()).cloned()
 }
 
 pub fn is_shared_storage_kind(kind: &str) -> bool {
@@ -1217,38 +1150,6 @@ mod tests {
         assert!(snapshot_is_gone("could not find any snapshots to destroy; check snapshot names."));
         assert!(!snapshot_is_gone("cannot destroy 'tank/vm@a': snapshot has dependent clones"));
         assert!(!snapshot_is_gone("cannot open 'tank/vm': dataset does not exist"));
-    }
-
-    #[test]
-    fn a_dead_storage_holds_nobody_up() {
-        let limit = Duration::from_millis(200);
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        let start = Instant::now();
-        assert_eq!(in_time("test-dead", limit, move || wait.recv().ok().map(|()| 1)), None);
-        assert!(start.elapsed() < Duration::from_secs(2));
-        // It is still held: the next one does not even begin to wait.
-        let start = Instant::now();
-        assert_eq!(in_time("test-dead", limit, || -> Option<u32> { panic!("a second look") }), None);
-        assert!(start.elapsed() < limit);
-        assert_eq!(in_time("test-other", limit, || Some(2)), Some(2));
-        // The server is back.
-        go.send(()).unwrap();
-        while LOOKS.lock().unwrap().as_ref().is_some_and(|all| all.contains_key("test-dead")) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(in_time("test-dead", limit, || Some(3)), Some(3));
-    }
-
-    #[test]
-    fn a_look_that_fails_does_not_block_the_next_one() {
-        assert_eq!(in_time("test-panic", Duration::from_secs(5), || -> Option<u32> { panic!("on purpose") }), None);
-        assert_eq!(in_time("test-panic", Duration::from_secs(5), || Some(1)), Some(1));
-    }
-
-    #[test]
-    fn several_may_look_at_once() {
-        let all: Vec<_> = (0..8).map(|_| std::thread::spawn(|| in_time("test-many", Duration::from_secs(5), || Some(1)))).collect();
-        assert!(all.into_iter().all(|t| t.join().unwrap().is_some()));
     }
 
     #[test]
