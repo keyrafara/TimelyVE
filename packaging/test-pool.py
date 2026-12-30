@@ -7,7 +7,8 @@ resource pools, and for each an API token with a permission for that pool only.
 IMAGE is a container image on the storage "local", and PASSWORD that of root.
 ADDRESS answers on port 25 as somebody on the internet, CLOSED as a computer in
 the network of this host. PORT is forwarded to a container of the first pool,
-which stays, so that it can be tried from outside.
+which stays, so that it can be tried from outside. With NO_SSH, for a machine
+where containers cannot install it, something else answers in place of SSH.
 """
 import base64, http.cookiejar, json, os, socket, ssl, subprocess, sys, time, urllib.error, urllib.request
 
@@ -107,6 +108,8 @@ for who, name in ((shop, "shop-web"), (shop, "shop-db"), (other, "other-web")):
 pools = {p["id"]: p for p in does("", None, "GET", "/resource-pools")}
 check(sorted(pools["shop"]["cts"]) == ["shop-db", "shop-web"] and pools["other"]["cts"] == ["other-web"], "each is in the pool of its token")
 where = {name: until(240, f"{name} has an address", lambda: own_address(name)) for name in ("shop-web", "shop-db", "other-web")}
+if os.environ.get("NO_SSH"):
+    for name in ("shop-web", "other-web"): subprocess.Popen(["lxc-attach", "-n", name, "--", "nc", "-lk", "-p", "22", "-e", "echo", "SSH-2.0"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 until(600, "SSH answers inside", lambda: reaches("shop-web", "127.0.0.1", 22))
 check(reaches("shop-db", where["shop-web"], 22), "guests of a private network reach each other")
 check(reaches("shop-web", address, 25), "and the internet")
@@ -119,7 +122,7 @@ check(not any(reaches("shop-web", *to) for to in ((closed, 25), (gateway, 22), (
 seen = [c["name"] for c in does("", shop, "GET", "/containers")]
 check(sorted(seen) == ["shop-db", "shop-web"], "the token sees its containers only")
 for path in ("config", "status", "snapshots"): refuses(f"{path} of another pool", shop, "GET", f"/containers/other-web/{path}")
-for path, body in (("stop", {}), ("destroy", {}), ("backup", {}), ("clone", {"name": "stolen"}), ("snapshots", {"name": "x"}), ("login", {"password": "second pass:2"}), ("console-ticket", {}), ("resize", {"size_gb": 2})):
+for path, body in (("stop", {}), ("destroy", {}), ("backup", {}), ("clone", {"name": "taken"}), ("snapshots", {"name": "x"}), ("login", {"password": "second pass:2"}), ("console-ticket", {}), ("resize", {"size_gb": 2})):
     refuses(f"{path} for another pool", shop, "POST", f"/containers/other-web/{path}", body)
 refuses("a change for another pool", shop, "PUT", "/containers/other-web", {"cores": 1})
 refuses("a container of the host", shop, "POST", "/containers/before/stop", {})
@@ -160,7 +163,7 @@ does("", shop, "POST", "/containers/shop-db/backup")
 def saved(): return next((b["name"] for b in does("", shop, "GET", "/backups") if "shop-db" in b["name"] and b.get("sha256")), None)
 backup = until(300, "a backup", saved)
 check(backup not in str(does("", other, "GET", "/backups")), "the other token does not see it")
-refuses("restore of a backup of another pool", other, "POST", f"/backups/{backup}/restore", {"target_name": "stolen"})
+refuses("restore of a backup of another pool", other, "POST", f"/backups/{backup}/restore", {"target_name": "taken"})
 refuses("removal of a backup of another pool", other, "DELETE", f"/backups/{backup}")
 does("", shop, "POST", f"/backups/{backup}/restore", {"target_name": "shop-back"})
 check("shop-back" in does("", shop, "GET", "/resource-pools/shop")["cts"], "it is restored into the pool")
