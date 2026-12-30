@@ -1034,19 +1034,74 @@ pub struct AuthStore {
 /// here when its login is over, so that it can still be signed out.
 type OpenConsoles = Arc<Mutex<HashMap<String, (Device, Arc<tokio::sync::Notify>)>>>;
 
-/// Says when the device of a console is signed out by somebody.
+/// Says when the device of a console is signed out by somebody, or the API token
+/// that asked for it can no longer do so.
 pub struct SignedOut {
     id: String,
     ended: Arc<tokio::sync::Notify>,
     consoles: OpenConsoles,
+    token: Option<TokenConsole>,
+}
+
+struct TokenConsole {
+    id: String,
+    /// As it is stored. One with the same name later is another token.
+    secret: String,
+    allowed: Box<dyn Fn(&SessionInfo) -> bool + Send + Sync>,
 }
 
 impl SignedOut {
-    /// Never ends without a device, or when its time is over: who works in a
-    /// console may finish.
-    pub async fn wait(&self) {
-        self.ended.notified().await;
+    /// For somebody who came with an API token: `allowed` is asked again while
+    /// the console is open.
+    pub fn follow(mut self, info: &SessionInfo, allowed: impl Fn(&SessionInfo) -> bool + Send + Sync + 'static) -> Self {
+        if let Some(id) = &info.token_id {
+            let secret = load_tokens().into_iter().find(|t| t.id == *id).map(|t| t.secret).unwrap_or_default();
+            self.token = Some(TokenConsole { id: id.clone(), secret, allowed: Box::new(allowed) });
+        }
+        self
     }
+
+    /// Whether the token was removed, is over or has lost the permission.
+    pub fn is_over(&self) -> bool {
+        self.token.as_ref().is_some_and(|t| !t.goes_on(&load_tokens(), &load_users(), unix_now()))
+    }
+
+    /// Never ends without a device or a token, or when the time of the device is
+    /// over: who works in a console may finish.
+    pub async fn wait(&self) {
+        let mut ended = std::pin::pin!(self.ended.notified());
+        if self.token.is_none() {
+            return ended.await;
+        }
+        while !self.is_over() {
+            tokio::select! {
+                _ = &mut ended => return,
+                _ = tokio::time::sleep(TOKEN_CHECK) => {}
+            }
+        }
+    }
+}
+
+const TOKEN_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl TokenConsole {
+    fn goes_on(&self, tokens: &[ApiTokenRecord], users: &[UserRecord], now: u64) -> bool {
+        let token = tokens.iter().find(|t| t.id == self.id && t.secret == self.secret);
+        token.and_then(|t| session_of(t, users, now)).is_some_and(|info| (self.allowed)(&info))
+    }
+}
+
+/// What a token can do now. Nothing when it is over or its user is not enabled.
+fn session_of(t: &ApiTokenRecord, users: &[UserRecord], now: u64) -> Option<SessionInfo> {
+    let role = match t.user.as_str() {
+        "root" => "Administrator".to_string(),
+        user => users.iter().find(|u| u.enabled && u.username == user)?.role.clone(),
+    };
+    if t.expires_at.is_some_and(|exp| exp > 0 && now > exp) {
+        return None;
+    }
+    let user = SessionInfo { username: t.user.clone(), role, ..Default::default() };
+    Some(token_session(user, &t.id, &t.role, t.privsep, t.own_permissions, t.expires_at.unwrap_or(0)))
 }
 
 impl Drop for SignedOut {
@@ -1509,7 +1564,7 @@ impl AuthStore {
     /// For a console. Comes before the check who asks: a device that is signed
     /// out in between is then refused, or its console ends.
     pub async fn watch(&self, token: Option<&str>) -> SignedOut {
-        let watch = SignedOut { id: random_hex(8), ended: Arc::default(), consoles: self.consoles.clone() };
+        let watch = SignedOut { id: random_hex(8), ended: Arc::default(), consoles: self.consoles.clone(), token: None };
         if let Some(token) = token {
             // Held until it is noted, so that no sign-out comes in between.
             let devices = self.devices.read().await;
@@ -1549,27 +1604,9 @@ impl AuthStore {
             }
         }
         if let Some((id, secret)) = extract_api_token(auth_header) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let users = load_users();
-            for t in load_tokens() {
-                if t.id == id && verify_secret_or_hash(&secret, &t.secret) {
-                    let user_role = if t.user == "root" {
-                        Some("Administrator".to_string())
-                    } else {
-                        users.iter().find(|u| u.enabled && u.username == t.user).map(|u| u.role.clone())
-                    };
-                    let Some(user_role) = user_role else {
-                        continue;
-                    };
-                    if let Some(exp) = t.expires_at {
-                        if exp > 0 && now > exp {
-                            continue;
-                        }
-                    }
-                    let user = SessionInfo { username: t.user, role: user_role, ..Default::default() };
-                    return Some(token_session(user, &t.id, &t.role, t.privsep, t.own_permissions, t.expires_at.unwrap_or(0)));
-                }
-            }
+            let its = load_tokens().into_iter().filter(|t| t.id == id && verify_secret_or_hash(&secret, &t.secret));
+            return its.into_iter().find_map(|t| session_of(&t, &users, unix_now()));
         }
         None
     }
@@ -2315,6 +2352,24 @@ mod tests {
         fs::write(&log, "broken\n").unwrap();
         assert!(newest_audit(&log, 3).len() == 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_console_ends_with_the_token_that_asked_for_it() {
+        let token: ApiTokenRecord = serde_json::from_str(r#"{"id":"ann!ci","user":"ann","token_name":"ci","role":"PVEAdmin","secret":"$sha256$y","created_at":7,"expires_at":90}"#).unwrap();
+        let ann = UserRecord { username: "ann".into(), password: String::new(), role: "PVEAdmin".into(), enabled: true, comment: String::new(), totp_secret: None, recovery_codes: Vec::new() };
+        let console = |role: &'static str| TokenConsole { id: "ann!ci".into(), secret: "$sha256$y".into(), allowed: Box::new(move |i| i.role == role) };
+        let open = console("PVEAdmin");
+        let users = std::slice::from_ref(&ann);
+        assert!(open.goes_on(std::slice::from_ref(&token), users, 90));
+        assert!(!open.goes_on(std::slice::from_ref(&token), users, 91), "over");
+        assert!(!open.goes_on(&[], users, 90), "removed");
+        assert!(!open.goes_on(&[ApiTokenRecord { secret: "$sha256$z".into(), ..token.clone() }], users, 90), "made again");
+        assert!(!open.goes_on(&[ApiTokenRecord { role: "PVEAuditor".into(), ..token.clone() }], users, 90), "another role");
+        for user in [UserRecord { enabled: false, ..ann.clone() }, UserRecord { role: "PVEAuditor".into(), ..ann.clone() }] {
+            assert!(!open.goes_on(std::slice::from_ref(&token), &[user], 90));
+        }
+        assert!(!console("Administrator").goes_on(&[token], users, 90));
     }
 
     #[test]
