@@ -794,6 +794,13 @@ dialog.modal::backdrop { background: color-mix(in srgb, #000 55%, transparent); 
 .device > svg { color: var(--text-muted); }
 .device-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 800; }
 .device-meta { color: var(--text-muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* --- Roles and resource pools --- */
+.choices { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px 12px; margin: 0 0 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 14px; }
+.choices legend { font-size: 0.84rem; font-weight: 700; color: var(--text-muted); padding: 0 4px; }
+.choices .check-row { min-width: 0; overflow-wrap: anywhere; }
+.field-row.limits > .field-group { flex-basis: 140px; min-width: 0; }
+.pool-use { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; min-width: 150px; font-variant-numeric: tabular-nums; }
+.pool-use .bar { flex: 1 0 100%; height: 5px; margin: 2px 0 6px; }
 /* --- The list of the API --- */
 .api-route + .api-route { border-top: 1px solid var(--border); }
 .api-line {
