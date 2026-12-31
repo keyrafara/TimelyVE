@@ -278,10 +278,12 @@ update() {
   LIMIT=600 on "python3 -I /root/test-vm.py before '$PASSWORD'" || fail "the VMs of $from"
 
   if dpkg --compare-versions "$from" lt 1.5.0; then website_on; fi
-  # A watchdog that the panel resets, and that nobody may forget in the update.
-  local boot updated
+  # A watchdog that the panel resets, and that nobody may forget in the update. Since
+  # 1.5.0 a host without a cluster has none.
+  local boot updated dog=
+  if dpkg --compare-versions "$from" lt 1.5.0; then dog=1; fi
   on '. ./helpers; login >/dev/null; api PUT /ha/watchdog "{\"softdog_enabled\":true}"' > /dev/null || fail "the watchdog is switched on"
-  until_ok 60 "the watchdog of the host runs" on 'grep -q "^active" /sys/class/watchdog/watchdog0/state'
+  [ -z "$dog" ] || until_ok 60 "the watchdog of the host runs" on 'grep -q "^active" /sys/class/watchdog/watchdog0/state'
   boot="$(on 'cat /proc/sys/kernel/random/boot_id')"
   LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
   ok "update to $to"
@@ -318,7 +320,8 @@ update() {
     check "only root reads the devices that are signed in" on '[ "$(stat -c "%a %U" /etc/timely/sessions.json)" = "600 root" ]'
   fi
   [ $((SECONDS - updated)) -gt 150 ] || sleep $((151 - SECONDS + updated))
-  check "the watchdog did not restart the host after the update" on "[ \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$boot' ] && grep -q '^inactive' /sys/class/watchdog/watchdog0/state"
+  check "the host did not restart after the update" on "[ \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$boot' ]"
+  [ -z "$dog" ] || check "and its watchdog is off" on "grep -q '^inactive' /sys/class/watchdog/watchdog0/state"
   LIMIT=600 on '. ./helpers; login >/dev/null; make gone && api POST "/containers/gone/destroy?force=1" "{}"' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container is removed"; }
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5

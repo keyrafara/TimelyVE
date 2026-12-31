@@ -189,6 +189,8 @@ enum Does {
     Return,
     /// To another chain, and whether it comes back.
     Go(String, bool),
+    /// Goes back to the chain before for some packets.
+    MayReturn,
     /// Only for some packets, or something else.
     Other,
 }
@@ -211,42 +213,49 @@ struct Chain {
 
 type Chains = BTreeMap<String, Chain>;
 
-#[derive(Debug, PartialEq)]
-enum End {
-    /// The chain, and the place of the line that refuses; behind the last one it
-    /// is the policy.
-    Refused(String, usize),
-    Passed,
-    Through,
-}
+/// A chain and the place of the line that refuses; behind the last one it is the policy.
+type Place = (String, usize);
 
-/// Follows a packet that no rule of the administrator speaks of.
-fn follow(chains: &Chains, name: &str, depth: usize) -> End {
-    let Some(chain) = chains.get(name).filter(|_| depth < 16) else { return End::Through };
+/// Follows packets that no rule of the administrator speaks of. There can be more
+/// than one place where they are refused, when a chain sends some of them back:
+/// ufw has one like that. Says whether some come out at the end of the chain.
+fn follow(chains: &Chains, name: &str, depth: usize, out: &mut Vec<Place>) -> bool {
+    let Some(chain) = chains.get(name).filter(|_| depth < 16) else { return true };
+    let mut some = false;
     for (i, line) in chain.lines.iter().enumerate().filter(|(_, l)| l.name.is_none()) {
         match &line.does {
-            Does::Refuse => return End::Refused(name.into(), i),
-            Does::Accept => return End::Passed,
-            Does::Return => return End::Through,
+            Does::Refuse => {
+                if !out.contains(&(name.into(), i)) {
+                    out.push((name.into(), i));
+                }
+                return some;
+            }
+            Does::Accept => return some,
+            Does::Return => return true,
+            Does::MayReturn => some = true,
             // `docker` puts the rules there.
-            Does::Go(to, _) if to == DOCKER => return End::Passed,
-            Does::Go(to, back) => match follow(chains, to, depth + 1) {
-                End::Through if *back => {}
-                end => return end,
-            },
+            Does::Go(to, _) if to == DOCKER => return some,
+            Does::Go(to, back) => {
+                let come_back = follow(chains, to, depth + 1, out);
+                if !(come_back && *back) {
+                    return come_back || some;
+                }
+            }
             Does::Other => {}
         }
     }
-    End::Through
+    true
 }
 
-/// Where the chain refuses what nobody speaks of.
-fn refusal(chains: &Chains, hook: &str) -> Option<(String, usize)> {
-    match follow(chains, hook, 0) {
-        End::Refused(chain, i) => Some((chain, i)),
-        End::Through => chains.get(hook).filter(|c| c.drops).map(|c| (hook.to_string(), c.lines.len())),
-        End::Passed => None,
+/// Where packets that enter this chain first are refused, if nobody speaks of them.
+fn refusals(chains: &Chains, hook: &str) -> Vec<Place> {
+    let mut out = Vec::new();
+    if follow(chains, hook, 0, &mut out) {
+        out.extend(chains.get(hook).filter(|c| c.drops).map(|c| (hook.to_string(), c.lines.len())));
     }
+    // ufw sends DHCP and others here, only to keep them out of its log.
+    follow(chains, &format!("ufw-skip-to-policy-{}", hook.to_lowercase()), 0, &mut out);
+    out
 }
 
 /// What is missing before the refusal, and which of our rules are not right:
@@ -256,12 +265,13 @@ fn compare(chains: &Chains, wants: &[(String, Vec<String>)]) -> (Vec<(String, us
     let mut good: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut missing = Vec::new();
     for (hook, names) in wants {
-        let Some((chain, place)) = refusal(chains, hook) else { continue };
-        for name in names {
-            let found = chains[&chain].lines.iter().take(place).position(|l| l.name.as_ref() == Some(name));
-            match found {
-                Some(i) => { good.insert((chain.clone(), i)); }
-                None => missing.push((chain.clone(), place, name.clone())),
+        for (chain, place) in refusals(chains, hook) {
+            for name in names {
+                let found = chains[&chain].lines.iter().take(place).position(|l| l.name.as_ref() == Some(name));
+                match found {
+                    Some(i) => { good.insert((chain.clone(), i)); }
+                    None => missing.push((chain.clone(), place, name.clone())),
+                }
             }
         }
     }
@@ -320,6 +330,7 @@ fn from_iptables(rules: &str) -> Chains {
                     ("-j", "REJECT" | "DROP") => Does::Refuse,
                     ("-j", "ACCEPT") if !rest.contains(&"-p") => Does::Accept,
                     ("-j", "RETURN") if !rest.contains(&"-p") => Does::Return,
+                    _ if rest.windows(2).any(|w| w == ["-j", "RETURN"]) => Does::MayReturn,
                     ("-j", chain) if !rest.contains(&"-p") => Does::Go(chain.into(), true),
                     ("-g", chain) if !rest.contains(&"-p") => Does::Go(chain.into(), false),
                     _ => Does::Other,
@@ -359,30 +370,31 @@ fn keep_iptables(program: &str, behind: &Behind) -> bool {
     let wants: Vec<(&str, Vec<Pass>)> = HOOKS.iter().map(|h| (*h, wanted(h, behind))).collect();
     let names: Vec<(String, Vec<String>)> = wants.iter().map(|(h, p)| (h.to_string(), p.iter().map(|p| p.name.clone()).collect())).collect();
     let (missing, wrong) = compare(&from_iptables(&rules), &names);
-    for (chain, handle) in wrong.iter().filter(|(c, _)| c != DOCKER) {
+    for (_, handle) in wrong.iter().filter(|(c, _)| c != DOCKER) {
         let words = words(handle);
         let args: Vec<&str> = std::iter::once("-D").chain(words.iter().map(String::as_str)).collect();
         iptables(program, &args);
-        let _ = chain;
     }
     if missing.is_empty() {
         return true;
     }
-    let mut let_in = Vec::new();
+    let mut let_in = BTreeSet::new();
     for (hook, passes) in &wants {
-        for pass in passes.iter().filter(|p| missing.iter().any(|m| m.2 == p.name)) {
-            // The places have moved with every change.
-            let Some((chain, place)) = refusal(&from_iptables(&rules), hook) else { break };
-            let (place, args) = ((place + 1).to_string(), pass.iptables());
-            let args: Vec<&str> = ["-I", &chain, &place].into_iter().chain(args.iter().map(String::as_str)).collect();
-            if iptables(program, &args).is_some() {
-                let_in.push(pass.name.trim_start_matches(MARK));
+        for pass in passes {
+            for (chain, ..) in missing.iter().filter(|m| m.2 == pass.name) {
+                // The places have moved with every change.
+                let Some((_, place)) = refusals(&from_iptables(&rules), hook).into_iter().find(|p| p.0 == *chain) else { continue };
+                let (place, args) = ((place + 1).to_string(), pass.iptables());
+                let args: Vec<&str> = ["-I", chain, &place].into_iter().chain(args.iter().map(String::as_str)).collect();
+                if iptables(program, &args).is_some() {
+                    let_in.insert(pass.name.trim_start_matches(MARK));
+                }
+                rules = iptables(program, &["-S"]).unwrap_or(rules);
             }
-            rules = iptables(program, &["-S"]).unwrap_or(rules);
         }
     }
     if !let_in.is_empty() {
-        println!("The firewall of this host refuses what it does not know. Before that, these may pass: {}", let_in.join(", "));
+        println!("The firewall of this host refuses what it does not know. Before that, these may pass: {}", let_in.into_iter().collect::<Vec<_>>().join(", "));
     }
     true
 }
@@ -424,6 +436,7 @@ fn from_nft(table: &Value) -> Chains {
             [e] if e.get("return").is_some() => Does::Return,
             [e] if e.get("jump").is_some() => Does::Go(e["jump"]["target"].as_str().unwrap_or("").into(), true),
             [e] if e.get("goto").is_some() => Does::Go(e["goto"]["target"].as_str().unwrap_or("").into(), false),
+            [.., e] if e.get("return").is_some() => Does::MayReturn,
             _ => Does::Other,
         };
         let name = rule["comment"].as_str().filter(|c| c.starts_with(MARK)).map(String::from);
@@ -440,25 +453,33 @@ fn keep_table(family: &str, table: &str, hooks: &[(String, String)], behind: &Be
     let names: Vec<(String, Vec<String>)> = wants.iter().map(|(c, p)| (c.clone(), p.iter().map(|p| p.name.clone()).collect())).collect();
     let (missing, wrong) = compare(&chains, &names);
     let parts: BTreeMap<&String, usize> = wants.iter().flat_map(|w| &w.1).map(|p| (&p.name, p.nft().len())).collect();
-    let count = |name: &String| chains.values().flat_map(|c| &c.lines).filter(|l| l.name.as_ref() == Some(name)).count();
-    let placed = |name: &String| parts.get(name).is_some_and(|n| *n == count(name)) && !missing.iter().any(|m| m.2 == *name);
+    // All rules of this name before the refusal in this chain, and no others there.
+    let placed = |chain: &String, name: &String| {
+        let there = chains[chain].lines.iter().filter(|l| l.name.as_ref() == Some(name)).count();
+        parts.get(name) == Some(&there) && !missing.iter().any(|m| m.0 == *chain && m.2 == *name)
+    };
+    // `compare` knows one rule of a name; the others are right if it is.
+    let kept: BTreeSet<(&String, &String)> = chains.iter().flat_map(|(c, chain)| chain.lines.iter().map(move |l| (c, l)))
+        .filter(|(c, l)| l.name.is_some() && !wrong.contains(&((*c).clone(), l.handle.clone())))
+        .filter_map(|(c, l)| Some((c, l.name.as_ref()?))).filter(|(c, n)| placed(c, n)).collect();
     let mut change = String::new();
     for (chain, line) in chains.iter().flat_map(|(c, chain)| chain.lines.iter().map(move |l| (c, l))) {
-        if line.name.as_ref().is_some_and(|n| !placed(n)) || (line.name.is_some() && wrong.contains(&(chain.clone(), line.handle.clone())) && !line.name.as_ref().is_some_and(placed)) {
+        if line.name.as_ref().is_some_and(|n| !kept.contains(&(chain, n))) {
             change += &format!("delete rule {family} {table} {chain} handle {}\n", line.handle);
         }
     }
-    let mut let_in = Vec::new();
+    let mut let_in = BTreeSet::new();
     for (entry, passes) in &wants {
-        let Some((chain, place)) = refusal(&chains, entry) else { continue };
-        for pass in passes.iter().filter(|p| !placed(&p.name)) {
-            for rule in pass.nft() {
-                change += &match chains[&chain].lines.get(place) {
-                    Some(before) => format!("insert rule {family} {table} {chain} handle {} {rule}\n", before.handle),
-                    None => format!("add rule {family} {table} {chain} {rule}\n"),
-                };
+        for (chain, place) in refusals(&chains, entry) {
+            for pass in passes.iter().filter(|p| !kept.contains(&(&chain, &p.name))) {
+                for rule in pass.nft() {
+                    change += &match chains[&chain].lines.get(place) {
+                        Some(before) => format!("insert rule {family} {table} {chain} handle {} {rule}\n", before.handle),
+                        None => format!("add rule {family} {table} {chain} {rule}\n"),
+                    };
+                }
+                let_in.insert(pass.name.trim_start_matches(MARK));
             }
-            let_in.push(pass.name.trim_start_matches(MARK));
         }
     }
     if change.is_empty() {
@@ -467,7 +488,7 @@ fn keep_table(family: &str, table: &str, hooks: &[(String, String)], behind: &Be
     // All of it or nothing.
     crate::network::load_nft(&change)?;
     if !let_in.is_empty() {
-        println!("The table {family} {table} of this host refuses what it does not know. Before that, these may pass: {}", let_in.join(", "));
+        println!("The table {family} {table} of this host refuses what it does not know. Before that, these may pass: {}", let_in.into_iter().collect::<Vec<_>>().join(", "));
     }
     Ok(())
 }
@@ -521,8 +542,8 @@ mod tests {
             lines.remove(at);
         }
         for hook in HOOKS {
-            for pass in wanted(hook, &behind()).iter().filter(|p| missing.iter().any(|m| m.2 == p.name)) {
-                let Some((chain, place)) = refusal(&from_iptables(&lines.join("\n")), hook) else { break };
+            for (pass, m) in wanted(hook, &behind()).iter().flat_map(|p| missing.iter().filter(|m| m.2 == p.name).map(|m| (p.clone(), m))) {
+                let Some((chain, place)) = refusals(&from_iptables(&lines.join("\n")), hook).into_iter().find(|p| p.0 == m.0) else { continue };
                 let of: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with(&format!("-A {chain} "))).collect();
                 let at = of.get(place).copied().unwrap_or_else(|| of.last().map_or(lines.len(), |l| l + 1));
                 lines.insert(at, format!("-A {chain} {}", pass.iptables().iter().map(|w| if w.contains('>') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" ")));
@@ -590,7 +611,14 @@ mod tests {
         assert!(mine[0].contains("192.0.2.7") && mine[1].contains(MARK) && mine[3].contains("-p udp -j REJECT") && mine.len() == 5, "{now}");
         assert_eq!(after(&now), now);
         // Chains that lead to each other end somewhere.
-        assert_eq!(refusal(&from_iptables("-P INPUT ACCEPT\n-N a\n-N b\n-A INPUT -j a\n-A a -j b\n-A b -j a"), "INPUT"), None);
+        assert!(refusals(&from_iptables("-P INPUT ACCEPT\n-N a\n-N b\n-A INPUT -j a\n-A a -j b\n-A b -j a"), "INPUT").is_empty());
+        // Some packets come back from a chain that refuses the others.
+        let twice = "-P INPUT DROP\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n-N local\n-A INPUT -j local\n-A local -m addrtype --dst-type BROADCAST -j RETURN\n-A local -m limit --limit 3/min -j LOG\n-A local -j DROP";
+        assert_eq!(refusals(&from_iptables(twice), "INPUT"), [("local".to_string(), 2), ("INPUT".to_string(), 1)]);
+        let now = after(twice);
+        assert_eq!((now.matches(">host:dhcp").count(), after(&now)), (2, now.clone()), "{now}");
+        let skips = format!("{twice}\n-N ufw-skip-to-policy-input\n-A ufw-skip-to-policy-input -j DROP\n-A INPUT -p udp -m udp --dport 67 -j ufw-skip-to-policy-input");
+        assert_eq!(after(&skips).matches(">host:dhcp").count(), 3);
     }
 
     #[test]
@@ -623,7 +651,7 @@ mod tests {
         ] });
         assert_eq!(filters(&table).into_iter().collect::<Vec<_>>(), [(("inet".to_string(), "filter".to_string()), vec![("input".to_string(), "INPUT".to_string()), ("forward".to_string(), "FORWARD".to_string())])]);
         let chains = from_nft(&table);
-        assert_eq!((refusal(&chains, "input"), refusal(&chains, "forward")), (Some(("input".into(), 1)), Some(("forward".into(), 0))));
+        assert_eq!((refusals(&chains, "input"), refusals(&chains, "forward")), (vec![("input".to_string(), 1)], vec![("forward".to_string(), 0)]));
         assert_eq!(chains["forward"].lines[0].handle, "7");
     }
 }
