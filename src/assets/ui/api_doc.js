@@ -1,5 +1,5 @@
 // Datacenter → API: every route with what it needs and takes.
-import { $, api, esc, state } from "./core.js?v=20261231c";
+import { $, api, esc, state } from "./core.js?v=20261231d";
 
 const open = new Set();
 let words = "";

@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261231c";
-import { renderContextNav } from "./tree.js?v=20261231c";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261231d";
+import { renderContextNav } from "./tree.js?v=20261231d";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -628,7 +628,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           desired_state: String(fd.get("desired_state") || "started"),
           max_relocate: Number(fd.get("max_relocate") || 1),
         });
-        flash("HA resource policy saved."); await refreshAll();
+        e.target.reset(); flash("HA resource policy saved."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }
@@ -878,7 +878,7 @@ export async function handleDcSubmit(e, formId, ctx) {
           keep_yearly: Number(fd.get("keep_yearly") || 0),
           enabled: true,
         });
-        flash("Backup schedule created."); await refreshAll();
+        e.target.reset(); flash("Backup schedule created."); await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }
       return true;
     }

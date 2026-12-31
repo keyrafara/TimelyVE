@@ -1661,7 +1661,7 @@ body.popout-mode #main-toolbar { display: none !important; }
   .net-table th:nth-child(7), .net-table td:nth-child(7) { width: 28%; }
   /* the address cell wraps rather than ellipsing: the whole IPv4/IPv6 string
      stays readable and copyable at 390px */
-  .net-table td:nth-child(5) code { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; }
+  .net-table td:nth-child(3) code, .net-table td:nth-child(5) code { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; }
 
   /* Tasks dock: columns squeeze with ellipsis (Message folded away) */
   .dock-body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
