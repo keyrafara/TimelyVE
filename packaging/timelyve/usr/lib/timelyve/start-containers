@@ -1,0 +1,32 @@
+#!/bin/sh
+# What lxc.service does when the host starts: containers that start by themselves
+# are started by LXC, whatever state the panel is in. In a cluster it leaves out
+# those that may belong to another node by now: with high availability, or on their
+# way to another node. timely-guests and timely-ha ask first, and start them.
+lxc=/usr/libexec/lxc/lxc-containers
+data=/var/lib/timely
+
+nodes="$(tr -d ' \n\t' 2>/dev/null < $data/cluster.json | grep -o '"endpoint":' | wc -l)"
+ha="$(tr -d ' \n\t' 2>/dev/null < $data/ha.json)"
+if [ "$nodes" -lt 2 ] || { [ "${ha:-[]}" = "[]" ] && ! ls $data/moving/ct-* >/dev/null 2>&1; }; then
+  exec "$lxc" start
+fi
+
+LXC_AUTO=true
+BOOTGROUPS="onboot,"
+OPTIONS=
+[ ! -r /etc/default/lxc ] || . /etc/default/lxc
+[ "$LXC_AUTO" = true ] || exit 0
+
+# In the order of LXC, each with the seconds to wait after it.
+lxc-autostart -L $OPTIONS ${BOOTGROUPS:+-g "$BOOTGROUPS"} | while read -r name delay; do
+  id="$(sed -n 's/^# timely-ctid: *\([0-9][0-9]*\).*/\1/p' "/var/lib/lxc/$name/config" | head -n1)"
+  case "$ha" in
+    *"\"ct_name\":\"$name\""* | *"\"vmid\":${id:-none}"[,}]*) continue ;;
+  esac
+  [ ! -e "$data/moving/ct-$name.json" ] && [ ! -e "$data/moving/ct-$name.arriving" ] || continue
+  [ "$(lxc-info -n "$name" -sH 2>/dev/null)" = STOPPED ] || continue
+  lxc-start -n "$name" -d </dev/null || echo "$name did not start" >&2
+  [ "${delay:-0}" -le 0 ] 2>/dev/null || sleep "$delay"
+done
+exit 0
