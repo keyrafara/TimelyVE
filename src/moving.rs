@@ -168,7 +168,9 @@ pub async fn settle() {
             // The node it came from could not say that it is here.
             let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
             let id = name.strip_prefix("vm-").and_then(|n| n.parse::<u32>().ok());
-            if id.is_some_and(|id| crate::kvm::list_vms().unwrap_or_default().iter().any(|v| v.config.id == id && v.status == "running")) {
+            let Some(id) = id.filter(|id| crate::kvm::read_running_pid(*id).is_some()) else { continue };
+            // While it is still coming it waits, and has to be known for that.
+            if crate::kvm::qmp_status(id).await.is_ok_and(|state| state != "inmigrate") {
                 let _ = fs::remove_file(&path);
             }
             continue;
@@ -189,11 +191,15 @@ pub async fn settle() {
 async fn settle_one(note: &Note) -> Result<(), String> {
     let guest = note.guest();
     let runs = match &guest {
-        GuestRef::Vm(id) => format!("kill -0 $(cat /run/timely/vm-{id}.pid 2>/dev/null) 2>/dev/null"),
-        GuestRef::Ct(name, _) => format!("lxc-info -n {name} -sH 2>/dev/null | grep -qv STOPPED"),
+        // An earlier version cannot say more than that there is a process.
+        GuestRef::Vm(id) => format!(
+            "if kill -0 $(cat /run/timely/vm-{id}.pid 2>/dev/null) 2>/dev/null; then \
+             case \"$(timely vm state {id} 2>&1)\" in inmigrate) echo waiting;; *QMP*|*timed*|'') echo unknown;; *) echo runs;; esac; fi"
+        ),
+        GuestRef::Ct(name, _) => format!("if lxc-info -n {name} -sH 2>/dev/null | grep -qv STOPPED; then echo runs; fi"),
     };
     let mark = arriving(&guest);
-    let ask = format!("cat '{}' 2>/dev/null || echo; cat /proc/sys/kernel/random/boot_id; if {runs}; then echo runs; fi", mark.display());
+    let ask = format!("cat '{}' 2>/dev/null || echo; cat /proc/sys/kernel/random/boot_id; {runs}", mark.display());
     let answer = ssh_quiet(&note.host, &ask).await.map_err(|e| format!("that node does not answer ({e})"))?;
     let lines: Vec<&str> = answer.lines().map(str::trim).collect();
     let boot = lines.iter().find(|l| l.len() == 36).copied().unwrap_or("");
@@ -203,6 +209,9 @@ async fn settle_one(note: &Note) -> Result<(), String> {
         GuestRef::Ct(name, _) => crate::lxc::is_ct_running_live(name),
     };
     let runs = lines.last() == Some(&"runs");
+    if lines.last() == Some(&"unknown") {
+        return Err("that node cannot say at the moment whether it runs there".into());
+    }
     let done = Move(note.clone());
     match outcome(note.stage, waits, boot != note.boot, runs) {
         Outcome::Stays => {

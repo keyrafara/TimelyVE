@@ -3631,7 +3631,7 @@ pub async fn wait_vm_exit(id: u32, timeout: std::time::Duration) -> bool {
 
 /// Whether the vCPUs are executing right now, asked from QEMU itself.
 #[cfg(unix)]
-async fn qmp_status(id: u32) -> Result<String, String> {
+pub async fn qmp_status(id: u32) -> Result<String, String> {
     let mut reader = qmp_connect_handshake(id).await?;
     reader.get_mut().write_all(b"{\"execute\":\"query-status\"}\n").await.map_err(|e| e.to_string())?;
     let _ = reader.get_mut().flush().await;
