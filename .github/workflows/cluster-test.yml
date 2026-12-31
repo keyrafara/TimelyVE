@@ -2,8 +2,8 @@ name: Test a cluster
 
 # Three hosts in one cluster and a fourth machine with their storage: joining,
 # guests that move, replication, and high availability when a host loses its power
-# or its network. Only when this test itself changes, or by hand, because it takes
-# long. It changes nothing in the repository.
+# or its network. Only when this test or the rules of high availability change, or by
+# hand, because it takes long. It changes nothing in the repository.
 
 on:
   workflow_dispatch:
@@ -13,6 +13,10 @@ on:
       - packaging/test-cluster.sh
       - packaging/test-cluster.py
       - packaging/test-realms.py
+      - packaging/timelyve/usr/lib/timelyve/start-containers
+      - src/lease.rs
+      - src/ha.rs
+      - src/moving.rs
       - .github/workflows/cluster-test.yml
 
 permissions:
