@@ -297,7 +297,7 @@ END
   fi
   [ $((SECONDS - updated)) -gt 150 ] || sleep $((151 - SECONDS + updated))
   check "the watchdog did not restart the host after the update" on "[ \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$boot' ] && grep -q '^inactive' /sys/class/watchdog/watchdog0/state"
-  LIMIT=600 on '. ./helpers; login >/dev/null; make gone && api POST /containers/gone/destroy "{}"' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container is removed"; }
+  LIMIT=600 on '. ./helpers; login >/dev/null; make gone && api POST "/containers/gone/destroy?force=1" "{}"' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container is removed"; }
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
