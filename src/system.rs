@@ -977,6 +977,20 @@ pub async fn run_alert_watchdog() {
         }
     }
 
+    for vm in list_vms().unwrap_or_default().iter().map(|v| &v.config) {
+        let volumes = std::iter::once(&vm.volume_uri).chain(vm.extra_disk_meta.iter().map(|m| &m.volume_uri));
+        for volume in volumes.filter(|v| crate::storage_pools::is_in_memory(std::path::Path::new(v))) {
+            let _ = dispatch_alert(
+                "disk-in-memory",
+                "error",
+                &format!("disk-in-memory:{volume}"),
+                "The disk of a VM is only in memory",
+                &format!("{volume}, a disk of VM {} on {host}, is a file in memory and not a volume of its storage. It is lost when the host stops. Do not restart the host; move the disk to the storage 'local' now.", vm.id),
+            )
+            .await;
+        }
+    }
+
     if cfg.alert_disk_full {
         let t = collect_telemetry();
         if t.disk_total_bytes > 0 {

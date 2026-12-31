@@ -1900,7 +1900,7 @@ pub fn move_vm_disk_idx_offline(
     let vol_name = format!("vm-{id}-disk-{disk_idx}");
     let new_vol_uri = if let Some(uri) = crate::storage_pools::provision_block_volume(&dst_pool, &vol_name, disk_gb.max(1))? {
         let out = Command::new("qemu-img")
-            .args(["convert", "-f", src_fmt, "-O", "raw", &src_str, &uri])
+            .args(["convert", "-n", "-f", src_fmt, "-O", "raw", &src_str, &uri])
             .output()
             .map_err(|e| format!("qemu-img convert failed: {e}"))?;
         if !out.status.success() {
@@ -4481,7 +4481,7 @@ pub fn clone_vm_full_opts(
             return Err("Linked clones are not supported on block storage pools".into());
         }
         let out = Command::new("qemu-img")
-            .args(["convert", "-O", "raw", &src_input, &vol_uri])
+            .args(["convert", "-n", "-O", "raw", &src_input, &vol_uri])
             .output()
             .map_err(|e| format!("qemu-img convert to block volume failed: {e}"))?;
         if !out.status.success() {
@@ -4524,7 +4524,7 @@ pub fn clone_vm_full_opts(
             let src_ext_fmt = if src_blk.is_some() { "raw" } else { "qcow2" };
             if let Ok(Some(vol_uri)) = crate::storage_pools::provision_block_volume(&ed_dst_st, &format!("vm-{new_id}-disk-{}", idx + 1), *sz_gb) {
                 let c_out = Command::new("qemu-img")
-                    .args(["convert", "-f", src_ext_fmt, "-O", "raw", &src_ext_in, &vol_uri])
+                    .args(["convert", "-n", "-f", src_ext_fmt, "-O", "raw", &src_ext_in, &vol_uri])
                     .output()
                     .map_err(|e| format!("clone extra disk {} failed: {e}", idx + 1))?;
                 if !c_out.status.success() {
@@ -4855,7 +4855,7 @@ pub fn import_vm_disk(id: u32, source_path: &str) -> Result<VmConfig, String> {
     let idx = cfg.extra_disks.len() + 1;
     let vol_uri = if let Some(uri) = crate::storage_pools::provision_block_volume(&cfg.storage, &format!("vm-{id}-disk-{idx}"), size_gb)? {
         let out = Command::new("qemu-img")
-            .args(["convert", "-O", "raw", src, &uri])
+            .args(["convert", "-n", "-O", "raw", src, &uri])
             .output()
             .map_err(|e| format!("qemu-img convert failed: {e}"))?;
         if !out.status.success() {

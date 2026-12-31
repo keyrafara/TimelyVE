@@ -994,7 +994,57 @@ pub(crate) fn is_block_storage(id: &str) -> bool {
     load_custom_pools().iter().any(|p| p.id == id && !matches!(p.kind.as_str(), "dir" | "nfs" | "cifs" | "cephfs"))
 }
 
+/// Make a volume for a disk, or nothing on a storage for files. When this
+/// returns, its device can be written to.
 pub fn provision_block_volume(storage_id: &str, vol_name: &str, size_gb: u64) -> Result<Option<String>, String> {
+    let made = make_block_volume(storage_id, vol_name, size_gb)?;
+    if let Some(uri) = made.as_deref().filter(|u| u.starts_with("/dev/")) {
+        if let Err(e) = wait_for_device(Path::new(uri), std::time::Duration::from_secs(30)) {
+            destroy_block_volume(uri);
+            return Err(e);
+        }
+    }
+    Ok(made)
+}
+
+/// The device of a new volume appears a moment after it was made. Whoever
+/// writes to its name before that makes a file in `/dev`, which is memory.
+fn wait_for_device(device: &Path, longest: std::time::Duration) -> Result<(), String> {
+    let began = std::time::Instant::now();
+    loop {
+        if is_block_device(device) {
+            return Ok(());
+        }
+        if is_in_memory(device) {
+            return Err(format!("{} is a file and not a volume", device.display()));
+        }
+        if began.elapsed() > longest {
+            return Err(format!("The device {} did not appear", device.display()));
+        }
+        let _ = Command::new("udevadm").args(["settle", "--timeout=5"]).status();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn is_block_device(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        fs::metadata(path).is_ok_and(|m| m.file_type().is_block_device())
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
+}
+
+/// A disk that was written before its device was there; versions before 1.5.0
+/// did not wait for it. It is lost when the host stops.
+pub fn is_in_memory(volume: &Path) -> bool {
+    volume.starts_with("/dev") && fs::metadata(volume).is_ok_and(|m| m.is_file())
+}
+
+fn make_block_volume(storage_id: &str, vol_name: &str, size_gb: u64) -> Result<Option<String>, String> {
     let Some(pool) = load_custom_pools().into_iter().find(|p| p.id == storage_id) else {
         return Ok(None);
     };
@@ -1050,6 +1100,9 @@ pub fn provision_block_volume(storage_id: &str, vol_name: &str, size_gb: u64) ->
 }
 
 pub fn destroy_block_volume(volume_uri: &str) {
+    if parse_block_volume_uri(volume_uri).is_ok() && is_in_memory(Path::new(volume_uri)) {
+        let _ = fs::remove_file(volume_uri);
+    }
     match parse_block_volume_uri(volume_uri) {
         Ok(BlockVolumeRef::Zfs(ds)) => {
             let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
@@ -1140,6 +1193,19 @@ pub fn block_volume_snapshot(volume_uri: &str, snap: &str, action: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_is_only_used_when_its_device_is_there() {
+        let soon = std::time::Duration::from_millis(150);
+        assert!(wait_for_device(Path::new("/dev/zvol/none/vm-1-disk-0"), soon).unwrap_err().contains("did not appear"));
+        // A file with its name must not be taken for it.
+        let file = Path::new("/dev/shm").join(format!("timely-test-{}", std::process::id()));
+        if fs::write(&file, "x").is_ok() {
+            assert!(is_in_memory(&file) && wait_for_device(&file, soon).unwrap_err().contains("not a volume"));
+            let _ = fs::remove_file(&file);
+        }
+        assert!(!is_in_memory(Path::new("/etc/hostname")) && !is_in_memory(Path::new("/dev/null")));
+    }
 
     #[test]
     fn an_unknown_zfs_level_does_not_become_a_pool_without_redundancy() {
