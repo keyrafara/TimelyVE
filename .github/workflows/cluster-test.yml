@@ -17,6 +17,7 @@ on:
       - src/lease.rs
       - src/ha.rs
       - src/moving.rs
+      - src/state.rs
       - .github/workflows/cluster-test.yml
 
 permissions:

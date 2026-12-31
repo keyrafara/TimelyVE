@@ -13,6 +13,7 @@ on:
       - src/speed.rs
       - src/incremental.rs
       - src/restore_test.rs
+      - src/state.rs
       - .github/workflows/backup-test.yml
 
 permissions:
