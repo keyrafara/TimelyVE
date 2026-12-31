@@ -1,21 +1,21 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261231d";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261231d";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261231d";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261231d";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261231d";
-import { renderVmView } from "./ui/views_vm.js?v=20261231d";
-import { renderCtView } from "./ui/views_ct.js?v=20261231d";
-import { renderStorageView } from "./ui/views_storage.js?v=20261231d";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261231d";
-import { bindWizards } from "./ui/wizards.js?v=20261231d";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261231d";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261231d";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261231d";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261231d";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20261231d";
-import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20261231d";
-import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261231d";
-import { initComponents } from "./ui/components.js?v=20261231d";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20270101a";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20270101a";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20270101a";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20270101a";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20270101a";
+import { renderVmView } from "./ui/views_vm.js?v=20270101a";
+import { renderCtView } from "./ui/views_ct.js?v=20270101a";
+import { renderStorageView } from "./ui/views_storage.js?v=20270101a";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20270101a";
+import { bindWizards } from "./ui/wizards.js?v=20270101a";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20270101a";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20270101a";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20270101a";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20270101a";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20270101a";
+import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20270101a";
+import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20270101a";
+import { initComponents } from "./ui/components.js?v=20270101a";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -691,7 +691,9 @@ function renderAll(silent = false) {
   const activeTag = document.activeElement?.tagName;
   const focusedInMain = $("#main-content")?.contains(document.activeElement)
     && (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA");
-  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || state.sending || focusedInMain || hasActiveConsole()))) {
+  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || state.sending || focusedInMain || hasActiveConsole()
+    // A list that was opened while this was on its way belongs to a field of now.
+    || document.querySelector(".kf-select-list")))) {
     renderMain();
   }
 }
