@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.5.0-informational.svg" alt="Version 1.5.0">
+  <img src="https://img.shields.io/badge/version-1.5.1-informational.svg" alt="Version 1.5.1">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -149,6 +149,17 @@ Cloud VPS hosts (Oracle, Azure, GCP, and similar) work well; open the
 forwarded port range in the provider firewall/security group as well, or
 guests stay unreachable from outside.
 
+A host may have a firewall of its own that refuses what it does not know, as
+the images of Oracle Cloud do. Where guests are behind the host (private
+networks, NAT, `vmbr1`, simple networks of the SDN), the panel then lets
+through DHCP, DNS and ping for them, their way out, and their public ports:
+right before the refusal, in no file, and again within seconds when the
+firewall is loaded anew. This works for iptables, ufw and tables of nftables.
+It does not where only one program may change a table, as firewalld does by
+default, or where a rule refuses something these guests need by name; the log
+of `timely-daemon` names a table that cannot be changed. Do not save the
+running rules into a file (`netfilter-persistent save`), or these come along.
+
 ## Architecture
 
 TimelyVE is a small set of Rust daemons supervised by systemd. The web UI
@@ -218,7 +229,7 @@ Panel data, guests, credentials, certificates, and NAT rules are
 preserved across upgrades. Guests keep running, and are not restarted.
 
 A host that made servers for the customers of a website (Timely Cloud, up to
-1.4.0) is not updated to 1.5.0: that part is gone. `apt` says so and changes
+1.4.0) is not updated to 1.5.0 or newer: that part is gone. `apt` says so and changes
 nothing.
 
 ### From `timely-cloud` 1.0.6 to 1.0.9

@@ -3,7 +3,30 @@
 set -e
 # Links to scripts that left with the package.
 find /usr/bin -maxdepth 1 -xtype l -lname '/usr/lib/timelyve/*' -delete || true
+
+# What the panel put into a firewall of the administrator, in front of its refusal.
+take_rules_away() {
+  for iptables in iptables-nft iptables-legacy iptables ip6tables; do
+    command -v "$iptables" >/dev/null || continue
+    [ "$iptables" != iptables-legacy ] || grep -qx filter /proc/net/ip_tables_names 2>/dev/null || continue
+    "$iptables" -S 2>/dev/null | sed -n '/ "*timely-net:/s/^-A /-D /p' | while read -r rule; do
+      printf '%s\n' "$rule" | xargs "$iptables" -w 5 || true
+    done
+  done
+  command -v nft >/dev/null || return 0
+  nft -a list ruleset 2>/dev/null | awk '
+    $1 == "table" { table = $2 " " $3 }
+    $1 == "chain" { chain = $2 }
+    / comment "timely-net:/ && $(NF - 1) == "handle" { print "delete rule", table, chain, "handle", $NF }' | while read -r rule; do
+    # shellcheck disable=SC2086
+    nft $rule 2>/dev/null || true
+  done
+}
+
 if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
+  # Or it would put them back.
+  systemctl stop timely-daemon timely-proxy || true
   systemctl daemon-reload || true
 fi
+[ "$1" != remove ] || take_rules_away
 exit 0
