@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261230m";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261230m";
-import { renderPools, renderRoles } from "./access.js?v=20261230m";
-import { renderApiDoc } from "./api_doc.js?v=20261230m";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261231a";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261231a";
+import { renderPools, renderRoles } from "./access.js?v=20261231a";
+import { renderApiDoc } from "./api_doc.js?v=20261231a";
 
 /// Whether backups can be restored and started, tried on a schedule.
 function restoreTests() {
@@ -52,7 +52,7 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>Speed limit (MB/s, 0 = none)</label><input name="speed_limit_mbps" type="number" min="0" max="100000" value="${o.speed_limit_mbps || 0}" style="width:94px;" /></div>
           <button type="submit" class="btn-primary">Save Options</button>
         </form>
-        <p class="helper-text">The speed limit is for each backup, restore, replication and move of a guest on this host. Two at the same time have it each. A single job can have a lower one.</p>
+        <p class="helper-text">The speed limit is for each backup, restore, replication and move of a guest, on every node of a cluster. Two at the same time have it each. A single job can have a lower one.</p>
         <div class="table-wrap" style="margin-top:12px;"><table class="kv-table"><tbody>
           <tr><td>Console / Keyboard / Language</td><td><code>${esc(o.console)}</code> · <code>${esc(o.keyboard)}</code> · <code>${esc(o.language)}</code></td></tr>
           <tr><td>Migration</td><td><code>${esc(o.migration_type)}</code>${o.migration_network ? ` via <code>${esc(o.migration_network)}</code>` : " (default cluster network)"}</td></tr>

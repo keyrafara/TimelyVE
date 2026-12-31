@@ -86,7 +86,7 @@ Nobody has tried these for real, or not since they were written. Say so when you
 change them, and take a result as news:
 
 - clusters and high availability on real hardware; in virtual machines they are tried
-- RBD and iSCSI storage, ZFS, LVM-thin and RAID on real disks, a network storage
+- Ceph, RBD and iSCSI storage, ZFS, LVM-thin and RAID on real disks, a network storage
   that disappears
 - an update while virtual machines run, and passing real devices to them
 - certificates from the real Let's Encrypt, and sign-in with Active Directory

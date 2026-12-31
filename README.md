@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.5.0-informational.svg" alt="Version 1.4.0">
+  <img src="https://img.shields.io/badge/version-1.5.0-informational.svg" alt="Version 1.5.0">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -62,13 +62,13 @@ the host sits behind a shared public IPv4 address.
 | **Containers** | Unprivileged LXC containers with one-click templates, first-boot SSH provisioning, staged create flow (Creating → Provisioning → Starting → Running) |
 | **NAT Gateway** | Per-guest port forwarding on a shared public IPv4, one-click **full port pack** (SSH, common app/database ports, Minecraft Java & Bedrock), collision-safe random port allocation, CGNAT detection with clear in-panel warnings |
 | **Guest networking** | Isolated guest bridge (`vmbr1`) with DHCP and NAT IPv4: guests on it are blocked from the host, the LAN, and link-local/CGNAT ranges (DNS excepted, which the host answers on the bridge). Created on new Debian installs unless a `vmbr1` already exists; TimelyVE stays off a bridge that another DHCP server serves. Guests bridged to `vmbr0` join the LAN directly, including its IPv6 |
-| **Backups** | Scheduled backups with SHA-256 verification, retention policies, restore with checksum validation and identity regeneration, failure/overdue alerting, incremental backups of VMs that store only what changed, speed limits for the host and for single jobs, and restore tests that start a backup as a temporary guest without a network (off by default) |
-| **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, and repeated failed logins — via webhook, Gotify, or SMTP, with deduplication and delivery history |
-| **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP/AD realms, RBAC with roles of your own, API tokens |
+| **Backups** | Scheduled backups with SHA-256 verification, retention policies, restore with checksum validation and identity regeneration, failure/overdue alerting, incremental backups of VMs that store only what changed, speed limits for all jobs and for single ones, and restore tests that start a backup as a temporary guest without a network (off by default) |
+| **Failure notifications** | Alarms for failed or overdue backups, disk pressure, stopped core services, stopped autostart guests, repeated failed logins, sign-ins with a new device, and backups that fail their restore test — via webhook, Gotify, or SMTP, with deduplication and delivery history |
+| **Authentication** | Argon2id password hashing, **WebAuthn/FIDO2** and **TOTP** two-step login, LDAP, Active Directory and OpenID Connect realms, RBAC with roles of your own, API tokens |
 | **Resource pools** | Permissions for one pool, for users and API tokens; limits for CPU, RAM and disk, storages and networks per pool, and private networks that reach only the internet |
 | **Console** | Real PTY web shell for node and containers, selection copy on desktop and mobile, light/dark design system, fully responsive layout |
-| **Storage & NAS** | Directory, NFS, CIFS, ZFS, and LVM-thin pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
-| **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync |
+| **Storage & NAS** | Directory, NFS, CIFS, ZFS, LVM-thin, and Ceph (RBD, CephFS) pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
+| **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync; moving guests between nodes, running VMs as well; ZFS replication; and high availability with majority votes and a watchdog, for three nodes or more with a common storage |
 | **API** | REST API under `/api/v1`, with a page in the panel that lists every route, its parameters and the privilege it needs, one-time console tickets, and an asynchronous create-job API with honest provisioning stages |
 | **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
@@ -162,7 +162,7 @@ Browser ──HTTPS :8006──▶ timely-proxy ──▶ timely-daemon ──�
                             │               ├─▶ NAT gateway (nftables/iptables)
                             │               └─▶ backups · notifications
                             ├─▶ timely-statd   (metrics & status)
-                            ├─▶ timely-ha      (watchdogs & failure alarms)
+                            ├─▶ timely-ha      (high availability, schedules & alarms)
                             └─▶ timely-guests  (guest lifecycle)
 ```
 
@@ -171,7 +171,7 @@ Browser ──HTTPS :8006──▶ timely-proxy ──▶ timely-daemon ──�
 | `timely-proxy` | HTTPS entry point on port 8006, serves the embedded panel UI, proxies API and console traffic |
 | `timely-daemon` | Core API and orchestration: guests, storage, networking, backups, users |
 | `timely-statd` | Host and guest metrics collection |
-| `timely-ha` | Watchdogs: overdue backups, disk pressure, service and guest health, login-failure alarms |
+| `timely-ha` | High availability, scheduled backups, restore tests and replication, and alarms: overdue backups, disk pressure, service and guest health |
 | `timely-guests` | Guest lifecycle management |
 | `timely` | Administration CLI |
 | `timely-installer` | Offline TUI installer used by the ISO |
@@ -215,7 +215,11 @@ sudo apt install ./timelyve_<new-version>_amd64.deb
 ```
 
 Panel data, guests, credentials, certificates, and NAT rules are
-preserved across upgrades.
+preserved across upgrades. Guests keep running, and are not restarted.
+
+A host that made servers for the customers of a website (Timely Cloud, up to
+1.4.0) is not updated to 1.5.0: that part is gone. `apt` says so and changes
+nothing.
 
 ### From `timely-cloud` 1.0.6 to 1.0.9
 
@@ -273,22 +277,25 @@ again.
 - New containers enable root SSH password login with the wizard password
   for convenience. Switch to key-based login for anything long-lived.
 - Backups are checksum-verified; still keep an off-host copy of anything
-  you cannot afford to lose.
+  you cannot afford to lose. Incremental ones need the folder `.incremental`
+  beside them; copy the whole folder of the backups.
 - Report security issues privately to the maintainer instead of opening
   a public issue with exploit details.
 
 ## Roadmap
 
-- Live end-to-end verification of WebAuthn/TOTP, SPICE, ESXi import, and
-  PBS jobs on production hosts
+- Live end-to-end verification of SPICE, ESXi import, and PBS jobs on
+  production hosts, and of clusters and high availability on real hardware
+  (in virtual machines they are tested)
 - Persistent guest identity across restore/clone in more edge cases
 - Disk image import improvements
-- Residual hardening: per-guest locking, honest create cancellation,
-  console ownership for VM serial sessions
+- Residual hardening: honest create cancellation, console ownership for VM
+  serial sessions
 - ARM64 build once a target host is available
 
-Deliberately out of scope: dedicated backup-server appliances, Ceph
-clusters, SAN/multipath, and enterprise support repositories. TimelyVE
+Deliberately out of scope: dedicated backup-server appliances,
+SAN/multipath, and enterprise support repositories. Ceph can be set up and
+used from the panel, but nobody has tried it for real yet. TimelyVE
 stays a personal-cloud panel, not a datacenter suite.
 
 ## Credits

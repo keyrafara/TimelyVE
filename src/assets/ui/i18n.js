@@ -567,7 +567,7 @@ const WORDS = {
   "MB/s for this job, 0 for that of the host.": "MB/s untuk pekerjaan ini, 0 untuk batas milik host.",
   "MB/s, 0 for that of the host.": "MB/s, 0 untuk batas milik host.",
   "Speed limit (MB/s, 0 = none)": "Batas kecepatan (MB/s, 0 = tanpa)",
-  "The speed limit is for each backup, restore, replication and move of a guest on this host. Two at the same time have it each. A single job can have a lower one.": "Batas kecepatan berlaku untuk setiap cadangan, pemulihan, replikasi, dan pemindahan tamu di host ini. Dua pekerjaan bersamaan mendapat batas ini masing-masing. Satu pekerjaan bisa diberi batas yang lebih rendah.",
+  "The speed limit is for each backup, restore, replication and move of a guest, on every node of a cluster. Two at the same time have it each. A single job can have a lower one.": "Batas kecepatan berlaku untuk setiap cadangan, pemulihan, replikasi, dan pemindahan tamu, di setiap node klaster. Dua pekerjaan bersamaan mendapat batas ini masing-masing. Satu pekerjaan bisa diberi batas yang lebih rendah.",
   "CA Cert Path (opt.)": "Jalur Sertifikat CA (ops.)",
   "Role without a permission": "Peran tanpa izin khusus",
   "Under Permissions / ACLs and in groups, people of a realm are written as": "Di Izin / ACL dan di grup, orang dari sebuah realm ditulis sebagai",
