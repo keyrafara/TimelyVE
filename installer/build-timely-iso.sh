@@ -7,6 +7,8 @@
 set -euo pipefail
 # shellcheck source=installer/image-secrets.sh
 . "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
+# shellcheck source=installer/image-mounts.sh
+. "$(dirname "$(readlink -f "$0")")/image-mounts.sh"
 
 VERSION="${1:-1.5.0}"
 DEB_PATH="${2:-build/timelyve_${VERSION}_amd64.deb}"
@@ -29,15 +31,8 @@ BASE_ROOT="${WORK_DIR}/base-rootfs"
 LIVE_ROOT="${WORK_DIR}/live-rootfs"
 
 cleanup() {
-  for root in "$BASE_ROOT" "$LIVE_ROOT"; do
-    for m in dev/shm dev/pts dev/null dev/zero dev/full dev/random dev/urandom dev/tty dev/console dev proc sys run; do
-      umount -lf "${root}/${m}" 2>/dev/null || true
-    done
-    umount -lf "$root" 2>/dev/null || true
-  done
-  # Device nodes / lazy-unmounted bind mounts can stay busy on CI runners;
-  # cleanup failure must never fail an otherwise successful ISO build.
-  rm -rf "$WORK_DIR" 2>/dev/null || true
+  # What cannot be unmounted is left there, with a message.
+  remove_root "$WORK_DIR" || true
 }
 # Preserve the build's own exit status; cleanup is best-effort only.
 trap 'rc=$?; cleanup || true; exit "$rc"' EXIT
@@ -78,10 +73,7 @@ mount_chroot() {
 umount_chroot() {
   local root="$1"
   rm -f "${root}/usr/sbin/policy-rc.d"
-  for m in dev/shm dev/pts dev/null dev/zero dev/full dev/random dev/urandom dev/tty dev/console dev proc sys run; do
-    umount -lf "${root}/${m}" 2>/dev/null || true
-  done
-  umount -lf "$root" 2>/dev/null || true
+  unmount_below "$root"
 }
 
 seed_apt() {
@@ -115,6 +107,8 @@ mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/a
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie main contrib non-free non-free-firmware" \
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware"
+# mmdebstrap can leave /sys mounted there.
+unmount_below "$BASE_ROOT"
 seed_apt "$BASE_ROOT"
 echo "timelyve" > "${BASE_ROOT}/etc/hostname"
 cat > "${BASE_ROOT}/etc/hosts" <<'EOF'
@@ -190,9 +184,11 @@ scrub_image_secrets "$BASE_ROOT"
 # Not in /live: the live system stacks every image in there, and the one that
 # is last in the alphabet would hide the installer.
 mkdir -p "${ISO_ROOT}/timelyve"
+unmount_below "$BASE_ROOT"
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/timelyve/base.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_host "${ISO_ROOT}/timelyve/base.squashfs"
 assert_image_has_no_secrets "${ISO_ROOT}/timelyve/base.squashfs"
-rm -rf "$BASE_ROOT" || true
+remove_root "$BASE_ROOT"
 
 echo "=== [3/4] Bootstrapping live installer environment ==="
 mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/archives" --variant=minbase \
@@ -202,6 +198,8 @@ mmdebstrap --arch=amd64 --aptopt="Dir::Cache::Archives=$HOME/.cache/timely-apt/a
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie main contrib non-free non-free-firmware" \
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware" \
   "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware"
+# mmdebstrap can leave /sys mounted there.
+unmount_below "$LIVE_ROOT"
 seed_apt "$LIVE_ROOT"
 echo "timely-installer" > "${LIVE_ROOT}/etc/hostname"
 mount_chroot "$LIVE_ROOT"
@@ -246,9 +244,11 @@ rm -f "${LIVE_ROOT}/etc/resolv.conf" "${LIVE_ROOT}/etc/apt/apt.conf.d/99build-pr
 cp "${LIVE_ROOT}"/boot/vmlinuz-* "${ISO_ROOT}/live/vmlinuz"
 cp "${LIVE_ROOT}"/boot/initrd.img-* "${ISO_ROOT}/live/initrd.img"
 scrub_image_secrets "$LIVE_ROOT"
+unmount_below "$LIVE_ROOT"
 mksquashfs "$LIVE_ROOT" "${ISO_ROOT}/live/filesystem.squashfs" -comp zstd -b 1M -noappend -quiet
+assert_image_has_no_host "${ISO_ROOT}/live/filesystem.squashfs"
 assert_image_has_no_secrets "${ISO_ROOT}/live/filesystem.squashfs"
-rm -rf "$LIVE_ROOT" || true
+remove_root "$LIVE_ROOT"
 
 echo "=== [4/4] Building hybrid BIOS+UEFI ISO ==="
 cat > "${ISO_ROOT}/boot/grub/grub.cfg" <<EOF

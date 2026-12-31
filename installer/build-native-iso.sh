@@ -2,6 +2,8 @@
 set -euo pipefail
 # shellcheck source=installer/image-secrets.sh
 . "$(dirname "$(readlink -f "$0")")/image-secrets.sh"
+# shellcheck source=installer/image-mounts.sh
+. "$(dirname "$(readlink -f "$0")")/image-mounts.sh"
 
 # TimelyVE Native Offline SquashFS ISO Builder (100% Proxmox-free, Debian 13 + KVM/QEMU + LXC + Rust)
 VERSION="${1:-0.2.0}"
@@ -20,13 +22,8 @@ BASE_ROOT="${WORK_DIR}/base-rootfs"
 LIVE_ROOT="${WORK_DIR}/live-rootfs"
 
 cleanup() {
-  for root in "$BASE_ROOT" "$LIVE_ROOT"; do
-    for m in dev/shm dev/pts dev proc sys run; do
-      umount -lf "${root}/${m}" 2>/dev/null || true
-    done
-    umount -lf "$root" 2>/dev/null || true
-  done
-  rm -rf "$WORK_DIR"
+  # What cannot be unmounted is left there, with a message.
+  remove_root "$WORK_DIR" || true
 }
 trap cleanup EXIT
 
@@ -57,10 +54,7 @@ EOF
 umount_chroot() {
   local root="$1"
   rm -f "${root}/usr/sbin/policy-rc.d"
-  for m in dev/shm dev/pts dev proc sys run; do
-    umount -lf "${root}/${m}" 2>/dev/null || true
-  done
-  umount -lf "$root" 2>/dev/null || true
+  unmount_below "$root"
 }
 
 if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
@@ -123,9 +117,11 @@ scrub_image_secrets "$BASE_ROOT"
 # Not in /live: the live system stacks every image in there, and the one that
 # is last in the alphabet would hide the installer.
 mkdir -p "${ISO_ROOT}/timelyve"
+unmount_below "$BASE_ROOT"
 mksquashfs "$BASE_ROOT" "${ISO_ROOT}/timelyve/base.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_host "${ISO_ROOT}/timelyve/base.squashfs"
 assert_image_has_no_secrets "${ISO_ROOT}/timelyve/base.squashfs"
-rm -rf "$BASE_ROOT"
+remove_root "$BASE_ROOT"
 
 echo "=== [3/4] Bootstrapping Live Installer Environment (Graphical GUI Installer) ==="
 debootstrap --arch=amd64 trixie "$LIVE_ROOT" http://deb.debian.org/debian
@@ -201,9 +197,11 @@ cp "${LIVE_ROOT}"/boot/vmlinuz-* "${ISO_ROOT}/live/vmlinuz"
 cp "${LIVE_ROOT}"/boot/initrd.img-* "${ISO_ROOT}/live/initrd.img"
 
 scrub_image_secrets "$LIVE_ROOT"
+unmount_below "$LIVE_ROOT"
 mksquashfs "$LIVE_ROOT" "${ISO_ROOT}/live/filesystem.squashfs" -comp zstd -b 1M -noappend
+assert_image_has_no_host "${ISO_ROOT}/live/filesystem.squashfs"
 assert_image_has_no_secrets "${ISO_ROOT}/live/filesystem.squashfs"
-rm -rf "$LIVE_ROOT"
+remove_root "$LIVE_ROOT"
 
 echo "=== [4/4] Building Hybrid BIOS+UEFI Bootable ISO ==="
 cat <<'EOF' > "${ISO_ROOT}/boot/grub/grub.cfg"
