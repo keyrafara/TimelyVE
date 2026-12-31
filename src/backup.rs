@@ -1902,7 +1902,7 @@ async fn place_restored_image(
     };
     provisioned.push(uri.clone());
     let conv = tokio::process::Command::new("qemu-img")
-        .arg("convert")
+        .args(["convert", "-n"])
         .args(crate::speed::now().qemu_img())
         .args(["-f", "qcow2", "-O", "raw"])
         .arg(image)
