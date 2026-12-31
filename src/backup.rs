@@ -3820,6 +3820,7 @@ fn parse_vma_qemu_conf(vmid: u32, filename: &str, conf: &str, disk_bytes: u64) -
         extra_disk_meta: Vec::new(),
         hookscript: String::new(),
         share_tag: None,
+        hardware: crate::kvm::HARDWARE,
         hibernate_snapshot: None,
         pending_orig: None,
     }
