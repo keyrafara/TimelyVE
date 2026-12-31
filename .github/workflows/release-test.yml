@@ -24,6 +24,7 @@ on:
       - packaging/test-login.py
       - packaging/test-disks.sh
       - packaging/test-pool.py
+      - packaging/test-vm.py
       - .github/workflows/release-test.yml
 
 permissions:
