@@ -76,6 +76,8 @@ timelyve (${VERSION}) trixie; urgency=medium
     One that hibernates, or has snapshots with RAM, keeps its hardware until then.
   * A template for notifications without a place for the title or the message no
     longer hides what happened.
+  * A guest that was removed does not come back when the host loses its power a
+    moment later.
   * Two backups of a guest in the same second no longer get the same name.
   * A backup or move of a large virtual disk is no longer given up after ten minutes
     while it still makes progress, all disks of a running VM are copied as of the

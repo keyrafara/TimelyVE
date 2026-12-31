@@ -4068,6 +4068,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
     }
     if action == "destroy" {
+        crate::state::keep_removed("/var/lib/lxc");
         crate::ct_volumes::forget(&clean);
         crate::moving::forget(&GuestRef::Ct(clean.clone(), None));
         // Auto-delete the guest's managed port-forward package.

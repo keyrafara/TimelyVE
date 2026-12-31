@@ -3762,6 +3762,10 @@ pub fn stop_vm(id: u32, force: bool) -> Result<(), String> {
 
 pub fn delete_vm(id: u32) -> Result<(), String> {
     remove_vm(id)?;
+    // It must not start with the host any more, whatever happens now.
+    if let Some(settings) = vm_config_path(id).parent() {
+        crate::state::keep_removed(settings);
+    }
     crate::moving::forget(&GuestRef::Vm(id));
     Ok(())
 }
