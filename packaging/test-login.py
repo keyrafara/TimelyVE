@@ -12,6 +12,8 @@ key, a code of an app and a recovery key, under every address the panel has.
                                  signed in, and one signs out the other
   test-login.py asked STATE      with a password that was entered long ago: the
                                  terminal of the host asks for it again
+  test-login.py form STATE       what is chosen in a form stays when the page is
+                                 drawn again, and a saved form is empty
 
 test-release.sh calls it around an update. The security key is the virtual one
 of Chrome. WEB_PORT is the port of the panel here, PASSWORD the one of root.
@@ -371,7 +373,47 @@ def asked(browser, state):
         check("the right one opens the terminal", v.connected())
 
 
-STEPS = {"before": before, "after": after, "new": new, "stay": stay, "stayed": stayed, "asked": asked}
+def form(browser, state):
+    with Visit(browser, "domain") as v:
+        v.password("root", PASSWORD)
+        v.came_in("root")
+        page = v.page
+        page.click('.pve-tree-pane [data-scope="datacenter"]')
+        page.click('.ctx-item[data-tab="backup"]')
+        page.wait_for_selector("#sched-form", state="visible")
+        value = lambda name: page.eval_on_selector(f'#sched-form [name="{name}"]', "e => e.value")
+        first = {n: value(n) for n in ("target_type", "interval_hours", "keep_last", "compression")}
+
+        def drawn_again():
+            """The panel does that by itself every few seconds."""
+            page.evaluate("document.querySelector('#sched-form').dataset.old = 1")
+            return v.until(lambda: page.locator("#sched-form:not([data-old])").count() == 1, 40)
+
+        def choose(name, text, wait=False):
+            page.click(f'#sched-form .kf-select:has([name="{name}"]) .kf-select-btn')
+            if wait:
+                page.wait_for_timeout(9000)
+            page.click(f'.kf-select-list .kf-select-item span:text-is("{text}")')
+
+        choose("target_type", "CT")
+        page.fill('#sched-form [name="keep_last"]', "7")
+        page.click("#main-content h2 >> nth=0")
+        check("the page is drawn again", drawn_again())
+        check("what was chosen in the form is still there", (value("target_type"), value("keep_last")) == ("ct", "7") and page.is_visible("#sched-ct-wrap") and not page.is_visible("#sched-vm-wrap"))
+        choose("compression", "gzip", wait=True)
+        page.click("#main-content h2 >> nth=0")
+        check("and what is chosen in a list that was open for a while", value("compression") == "gzip" and drawn_again() and value("compression") == "gzip")
+        count = lambda: len(v.fetch("GET", "/schedules")["body"]["data"])
+        there = count()
+        page.click('#sched-form button[type="submit"]')
+        check("the schedule is saved", v.until(lambda: count() == there + 1))
+        check("and the form is empty again", v.until(lambda: {n: value(n) for n in first} == first) and drawn_again() and {n: value(n) for n in first} == first)
+        made = max(v.fetch("GET", "/schedules")["body"]["data"], key=lambda s: s["id"])
+        check("as it was chosen", (made["target_type"], made["keep_last"], made["compression"]) == ("ct", 7, "gzip"))
+        v.fetch("DELETE", f"/schedules/{made['id']}")
+
+
+STEPS = {"before": before, "after": after, "new": new, "stay": stay, "stayed": stayed, "asked": asked, "form": form}
 
 
 def main():
