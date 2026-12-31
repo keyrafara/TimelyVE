@@ -423,4 +423,5 @@ if wanted("incremental"):
     for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
     check(not packs(), "nothing is left")
 
+check(not does("", "GET", "/vms") and not glob.glob("/var/lib/timely/vms/*.json"), "no VM of the tests is left")
 print("Everything passed")

@@ -297,10 +297,12 @@ END
   fi
   [ $((SECONDS - updated)) -gt 150 ] || sleep $((151 - SECONDS + updated))
   check "the watchdog did not restart the host after the update" on "[ \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$boot' ] && grep -q '^inactive' /sys/class/watchdog/watchdog0/state"
+  LIMIT=600 on '. ./helpers; login >/dev/null; make gone && api POST /containers/gone/destroy "{}"' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container is removed"; }
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
   until_ok 240 "both containers started with the host" on 'for c in before after; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
+  check "and one that was removed did not" on '[ ! -e /var/lib/lxc/gone ] && ! ls /var/lib/timely/images | grep gone'
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container after the restart" on '. ./helpers; [ "$(inside after)" = after ]'; until_ok 600 "and through the port of the pool" pool_port; fi
   until_ok 120 "login after the restart" on '. ./helpers; [ "$(login)" = 200 ]'
   if [ -n "${BROWSER:-}" ]; then

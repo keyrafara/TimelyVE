@@ -92,6 +92,12 @@ pub fn check_json<T: DeserializeOwned>(path: &Path) -> Result<(), String> {
     ))
 }
 
+/// Have what was removed from a directory written to the disk, or it is there
+/// again after a power failure.
+pub fn keep_removed(dir: impl AsRef<Path>) {
+    let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+}
+
 /// Save text, e.g. a container config.
 pub fn save_text(path: impl AsRef<Path>, text: &str) -> Result<(), String> {
     let path = path.as_ref();

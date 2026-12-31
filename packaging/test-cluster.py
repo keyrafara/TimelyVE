@@ -279,6 +279,7 @@ for wait in (0, 2, 4):
     until(60, "the VM starts with the host", lambda: runs_vm(vm) == [at])
     on(at, f"timely vm stop {vm}; kill -9 $(cat /run/timely/vm-{vm}.pid)", check=False)
     until(30, "it is off", lambda: runs_vm(vm) == [])
+    check(on(at, "ls /var/lib/timely/vms/900.json 2>/dev/null; true") == "", "a VM that was removed a moment before is not back")
     check(backups() == old, f"n{at} lost its power {wait} s after it began: the next one is not in the list")
     check(restored(first) == was, "the first one is still the disk, byte for byte")
 is_now = content(at)
