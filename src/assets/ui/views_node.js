@@ -1,7 +1,7 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261230m";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261230m";
-import { renderShellPane } from "./console.js?v=20261230m";
-import { renderNasView } from "./nas.js?v=20261230m";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261231a";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20261231a";
+import { renderShellPane } from "./console.js?v=20261231a";
+import { renderNasView } from "./nas.js?v=20261231a";
 
 // What TimelyVE does for guests on a bridge, or why it does nothing.
 const GUEST_SERVICE = {
@@ -64,7 +64,7 @@ export function renderNodeView(t, host, toolbar) {
               <tr><td>CPU(s)</td><td>${t?.cpu_cores || 0} x <code>${esc(t?.cpu_model || "x86_64")}</code> (${t?.cpu_sockets || 1} Socket)</td></tr>
               <tr><td>Kernel Version</td><td><code>${esc(t?.kernel || "-")}</code></td></tr>
               <tr><td>Boot Mode</td><td><code>${esc(t?.boot_mode || "BIOS/UEFI")}</code></td></tr>
-              <tr><td>TimelyVE Version</td><td><code>timelyve ${esc(state.version || "1.4.0")} (100% Rust)</code></td></tr>
+              <tr><td>TimelyVE Version</td><td><code>timelyve ${esc(state.version || "1.5.0")} (100% Rust)</code></td></tr>
               <tr><td>Uptime &amp; Load</td><td>${formatUptime(t?.uptime_secs)} · Load: <code>${esc(loads)}</code></td></tr>
             </tbody></table>
             <table class="kv-table"><tbody>

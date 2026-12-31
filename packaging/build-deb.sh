@@ -48,8 +48,11 @@ timelyve (${VERSION}) trixie; urgency=medium
     node is armed. It needs three nodes or more. The watchdog can be switched off
     without a restart of the host, and an orderly shutdown stops guests first. The
     package corosync, if it is only installed, no longer keeps HA from working.
-  * When the host starts, only the panel starts containers, in their order. Before,
-    LXC did it as well, also with those that belong to another node by now.
+  * When a node of a cluster starts, LXC no longer starts containers with high
+    availability by itself, which can belong to another node by now. On all other
+    hosts containers start as before.
+  * A watchdog that an earlier version used on a host without a cluster is switched
+    off by the update, so that it does not restart the host.
   * Moving a guest to another node checks for its networks and storages there,
     takes public ports of private networks along, and survives a power failure on
     either side, also while a running VM changes over. Container names are unique in a cluster.
@@ -60,8 +63,8 @@ timelyve (${VERSION}) trixie; urgency=medium
   * A disk that is restored, copied or moved to ZFS or LVM waits for its new volume.
     Before, it could end up as a file in the memory of the host, and be lost when
     that stopped. If there is one like that, a notification says what to do.
-  * Speed limits for backups, restores, replication and moving guests: one for the
-    host under Datacenter > Options, and one for each job. There is none by default.
+  * Speed limits for backups, restores, replication and moving guests: one
+    under Datacenter > Options, for every node of a cluster, and one for each job. There is none by default.
   * Incremental backups of VMs, if you choose them: only what changed since the last
     one is stored, each can be restored and removed by itself, and everything is
     read back and compared before a backup counts as made. The whole disk is still
@@ -70,6 +73,9 @@ timelyve (${VERSION}) trixie; urgency=medium
     temporary guest without a network, started and removed again, and a notification
     is sent if that fails. They are off until you switch them on.
   * A VM with the network mode "none" really has no network now, from its next start.
+    One that hibernates, or has snapshots with RAM, keeps its hardware until then.
+  * A template for notifications without a place for the title or the message no
+    longer hides what happened.
   * Two backups of a guest in the same second no longer get the same name.
   * A backup or move of a large virtual disk is no longer given up after ten minutes
     while it still makes progress, all disks of a running VM are copied as of the
