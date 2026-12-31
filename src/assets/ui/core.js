@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261231d";
-import { showLanguage } from "./i18n.js?v=20261231d";
+import { showToast } from "./components.js?v=20270101a";
+import { showLanguage } from "./i18n.js?v=20270101a";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -95,7 +95,7 @@ export const state = {
   fwSubTab: "rules",
   lastPower: {},
   activeTaskId: "",
-  version: "1.5.0",
+  version: "1.5.1",
   authChecked: false,
   currentUser: "root",
   currentRole: "Administrator",
