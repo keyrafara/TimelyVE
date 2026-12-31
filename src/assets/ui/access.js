@@ -1,6 +1,6 @@
 // Datacenter → Permissions: roles with chosen privileges, and resource pools
 // with their storages, networks and limits.
-import { $, api, esc, flash, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261231b";
+import { $, api, esc, flash, openQuickFormModal, state, uiConfirm } from "./core.js?v=20261231c";
 
 export function renderRoles() {
   return `<section class="panel"><div class="panel-head"><h2>RBAC Roles &amp; Privileges (Proxmox VE Compatible)</h2><button type="button" class="btn-primary btn-sm" data-role-edit="">Create Role</button></div>

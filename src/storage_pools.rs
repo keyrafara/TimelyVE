@@ -1105,15 +1105,66 @@ pub fn destroy_block_volume(volume_uri: &str) {
     }
     match parse_block_volume_uri(volume_uri) {
         Ok(BlockVolumeRef::Zfs(ds)) => {
-            let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
+            destroy_dataset(&ds);
         }
-        Ok(BlockVolumeRef::Rbd(spec)) => {
-            let _ = Command::new("rbd").args(["rm", "--no-progress", &spec]).status();
-        }
+        Ok(BlockVolumeRef::Rbd(spec)) => remove_volume(&spec, "rbd", &["rm", "--no-progress", &spec]),
         Ok(BlockVolumeRef::Lvm { vg, lv }) => {
-            let _ = Command::new("lvremove").args(["-f", &format!("/dev/{vg}/{lv}")]).status();
+            let device = format!("/dev/{vg}/{lv}");
+            remove_volume(&device, "lvremove", &["-f", &device]);
         }
         Err(_) => {}
+    }
+}
+
+pub fn destroy_dataset(dataset: &str) {
+    remove_volume(dataset, "zfs", &["destroy", "-r", dataset]);
+}
+
+/// Something can hold a volume for a moment after its guest has ended. What
+/// cannot be removed is named in the log.
+fn remove_volume(name: &str, program: &str, args: &[&str]) {
+    let mut pauses = [1, 2, 3].into_iter();
+    loop {
+        let (error, why) = match Command::new(program).args(args).output() {
+            Ok(out) if out.status.success() => return,
+            Ok(out) => {
+                let error = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let why = why_it_stays(&error);
+                (error, why)
+            }
+            Err(e) => (format!("{program}: {e}"), Stays::Other),
+        };
+        match why {
+            Stays::Gone => return,
+            Stays::InUse => {
+                if let Some(pause) = pauses.next() {
+                    std::thread::sleep(std::time::Duration::from_secs(pause));
+                    continue;
+                }
+            }
+            Stays::Other => {}
+        }
+        eprintln!("The volume {name} is not needed any more, but could not be removed: {error}");
+        return;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Stays {
+    Gone,
+    InUse,
+    Other,
+}
+
+fn why_it_stays(error: &str) -> Stays {
+    let error = error.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| error.contains(w));
+    if says(&["busy", "in use", "watchers"]) {
+        Stays::InUse
+    } else if says(&["does not exist", "failed to find", "no such file"]) {
+        Stays::Gone
+    } else {
+        Stays::Other
     }
 }
 
@@ -1193,6 +1244,21 @@ pub fn block_volume_snapshot(volume_uri: &str, snap: &str, action: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_in_use_is_tried_again() {
+        for (error, why) in [
+            ("cannot destroy 'tank/vm-100-disk-0': dataset is busy", Stays::InUse),
+            ("  Logical volume data/vm-100-disk-0 in use.", Stays::InUse),
+            ("rbd: error: image still has watchers", Stays::InUse),
+            ("cannot open 'tank/vm-100-disk-0': dataset does not exist", Stays::Gone),
+            ("  Failed to find logical volume \"data/vm-100-disk-0\"", Stays::Gone),
+            ("rbd: delete error: (2) No such file or directory", Stays::Gone),
+            ("cannot destroy 'tank/vm-100-disk-0': volume has dependent clones", Stays::Other),
+        ] {
+            assert_eq!(why_it_stays(error), why, "{error}");
+        }
+    }
 
     #[test]
     fn a_volume_is_only_used_when_its_device_is_there() {

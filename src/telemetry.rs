@@ -158,6 +158,9 @@ pub fn load_history_range(range: &str) -> Vec<HistoryPoint> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NodeTelemetry {
     pub hostname: String,
+    /// Like "WIB, UTC+7".
+    #[serde(default)]
+    pub time_zone: String,
     pub kernel: String,
     pub kvm_available: bool,
     pub cpu_cores: usize,
@@ -317,6 +320,7 @@ pub fn collect_telemetry() -> NodeTelemetry {
 
     NodeTelemetry {
         hostname,
+        time_zone: crate::host_time::zone(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())),
         kernel,
         kvm_available,
         cpu_cores,

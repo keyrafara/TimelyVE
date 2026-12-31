@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::host_time::local;
 use crate::kvm::{
     ensure_dirs, get_vm_config, list_vms, qga_fsfreeze, vm_config_path, vm_disk_path_for, DATA_ROOT,
 };
@@ -722,6 +724,8 @@ enum GuestHold {
     Copied(u32, bool),
     /// Container processes frozen.
     CtFrozen(String),
+    /// Container stopped.
+    CtStopped(String),
 }
 
 impl GuestHold {
@@ -750,6 +754,21 @@ impl GuestHold {
                 }
                 end_live_copies(id).await;
                 Ok(())
+            }
+            Self::CtStopped(name) => {
+                let mut pauses = [2, 5].into_iter();
+                loop {
+                    let ct = name.clone();
+                    let started = tokio::task::spawn_blocking(move || match crate::lxc::container_action(&ct, "start") {
+                        Err(e) if !crate::lxc::is_ct_running_live(&ct) => Err(e),
+                        _ => Ok(()),
+                    });
+                    let started = started.await.map_err(|e| e.to_string())?;
+                    match (started, pauses.next()) {
+                        (Err(_), Some(pause)) => tokio::time::sleep(std::time::Duration::from_secs(pause)).await,
+                        (started, _) => return started,
+                    }
+                }
             }
             Self::CtFrozen(name) => {
                 let out = tokio::process::Command::new("lxc-unfreeze")
@@ -2988,7 +3007,7 @@ pub fn select_gfs_to_delete_ext(
     if keep_daily > 0 {
         let mut days = std::collections::HashSet::new();
         for b in &sorted {
-            let d = b.modified_at / 86400;
+            let d = local(b.modified_at) / 86400;
             if days.len() < keep_daily && days.insert(d) {
                 keep_names.insert(b.name.clone());
             }
@@ -2997,7 +3016,7 @@ pub fn select_gfs_to_delete_ext(
     if keep_weekly > 0 {
         let mut weeks = std::collections::HashSet::new();
         for b in &sorted {
-            let w = (b.modified_at / 86400 + 3) / 7;
+            let w = (local(b.modified_at) / 86400 + 3) / 7;
             if weeks.len() < keep_weekly && weeks.insert(w) {
                 keep_names.insert(b.name.clone());
             }
@@ -3006,7 +3025,7 @@ pub fn select_gfs_to_delete_ext(
     if keep_monthly > 0 {
         let mut months = std::collections::HashSet::new();
         for b in &sorted {
-            let ym = unix_year_month(b.modified_at);
+            let ym = unix_year_month(local(b.modified_at));
             if months.len() < keep_monthly && months.insert(ym) {
                 keep_names.insert(b.name.clone());
             }
@@ -3015,7 +3034,7 @@ pub fn select_gfs_to_delete_ext(
     if keep_yearly > 0 {
         let mut years = std::collections::HashSet::new();
         for b in &sorted {
-            let (y, _) = unix_year_month(b.modified_at);
+            let (y, _) = unix_year_month(local(b.modified_at));
             if years.len() < keep_yearly && years.insert(y) {
                 keep_names.insert(b.name.clone());
             }
@@ -3138,20 +3157,50 @@ pub fn forget_guest(guest: &crate::forget::GuestRef) -> Result<(), String> {
 }
 
 pub fn schedule_is_due(now: u64, last_run: u64, interval_hours: u64, start_time: &str) -> bool {
-    let interval_secs = interval_hours.max(1).saturating_mul(3600);
-    let st = start_time.trim();
-    if let Some((hh, mm)) = st.split_once(':') {
-        if let (Ok(h), Ok(m)) = (hh.parse::<u64>(), mm.parse::<u64>()) {
-            if h < 24 && m < 60 && interval_hours >= 24 {
-                let day_start = (now / 86400) * 86400;
-                let target_ts = day_start + h * 3600 + m * 60;
-                return now >= target_ts
-                    && last_run < target_ts
-                    && now.saturating_sub(last_run) >= interval_secs.saturating_sub(300);
-            }
-        }
+    if let Some(start) = crate::host_time::time_of_day(start_time).filter(|_| interval_hours >= 24) {
+        let last = if last_run == 0 { 0 } else { local(last_run) };
+        return crate::host_time::turn_has_come(local(now), last, interval_hours.div_ceil(24), start);
     }
-    now.saturating_sub(last_run) >= interval_secs
+    now.saturating_sub(last_run) >= interval_hours.max(1).saturating_mul(3600)
+}
+
+/// How far this node is with a schedule since its turn came. The schedules
+/// themselves are shared by the nodes of a cluster.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Round {
+    /// When its turn came.
+    started: u64,
+    /// When the last try ended without success, 0 before that.
+    tried: u64,
+    finished: bool,
+    /// Guests that have a verified backup of this round: `vm:100`, `ct:web`.
+    done: Vec<String>,
+    /// Backups that still have to be encrypted or copied to the remote storage.
+    waiting: Vec<String>,
+}
+
+const ROUNDS_FILE: &str = "/var/lib/timely/backup-rounds.json";
+
+fn rounds() -> BTreeMap<String, Round> {
+    fs::read_to_string(ROUNDS_FILE).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Changes what is kept of a schedule, by its mark.
+fn keep_round(mark: &str, change: impl FnOnce(&mut Option<Round>)) {
+    let _lock = crate::state::lock();
+    let mut all = rounds();
+    let mut round = all.remove(mark);
+    change(&mut round);
+    // Those of removed schedules go. A list that cannot be read is empty.
+    let known: Vec<String> = list_schedules().into_iter().map(|s| s.mark).collect();
+    all.retain(|m, _| known.is_empty() || known.contains(m));
+    if let Some(round) = round {
+        all.insert(mark.to_string(), round);
+    }
+    if let Err(e) = crate::state::save_json(ROUNDS_FILE, &all) {
+        eprintln!("{e}");
+    }
 }
 
 /// Outcome of one schedule execution, persisted on the schedule so the
@@ -3214,8 +3263,8 @@ fn prune_guest_backups(
     }
 }
 
-async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> ScheduleOutcome {
-    let sched = &with_mark(sched);
+/// Backs up the guests that `round` does not have yet, and sends what waits.
+async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig, round: &mut Round, scheduled: bool) -> ScheduleOutcome {
     let st = Some(sched.target_storage.as_str());
     let mut outcome = ScheduleOutcome {
         created: Vec::new(),
@@ -3233,6 +3282,12 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
     } else {
         None
     };
+    // Kept after every guest, so that a restart does not begin again.
+    let keep = |round: &Round| {
+        if scheduled {
+            keep_round(&sched.mark, |kept| *kept = Some(round.clone()));
+        }
+    };
     if sched.target_type == "ct" || sched.target_type == "all" {
         let ct_targets: Vec<String> = match (&sched.ct_name, &pool_members) {
             (Some(n), _) if sched.selection_mode != "all" => vec![n.clone()],
@@ -3245,11 +3300,16 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 .collect(),
         };
         for ct in ct_targets {
+            let key = format!("ct:{ct}");
+            if round.done.contains(&key) {
+                continue;
+            }
             let was_running = sched.mode == "stop"
                 && crate::lxc::list_containers()
                     .unwrap_or_default()
                     .iter()
                     .any(|c| c.name == ct && c.state == "running");
+            let hold = HoldGuard(was_running.then(|| GuestHold::CtStopped(ct.clone())));
             if was_running {
                 let _ = crate::lxc::container_action(&ct, "stop");
             }
@@ -3258,14 +3318,16 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 Ok(_lock) => create_ct_backup_opts(&ct, st, &sched.compression, &sched.mode).await,
                 Err(e) => Err(e),
             };
-            if was_running {
-                let _ = crate::lxc::container_action(&ct, "start");
+            if let Err(e) = hold.finish().await {
+                outcome.errors.push(format!("CT {ct} was stopped for the backup and did not start again: {e}"));
             }
             match created {
                 Ok(fname) => match verify_backup_in(st, &fname).await {
                     Ok(rep) if rep.ok => {
                         mark_as_made_by(&backups_dir_for(st), &fname, &sched.mark);
-                        outcome.created.push(fname);
+                        round.done.push(key);
+                        round.waiting.push(fname);
+                        keep(round);
                         prune_guest_backups(
                             sched,
                             &[
@@ -3303,6 +3365,10 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 .collect(),
         };
         for vmid in targets {
+            let key = format!("vm:{vmid}");
+            if round.done.contains(&key) {
+                continue;
+            }
             let made = match crate::busy::begin(&crate::forget::GuestRef::Vm(vmid), backup_label(&sched.mode)) {
                 Ok(_lock) => create_vm_backup_opts(vmid, st, &or_incremental(sched.incremental, &sched.compression), &sched.mode).await,
                 Err(e) => Err(e),
@@ -3311,7 +3377,9 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
                 Ok(fname) => match check_new_backup(st, &fname).await {
                     Ok(rep) if rep.ok => {
                         mark_as_made_by(&backups_dir_for(st), &fname, &sched.mark);
-                        outcome.created.push(fname);
+                        round.done.push(key);
+                        round.waiting.push(fname);
+                        keep(round);
                         prune_guest_backups(
                             sched,
                             &[format!("timely-backup-vm-{vmid}-")],
@@ -3329,25 +3397,24 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
             }
         }
     }
-    let mut final_files: Vec<String> = Vec::new();
-    for mut f in outcome.created.clone() {
-        let mut plain = false;
-        match encrypt_new_backup(st, f.clone()).await {
-            Ok(name) => f = name,
-            Err(e) => {
-                plain = true;
-                outcome.errors.push(e);
-            }
+    if let Err(e) = crate::storage_pools::require_mounted(st) {
+        if !round.waiting.is_empty() {
+            outcome.errors.push(e);
         }
-        // What should be encrypted does not leave the host without it.
-        if rcfg.auto_sync && !plain {
-            if let Err(e) = sync_backup_to_remote(st, &f).await {
-                outcome.errors.push(format!("Remote sync {f}: {e}"));
+    } else {
+        for name in round.waiting.clone() {
+            round.waiting.remove(0);
+            if let Some(name) = still_there(&backups_dir_for(st), name) {
+                let (name, sent) = send_backup(st, name, rcfg).await;
+                outcome.created.push(name.clone());
+                if let Err(e) = sent {
+                    outcome.errors.push(e);
+                    round.waiting.push(name);
+                }
             }
+            keep(round);
         }
-        final_files.push(f);
     }
-    outcome.created = final_files;
     let ncfg = crate::system::get_notification_config();
     if ncfg.notify_on_backup {
         if outcome.errors.is_empty() {
@@ -3390,10 +3457,32 @@ async fn execute_schedule(sched: &BackupSchedule, rcfg: &RemoteBackupConfig) -> 
     outcome
 }
 
+/// A backup that waits, or the encrypted one in its place. `None` when it was
+/// removed since.
+fn still_there(dir: &Path, name: String) -> Option<String> {
+    [name.clone(), format!("{name}.enc")].into_iter().find(|n| dir.join(n).exists())
+}
+
+/// Encrypt a new backup and copy it to the remote storage, as far as that is
+/// wanted. Returns its name now.
+async fn send_backup(storage: Option<&str>, name: String, rcfg: &RemoteBackupConfig) -> (String, Result<(), String>) {
+    let name = if name.ends_with(".enc") {
+        name
+    } else {
+        match encrypt_new_backup(storage, name.clone()).await {
+            Ok(name) => name,
+            // What should be encrypted does not leave the host without it.
+            Err(e) => return (name, Err(e)),
+        }
+    };
+    let sent = if rcfg.auto_sync { sync_backup_to_remote(storage, &name).await.map(|_| ()).map_err(|e| format!("Remote sync {name}: {e}")) } else { Ok(()) };
+    (name, sent)
+}
+
 /// Merge one execution result into the stored schedule. Re-reads the file
 /// so a concurrent add/delete from the panel is not clobbered, and only
 /// advances last_run/last_success on success.
-fn record_schedule_outcome(id: u64, attempt_at: u64, outcome: &ScheduleOutcome) {
+fn record_schedule_outcome(id: u64, turn: u64, attempt_at: u64, outcome: &ScheduleOutcome) {
     let _lock = crate::state::lock();
     let mut list = list_schedules();
     if let Some(s) = list.iter_mut().find(|s| s.id == id) {
@@ -3402,7 +3491,7 @@ fn record_schedule_outcome(id: u64, attempt_at: u64, outcome: &ScheduleOutcome) 
         if outcome.errors.is_empty() {
             s.last_status = "ok".into();
             s.last_error = String::new();
-            s.last_run = attempt_at;
+            s.last_run = turn;
             s.last_success = attempt_at;
         } else {
             s.last_status = "failed".into();
@@ -3417,10 +3506,16 @@ pub async fn run_schedule_now(id: u64) -> Result<String, String> {
         .into_iter()
         .find(|s| s.id == id)
         .ok_or_else(|| format!("Schedule #{id} not found"))?;
+    let sched = with_mark(&sched);
     let rcfg = get_remote_backup_config();
     let attempt_at = now_secs();
-    let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg)).await;
-    record_schedule_outcome(id, attempt_at, &outcome);
+    // Every guest, whatever was done before.
+    let waiting = rounds().remove(&sched.mark).unwrap_or_default().waiting;
+    let mut round = Round { started: attempt_at, waiting, ..Default::default() };
+    let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg, &mut round, false)).await;
+    round.finished = outcome.errors.is_empty();
+    keep_round(&sched.mark, |kept| *kept = after_run_now(kept.take(), round));
+    record_schedule_outcome(id, attempt_at, attempt_at, &outcome);
     if outcome.errors.is_empty() {
         Ok(outcome.summary(id))
     } else {
@@ -3428,23 +3523,37 @@ pub async fn run_schedule_now(id: u64) -> Result<String, String> {
     }
 }
 
-/// Failed jobs retry after a 1-hour backoff instead of hammering every
-/// scheduler tick or waiting a full interval in silence.
-pub fn schedule_should_run(now: u64, sched: &BackupSchedule) -> bool {
-    if !sched.enabled {
-        return false;
+/// What somebody ran counts for the round that is kept. If it failed, the turn
+/// of the schedule comes as before.
+fn after_run_now(kept: Option<Round>, by_hand: Round) -> Option<Round> {
+    if by_hand.finished {
+        return Some(by_hand);
     }
-    if sched.last_status == "failed"
-        && sched.last_attempt > 0
-        && now.saturating_sub(sched.last_attempt) < 3600
-    {
-        return false;
+    let mut kept = kept?;
+    let new: Vec<String> = by_hand.done.into_iter().filter(|g| !kept.done.contains(g)).collect();
+    kept.done.extend(new);
+    kept.finished &= by_hand.waiting.is_empty();
+    kept.waiting = by_hand.waiting;
+    Some(kept)
+}
+
+/// The round that a schedule has to work on now: a new one when its turn has
+/// come, or the rest of the last one. Failed jobs retry after a 1-hour backoff
+/// instead of hammering every scheduler tick or waiting a full interval in
+/// silence.
+fn round_to_run(now: u64, sched: &BackupSchedule, kept: Option<&Round>) -> Option<Round> {
+    let backoff = |tried: u64| tried > 0 && now.saturating_sub(tried) < 3600;
+    let last = kept.map_or(sched.last_run, |r| r.started);
+    if !sched.enabled || (kept.is_none() && sched.last_status == "failed" && backoff(sched.last_attempt)) {
+        return None;
     }
-    schedule_is_due(now, sched.last_run, sched.interval_hours, &sched.start_time)
+    if schedule_is_due(now, last, sched.interval_hours, &sched.start_time) {
+        return Some(Round { started: now, waiting: kept.map(|r| r.waiting.clone()).unwrap_or_default(), ..Default::default() });
+    }
+    kept.filter(|r| !r.finished && !backoff(r.tried)).cloned()
 }
 
 pub async fn run_due_schedules() {
-    let now = now_secs();
     let local_host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "timelyve".into());
@@ -3455,10 +3564,14 @@ pub async fn run_due_schedules() {
                 continue;
             }
         }
-        if !schedule_should_run(now, &sched) {
-            continue;
-        }
-        let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg)).await;
+        let now = now_secs();
+        let Some(mut round) = round_to_run(now, &sched, rounds().get(&sched.mark)) else { continue };
+        let sched = with_mark(&sched);
+        keep_round(&sched.mark, |kept| *kept = Some(round.clone()));
+        let outcome = crate::speed::job(sched.speed_limit_mbps, execute_schedule(&sched, &rcfg, &mut round, true)).await;
+        round.finished = outcome.errors.is_empty();
+        round.tried = now_secs();
+        keep_round(&sched.mark, |kept| *kept = Some(round.clone()));
         if !outcome.errors.is_empty() {
             eprintln!(
                 "Scheduled backup job #{} failed: {}",
@@ -3466,7 +3579,7 @@ pub async fn run_due_schedules() {
                 outcome.errors.join("; ")
             );
         }
-        record_schedule_outcome(sched.id, now, &outcome);
+        record_schedule_outcome(sched.id, round.started, now, &outcome);
     }
 }
 
@@ -4404,7 +4517,13 @@ pub async fn run_due_pbs_jobs() {
         if !job.enabled { continue; }
         let due = job.last_run == 0 || now.saturating_sub(job.last_run) >= job.interval_hours.max(1) * 3600;
         if due {
-            let _ = run_pbs_job_now(job.id).await;
+            if let Err(e) = run_pbs_job_now(job.id).await {
+                eprintln!("PBS job #{} ({}) failed: {e}", job.id, job.kind);
+                if crate::system::get_notification_config().notify_on_backup {
+                    let text = format!("PBS job #{} ({} on {}) failed: {e}", job.id, job.kind, job.repository);
+                    let _ = crate::system::dispatch_alert("pbs-job-failed", "error", &format!("pbs-job-failed:{}", job.id), "A job of the backup server failed", &text).await;
+                }
+            }
         }
     }
 }
@@ -4748,7 +4867,9 @@ mod tests {
 
     #[test]
     fn evaluates_schedule_start_time_window() {
-        let day0 = 1_700_000_000u64 / 86400 * 86400;
+        // A midnight on the clock of this computer.
+        let noon = 1_700_000_000u64 / 86400 * 86400 + 43200;
+        let day0 = noon - local(noon) % 86400;
         assert!(!schedule_is_due(day0 + 3600, 0, 24, "02:00"));
         assert!(schedule_is_due(day0 + 7200, 0, 24, "02:00"));
         assert!(!schedule_is_due(day0 + 7300, day0 + 7205, 24, "02:00"));
@@ -4868,16 +4989,54 @@ mod tests {
         // Legacy schedule JSON (no status fields) still parses.
         assert_eq!(sched.last_status, "");
         let due_at = 1000 + 24 * 3600;
-        assert!(schedule_should_run(due_at, &sched));
+        let new = Round { started: due_at, ..Default::default() };
+        assert_eq!(round_to_run(due_at, &sched, None), Some(new.clone()));
+        // Failed in an earlier version, which kept no round.
         sched.last_status = "failed".into();
         sched.last_attempt = due_at;
-        // Within 1h of the failed attempt: no hammering.
-        assert!(!schedule_should_run(due_at + 600, &sched));
-        // After backoff: retry even though last success is a day old and
-        // the next regular slot is a day away.
-        assert!(schedule_should_run(due_at + 3600, &sched));
+        assert_eq!(round_to_run(due_at + 600, &sched, None), None);
+        assert!(round_to_run(due_at + 3600, &sched, None).is_some());
+
+        // A restart in between: the rest at once.
+        let begun = Round { done: vec!["vm:100".into()], ..new };
+        assert_eq!(round_to_run(due_at + 60, &sched, Some(&begun)), Some(begun.clone()));
+        // Within 1h of the failed attempt: no hammering. Then only the rest.
+        let failed = Round { tried: due_at + 300, waiting: vec!["a".into()], ..begun };
+        assert_eq!(round_to_run(due_at + 600, &sched, Some(&failed)), None);
+        assert_eq!(round_to_run(due_at + 300 + 3600, &sched, Some(&failed)), Some(failed.clone()));
+        // A day later it is everybody's turn again, and what waits still does.
+        let next = due_at + 24 * 3600;
+        assert_eq!(round_to_run(next, &sched, Some(&failed)), Some(Round { started: next, waiting: vec!["a".into()], ..Default::default() }));
+        let finished = Round { finished: true, ..failed.clone() };
+        assert_eq!(round_to_run(next - 1, &sched, Some(&finished)), None);
+        assert!(round_to_run(next, &sched, Some(&finished)).is_some());
         sched.enabled = false;
-        assert!(!schedule_should_run(due_at + 7200, &sched));
+        assert_eq!(round_to_run(next, &sched, Some(&failed)), None);
+    }
+
+    #[test]
+    fn a_run_by_hand_counts_for_the_round() {
+        let kept = Round { started: 5, tried: 6, finished: false, done: vec!["vm:1".into()], waiting: vec!["old".into()] };
+        let all = Round { started: 9, finished: true, done: vec!["vm:1".into(), "vm:2".into()], ..Default::default() };
+        assert_eq!(after_run_now(Some(kept.clone()), all.clone()), Some(all.clone()));
+        let partly = Round { finished: false, done: vec!["vm:1".into(), "vm:3".into()], waiting: vec!["new".into()], ..all };
+        let then = after_run_now(Some(kept), partly.clone()).unwrap();
+        assert_eq!((then.started, then.done, then.waiting), (5, vec!["vm:1".to_string(), "vm:3".into()], vec!["new".to_string()]));
+        // Without a round the turn of the schedule comes as before.
+        assert_eq!(after_run_now(None, partly), None);
+    }
+
+    #[test]
+    fn a_waiting_backup_is_found_under_its_name_now() {
+        let dir = std::env::temp_dir().join(format!("timely-waiting-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(still_there(&dir, "a".into()), None);
+        fs::write(dir.join("a.enc"), "").unwrap();
+        assert_eq!(still_there(&dir, "a".into()), Some("a.enc".into()));
+        // Both: it was not finished, so again from the plain one.
+        fs::write(dir.join("a"), "").unwrap();
+        assert_eq!(still_there(&dir, "a".into()), Some("a".into()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
 }

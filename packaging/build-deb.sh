@@ -69,6 +69,18 @@ timelyve (${VERSION}) trixie; urgency=medium
     one is stored, each can be restored and removed by itself, and everything is
     read back and compared before a backup counts as made. The whole disk is still
     read. Full backups stay the default.
+  * Backup schedules start by the clock of the host. Until now "02:00" meant UTC, so
+    schedules that you have already run at another hour from now on, and one that was
+    late does not move the next. Days, weeks and months of the retention follow that
+    clock as well.
+  * When a scheduled backup fails for one guest, only that guest is tried again every
+    hour. Until now all others were backed up again as well, and their older backups
+    were removed too early. A backup that could not be encrypted or copied to the
+    remote storage is sent again, instead of making a new one.
+  * A container that does not start again after a backup in stop mode, a replication
+    and a job of a Proxmox Backup Server that fail are reported as notifications.
+  * Stopping a VM by force ends when it has let go of its disks, so that it can be
+    started or removed at once. Volumes that cannot be removed are named in the log.
   * Restore tests under Datacenter > Backup: on a schedule a backup is restored as a
     temporary guest without a network, started and removed again, and a notification
     is sent if that fails. They are off until you switch them on.

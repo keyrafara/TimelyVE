@@ -864,6 +864,8 @@ pub async fn run_due_replications() {
         let done = replicate(job, now, only_job).await;
         if let Err(e) = &done {
             eprintln!("Replication of {} to {}: {e}", job.dataset, job.target_host);
+            let text = format!("Replication job #{} of {} to {} failed: {e}", job.id, job.dataset, job.target_host);
+            let _ = crate::system::dispatch_alert("replication-failed", "error", &format!("replication-failed:{}", job.id), "A replication failed", &text).await;
         }
         // Sending takes long; jobs may have been added or removed since.
         let _lock = crate::state::lock();

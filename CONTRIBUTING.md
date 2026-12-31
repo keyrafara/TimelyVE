@@ -78,8 +78,9 @@ OpenID Connect server (`test-realms.py`). It runs when it or the code of high
 availability and of moves changes, and by hand.
 
 **Test backups** (`test-backup.py`) makes and restores backups with a speed limit and
-compares the disks, tries incremental backups with damaged and missing parts, and
-restore tests, also when the panel is killed in the middle of one. It runs when it or the code for backups changes.
+compares the disks, tries incremental backups with damaged and missing parts,
+schedules of which one guest or the remote storage fails, and restore tests, also
+when the panel is killed in the middle of one. It runs when it or the code for backups changes.
 
 ## Never tested
 

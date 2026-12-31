@@ -293,6 +293,82 @@ if wanted("restore-tests"):
     does("", "POST", "/containers/small/destroy", {})
     for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
 
+if wanted("schedules"):
+    ROUNDS = "/var/lib/timely/backup-rounds.json"
+    zone = os.path.realpath("/etc/localtime")
+    # Far enough from UTC that the hours differ.
+    sh("ln -sfn /usr/share/zoneinfo/Asia/Jakarta /etc/localtime")
+    good, bad = new_vm("good"), new_vm("bad")
+    sh(f"mv {disk(bad)} {disk(bad)}.away")
+    does("", "POST", "/resource-pools", {"id": "both", "vms": [good, bad]})
+    does("", "POST", "/schedules", {"target_type": "vm", "selection_mode": "pool", "pool": "both", "interval_hours": 24, "keep_last": 2,
+                                    "start_time": sh("TZ=Asia/Jakarta date +%H:%M")})
+    schedule = lambda: does("", "GET", "/schedules")[0]
+    number = schedule()["id"]
+    names = lambda vm: sorted(b["name"] for b in does("", "GET", "/backups") if b["name"].startswith(f"timely-backup-vm-{vm}-"))
+
+    def later(field, seconds):
+        """As if so much time had passed since then."""
+        with open(ROUNDS) as f: rounds = json.load(f)
+        for one in rounds.values(): one[field] -= seconds
+        with open(ROUNDS, "w") as f: json.dump(rounds, f)
+
+    def turn(what, status):
+        """The service starts again and looks at the schedules at once."""
+        before = schedule()["last_attempt"]
+        time.sleep(1.1)
+        sh(os.environ.get("TICK", "systemctl reset-failed timely-ha; systemctl restart timely-ha"))
+        until(90, what, lambda: schedule()["last_attempt"] > before and schedule()["last_status"] == status)
+
+    turn("a schedule starts by the clock of the host, and one of two guests fails", "failed")
+    first = names(good)
+    check(len(first) == 1 and not names(bad) and f"VM {bad}" in schedule()["last_error"], "the other one has its backup, and the message names the guest")
+    for n in range(3):
+        later("tried", 3700)
+        turn(f"an hour later it is tried again ({n + 1})", "failed")
+        if names(good) != first: fail(f"the backups of the other one changed: {names(good)}")
+    ok("the backups of the other one stay as they are")
+    sh(f"mv {disk(bad)}.away {disk(bad)}")
+    later("tried", 3700)
+    turn("when it can be read the schedule succeeds", "ok")
+    check(names(good) == first and len(names(bad)) == 1, "with one backup for each")
+
+    sh("printf '#!/bin/sh\\n[ -e /var/tmp/remote-works ] || exit 1\\necho \"$2\" >> /var/tmp/remote-works\\n' > /usr/local/bin/rclone; chmod +x /usr/local/bin/rclone")
+    remote = does("", "GET", "/backups/remote-config")
+    does("", "PUT", "/backups/remote-config", {"kind": "rclone", "bucket_or_path": "there:", "auto_sync": True})
+    later("started", 24 * 3600)
+    turn("a day later both have another one, which cannot be copied away", "failed")
+    second = names(good), names(bad)
+    check([len(n) for n in second] == [2, 2] and "Remote sync" in schedule()["last_error"], "they are there all the same")
+    sh("touch /var/tmp/remote-works")
+    later("tried", 3700)
+    turn("later they are copied", "ok")
+    sent = sorted(os.path.basename(line) for line in sh("cat /var/tmp/remote-works").splitlines())
+    check((names(good), names(bad)) == second and sent == sorted(n[-1] for n in second), "the same ones, each once")
+    does("somebody runs the schedule", "POST", f"/schedules/{number}/run", {})
+    third = names(good), names(bad)
+    check(all(len(n) == 2 and n[-1] not in o for n, o in zip(third, second)), "then every guest has a new one, and two of three stay")
+    does("", "DELETE", f"/schedules/{number}")
+    does("", "PUT", "/backups/remote-config", {"kind": "none"})
+    sh("rm -f /usr/local/bin/rclone /var/tmp/remote-works")
+
+    does("", "POST", "/containers", {"name": "small", "dist": "alpine", "release": "x", "local_template": "container.tar.gz", "disk_gb": 1, "memory_mb": 128, "cores": 1, "password": "first pass:1", "unprivileged": True, "bridge": "vmbr0"})
+    call("POST", "/containers/small/start", {})
+    runs = lambda: "RUNNING" in sh("lxc-info -n small -sH", check=False)
+    until(30, "a container runs", runs)
+    does("", "POST", "/schedules", {"target_type": "ct", "ct_name": "small", "mode": "stop", "interval_hours": 24, "enabled": False})
+    does("it is stopped for its backup", "POST", f"/schedules/{schedule()['id']}/run", {})
+    check(runs(), "and runs again")
+    sh("echo 'lxc.hook.pre-start = /bin/false' >> /var/lib/lxc/small/config")
+    status, answer = call("POST", f"/schedules/{schedule()['id']}/run", {})
+    check(status == 400 and "did not start again" in str(answer), "if it does not, the schedule says so")
+    does("", "DELETE", f"/schedules/{schedule()['id']}")
+    does("", "POST", "/containers/small/destroy?force=1", {})
+    does("", "DELETE", "/resource-pools/both")
+    for v in (good, bad): drop(v)
+    for b in does("", "GET", "/backups"): does("", "DELETE", f"/backups/{b['name']}")
+    sh(f"ln -sfn {zone} /etc/localtime")
+
 if wanted("incremental"):
     PACKS = f"{BACKUPS}/.incremental"
     packs = lambda: sorted(glob.glob(f"{PACKS}/*.pack"))

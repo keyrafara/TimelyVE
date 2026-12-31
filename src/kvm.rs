@@ -1320,16 +1320,17 @@ pub async fn qmp_simple_action(id: u32, action: &str) -> Result<String, String> 
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        if read_running_pid(id).is_some() {
-            let _ = stop_vm(id, true);
+        let ended = if read_running_pid(id).is_some() { kill_vm(id).await } else { Ok(()) };
+        if ended.is_ok() {
+            let _ = fs::remove_file(vm_pid_path(id));
+            cleanup_vm_runtime(id);
         }
-        let _ = fs::remove_file(vm_pid_path(id));
-        cleanup_vm_runtime(id);
         if let Ok(mut cfg) = get_vm_config(id) {
             cfg.hibernated = true;
             cfg.hibernate_snapshot = Some(HIBERNATE_SNAPSHOT.into());
             crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
         }
+        ended?;
         return Ok(format!("VM {id} hibernate executed"));
     }
     let qmp_cmd = match action {
@@ -3731,6 +3732,40 @@ pub fn require_not_hibernated(cfg: &VmConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// When a process began, in ticks since the host did, and `None` when it is
+/// over. A zombie has let go of its files once none of its threads are left.
+fn process_began(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let threads = || fs::read_dir(format!("/proc/{pid}/task")).map_or(0, |t| t.count());
+    if matches!(*fields.first()?, "Z" | "X") && threads() <= 1 {
+        return None;
+    }
+    fields.get(19)?.parse().ok()
+}
+
+/// Whether the process that began then ended in time. Its number can belong to
+/// another one by now.
+fn wait_process_end(pid: u32, began: Option<u64>, limit: std::time::Duration) -> bool {
+    let end = std::time::Instant::now() + limit;
+    while began.is_some() && process_began(pid) == began {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
+/// How long QEMU may take to end when it is killed, e.g. for its storage.
+const KILL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `stop_vm` with force, for async code: it waits for the process.
+pub async fn kill_vm(id: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || stop_vm(id, true)).await.map_err(|e| e.to_string())?
+}
+
+/// With `force` the VM has let go of its disks when this returns.
 pub fn stop_vm(id: u32, force: bool) -> Result<(), String> {
     let hook = get_vm_config(id).map(|c| c.hookscript).unwrap_or_default();
     let Some(pid) = read_running_pid(id) else {
@@ -3738,9 +3773,13 @@ pub fn stop_vm(id: u32, force: bool) -> Result<(), String> {
         return discard_saved_state(id);
     };
     let _ = run_guest_hookscript(&hook, &id.to_string(), "pre-stop");
+    let began = process_began(pid);
     let sig = if force { "-9" } else { "-15" };
     let _ = Command::new("kill").args([sig, &pid.to_string()]).status();
     if force {
+        if !wait_process_end(pid, began, KILL_TIMEOUT) {
+            return Err(format!("VM {id} was killed, but its process {pid} has not ended after {} s. It probably waits for its storage. Try again when that answers", KILL_TIMEOUT.as_secs()));
+        }
         let _ = fs::remove_file(vm_pid_path(id));
         cleanup_vm_runtime(id);
         let _ = run_guest_hookscript(&hook, &id.to_string(), "post-stop");
@@ -3791,7 +3830,11 @@ fn remove_vm(id: u32) -> Result<(), String> {
             }
         }
     }
-    let _ = stop_vm(id, true);
+    let stopped = stop_vm(id, true);
+    if read_running_pid(id).is_some() {
+        // It still has its disks, so they stay as well.
+        return Err(stopped.err().unwrap_or_else(|| format!("VM {id} runs again")));
+    }
     cleanup_vm_runtime(id);
     if let Ok(cfg) = get_vm_config(id) {
         if !cfg.volume_uri.is_empty() {
@@ -4962,6 +5005,25 @@ pub fn list_usb_devices() -> Vec<UsbDeviceView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_killed_process_is_waited_for() {
+        let short = std::time::Duration::from_millis(80);
+        let long = std::time::Duration::from_secs(10);
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let began = process_began(pid);
+        assert!(began.is_some());
+        assert!(!wait_process_end(pid, began, short));
+        // Another process has this number now.
+        assert!(wait_process_end(pid, began.map(|b| b + 1), short));
+        // Nobody asked for its result yet, so it is a zombie.
+        child.kill().unwrap();
+        assert!(wait_process_end(pid, began, long));
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+        child.wait().unwrap();
+        assert!(wait_process_end(pid, began, short) && process_began(pid).is_none());
+    }
 
     #[test]
     fn a_running_vm_goes_only_to_a_qemu_that_knows_its_machine() {
