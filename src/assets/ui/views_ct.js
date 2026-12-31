@@ -1,6 +1,6 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20261231d";
-import { renderSvgChart } from "./charts.js?v=20261231d";
-import { renderShellPane } from "./console.js?v=20261231d";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatUptime, ico, pct, renderFwRuleForm, renderFwRuleRows, renderGuestAccessRows, renderGuestNatSection, renderNotesPanel, renderObjectAclSection, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20270101a";
+import { renderSvgChart } from "./charts.js?v=20270101a";
+import { renderShellPane } from "./console.js?v=20270101a";
 
 export function renderCtView(t, host, toolbar) {
   let heading = `${state.scopeType.toUpperCase()} - ${state.tab}`;
@@ -267,6 +267,7 @@ export function renderCtView(t, host, toolbar) {
             <tr><td>Swap usage</td><td>${swapPct}% (${formatBytes(swapUsedB)} of ${ct?.swap_max_mb || 0} MiB)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${swapPct}%"></div></div></td></tr>
             <tr><td>Bootdisk size</td><td>${diskTotalB > 0 ? `${diskPct}% (${formatBytes(diskUsedB)} of <strong>${formatBytes(diskTotalB)}</strong>)<div class="bar" style="margin-top:4px;"><div class="bar-fill" style="width:${diskPct}%"></div></div>` : `<code>${esc(ct?.rootfs_path || `/var/lib/lxc/${state.scopeId}/rootfs`)}</code>`}</td></tr>
             <tr><td>Network</td><td><code>${ct?.net_mode === "none" ? "No NIC" : ct?.net_mode === "nat" ? "NAT" : esc(ct?.bridge || "vmbr0")}</code></td></tr>
+            ${running && ct?.net_mode !== "none" && ipDisplay === "-" && (ct?.uptime_secs || 0) > 60 ? `<tr><td>Address</td><td><span class="status-tag status-stopped">None</span> <span>The container has no address since it started, so it has no network. Check its network settings, and whether a firewall keeps DHCP from it.</span></td></tr>` : ""}
             ${ct?.net_mode === "none" ? "" : renderGuestAccessRows(ct?.ipv4, ct?.ipv6)}
           </tbody></table></section>
       </div>

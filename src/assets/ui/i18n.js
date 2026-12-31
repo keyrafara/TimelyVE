@@ -26,6 +26,7 @@ const WORDS = {
   "Unknown browser": "Browser tidak dikenal",
   "IPv4 inbound is not possible on this node; informational only. Use IPv6.": "IPv4 dari luar tidak bisa masuk ke node ini; ini hanya informasi. Pakai IPv6.",
   "KVM Enabled": "KVM Aktif",
+  "The container has no address since it started, so it has no network. Check its network settings, and whether a firewall keeps DHCP from it.": "Container ini belum punya alamat sejak dinyalakan, jadi tidak punya jaringan. Periksa pengaturan jaringannya, dan apakah ada firewall yang menghalangi DHCP.",
   "TOTP Enabled": "TOTP Aktif",
   "Yes · VLAN": "Ya · VLAN",
   "started (enabled)": "berjalan (aktif)",
