@@ -427,6 +427,8 @@ async fn unpacked_size(archive: &Path) -> Result<u64, String> {
 /// Take everything from the settings that reaches out of the VM.
 pub(crate) fn make_vm_alone(cfg: &mut crate::kvm::VmConfig) {
     cfg.net_mode = "none".into();
+    // Before that, a VM without a network still had one of QEMU.
+    cfg.hardware = crate::kvm::HARDWARE;
     cfg.extra_nics.clear();
     cfg.vlan = None;
     cfg.iso = None;
@@ -445,6 +447,7 @@ pub(crate) fn make_vm_alone(cfg: &mut crate::kvm::VmConfig) {
 fn is_alone_vm(cfg: &crate::kvm::VmConfig) -> bool {
     let disks = std::iter::once(&cfg.volume_uri).chain(cfg.extra_disk_meta.iter().map(|m| &m.volume_uri));
     cfg.net_mode == "none"
+        && cfg.hardware > 0
         && cfg.extra_nics.is_empty()
         && cfg.pci_devices.is_empty()
         && cfg.usb_devices.is_empty()

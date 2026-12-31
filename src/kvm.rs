@@ -406,6 +406,10 @@ pub struct VmConfig {
     /// Saved state to resume from while `hibernated`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernate_snapshot: Option<String>,
+    /// How it is built, for what is not a setting. 0 is as up to 1.4.0: memory
+    /// that was saved with it fits no other.
+    #[serde(default, skip_serializing_if = "is_before_1_5")]
+    pub hardware: u32,
 }
 
 const DEFAULT_SHARE_TAG: &str = "timely_share";
@@ -2565,6 +2569,7 @@ pub fn create_vm_staged(mut req: CreateVmRequest, place: &Place, stage: &dyn Fn(
         extra_disk_meta: Vec::new(),
         hookscript: validate_hookscript(req.hookscript.as_deref().unwrap_or(""))?,
         share_tag: None,
+        hardware: HARDWARE,
         hibernate_snapshot: None,
     };
     normalize_config_strings(&mut cfg);
@@ -2948,6 +2953,18 @@ pub fn start_vm(id: u32) -> Result<(), String> {
 
 const NIC_ROM: u64 = 512 * 1024;
 
+/// Network cards with a ROM of `NIC_ROM`, and none when it has no network.
+pub const HARDWARE: u32 = 1;
+
+fn is_before_1_5(hardware: &u32) -> bool {
+    *hardware == 0
+}
+
+/// Whether there is memory of the VM to go back to, or nobody knows.
+fn has_saved_memory(id: u32, cfg: &VmConfig) -> bool {
+    cfg.hibernated || list_snapshots(id).map_or(true, |list| list.iter().any(|s| s.include_ram || !s.size.starts_with('0')))
+}
+
 /// What a running VM really has. Its state fits nothing else, and "q35" is
 /// another machine in every version of QEMU.
 #[derive(Debug, Clone, Default)]
@@ -2982,6 +2999,10 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
         cfg.pending.clear();
         // It has what was changed now. Revert is for what comes after this.
         cfg.pending_orig = None;
+        crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
+    }
+    if incoming_port.is_none() && cfg.hardware < HARDWARE && !has_saved_memory(id, &cfg) {
+        cfg.hardware = HARDWARE;
         crate::state::save_secret_json_or_log(vm_config_path(id), &cfg);
     }
     let sockets = cfg.sockets.max(1);
@@ -3025,7 +3046,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
     cmd.args([
         "-name", &safe_vm_name,
         // Guest Host identity: fastfetch/DMI shows "Host: TimelyVE"
-        "-smbios", "type=0,vendor=Timely,version=1.4.0",
+        "-smbios", "type=0,vendor=Timely,version=1.5.0",
         "-smbios", "type=1,manufacturer=Timely,product=TimelyVE,family=TimelyVE",
         "-smbios", "type=2,manufacturer=Timely,product=TimelyVE",
         "-machine", &machine_arg,
@@ -3251,6 +3272,7 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
     // The same everywhere: the ROM of a network card has another size in every
     // distribution, and a VM only moves to a machine of the same shape.
     let rom = match (incoming_port, running_as.and_then(|r| r.rom)) {
+        (None, _) if cfg.hardware == 0 => String::new(),
         (None, _) => format!(",romsize={NIC_ROM}"),
         (Some(_), Some(rom)) => format!(",romsize={rom}"),
         (Some(_), None) => String::new(),
@@ -3265,7 +3287,9 @@ pub fn start_vm_with_incoming(id: u32, incoming_port: Option<u16>, running_as: O
         ]);
     } else if net_mode == "none" {
         // Without it QEMU adds a network of its own.
-        cmd.args(["-nic", "none"]);
+        if cfg.hardware > 0 {
+            cmd.args(["-nic", "none"]);
+        }
     } else {
         let tap0 = format!("tap{id}i0");
         if setup_vm_tap(&tap0, &cfg.bridge, cfg.vlan) {
