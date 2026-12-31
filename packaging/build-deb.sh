@@ -72,6 +72,9 @@ timelyve (${VERSION}) trixie; urgency=medium
   * Restore tests under Datacenter > Backup: on a schedule a backup is restored as a
     temporary guest without a network, started and removed again, and a notification
     is sent if that fails. They are off until you switch them on.
+  * On a phone the search, the snapshots of a VM, the limits of a pool and long titles
+    of dialogs are readable, and the open tab is in view. More texts are in Indonesian.
+  * The ISO has nothing of the computer that made it in /sys any more.
   * A VM with the network mode "none" really has no network now, from its next start.
     One that hibernates, or has snapshots with RAM, keeps its hardware until then.
   * A template for notifications without a place for the title or the message no

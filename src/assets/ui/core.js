@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20261231a";
-import { showLanguage } from "./i18n.js?v=20261231a";
+import { showToast } from "./components.js?v=20261231b";
+import { showLanguage } from "./i18n.js?v=20261231b";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};

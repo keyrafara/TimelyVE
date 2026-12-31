@@ -1,4 +1,4 @@
-import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261231a";
+import { $, esc, formatTime, ico, pct, renderStorageBar, renderTagPills, state } from "./core.js?v=20261231b";
 
 // Assign innerHTML only when it changed; a silent poll must not
 // rebuild the tree/context/dock DOM (flicker, lost scroll/focus).
@@ -403,9 +403,9 @@ function allContextTabs() {
 /* On phones the tabs are one row to swipe: the open one must be in view. */
 let shownTab = "";
 function showActiveTab() {
-  const key = `${state.scopeType}:${state.scopeId}:${state.tab}`;
   const nav = $("#context-nav");
   const active = nav?.querySelector(".ctx-item.active, .ctx-row.active");
+  const key = `${state.scopeType}:${state.scopeId}:${state.tab}:${active?.dataset.subVal || ""}`;
   if (active && shownTab !== key) {
     shownTab = key;
     if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = active.offsetLeft - nav.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
