@@ -93,3 +93,7 @@ change them, and take a result as news:
 - shares opened from Windows, macOS and phones
 - the ISO on real hardware, and with Secure Boot
 - mail to real servers
+- backups, moves and restore tests of VMs with an operating system that writes at
+  that moment, and of disks with hundreds of gigabytes; the VMs of the tests are small
+  and only read
+- a speed limit for copies to S3, rclone and Proxmox Backup Server
