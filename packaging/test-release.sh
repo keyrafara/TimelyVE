@@ -258,8 +258,14 @@ END
   pid="$(on 'lxc-info -n before -pH')"
 
   if dpkg --compare-versions "$from" lt 1.5.0; then website_on; fi
+  # A watchdog that the panel resets, and that nobody may forget in the update.
+  local boot updated
+  on '. ./helpers; login >/dev/null; api PUT /ha/watchdog "{\"softdog_enabled\":true}"' > /dev/null || fail "the watchdog is switched on"
+  until_ok 60 "the watchdog of the host runs" on 'grep -q "^active" /sys/class/watchdog/watchdog0/state'
+  boot="$(on 'cat /proc/sys/kernel/random/boot_id')"
   LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
   ok "update to $to"
+  updated=$SECONDS
   check "the package is $to" on "[ \"\$(dpkg-query -W -f '\${Version} \${Status}' timelyve)\" = '$to install ok installed' ]"
   until_ok 120 "login after the update" on '. ./helpers; [ "$(login)" = 200 ]'
   check "the panel says $to" on ". ./helpers; api GET /version | grep -qF '$to'"
@@ -289,6 +295,8 @@ END
     signing_in stay
     check "only root reads the devices that are signed in" on '[ "$(stat -c "%a %U" /etc/timely/sessions.json)" = "600 root" ]'
   fi
+  [ $((SECONDS - updated)) -gt 150 ] || sleep $((151 - SECONDS + updated))
+  check "the watchdog did not restart the host after the update" on "[ \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$boot' ] && grep -q '^inactive' /sys/class/watchdog/watchdog0/state"
   on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
   sleep 5
   until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'

@@ -319,6 +319,7 @@ pub fn may_run_here(guest: &GuestRef) -> Result<(), String> {
 // --- The watchdog -------------------------------------------------------------------
 
 const DEVICE: &str = "/dev/watchdog";
+const STATE: &str = "/sys/class/watchdog/watchdog0/state";
 
 #[derive(Default)]
 struct Watchdog {
@@ -358,6 +359,18 @@ impl Watchdog {
         self.file = Some(file);
     }
 
+    /// Up to 1.4.0 the watchdog was used on every host where it was switched
+    /// on, and went on when that service was replaced. Nobody would reset it
+    /// now. One that somebody else has cannot be opened, and is left alone.
+    fn take_from_before(&mut self) {
+        let runs = fs::read_to_string(STATE).map_or(true, |s| s.trim() == "active");
+        if !runs || Path::new(ARMED_HERE).exists() || !cluster::get_watchdog_cfg().softdog_enabled {
+            return;
+        }
+        self.file = fs::OpenOptions::new().write(true).open(DEVICE).ok();
+        self.stop();
+    }
+
     fn stop(&mut self) {
         use std::io::Write;
         // An earlier process may have left it running.
@@ -371,7 +384,7 @@ impl Watchdog {
         }
         drop(file);
         let _ = fs::remove_file(ARMED_HERE);
-        if fs::read_to_string("/sys/class/watchdog/watchdog0/state").is_ok_and(|s| s.trim() == "active") {
+        if fs::read_to_string(STATE).is_ok_and(|s| s.trim() == "active") {
             // Some cannot be stopped. It is reset for as long as the host runs.
             self.file = fs::OpenOptions::new().write(true).open(DEVICE).ok();
             self.endless = self.file.is_some();
@@ -410,6 +423,7 @@ fn ticker(seconds: u64) -> tokio::time::Interval {
 /// may delay them.
 async fn keep_in_touch() {
     let mut watchdog = Watchdog::default();
+    watchdog.take_from_before();
     let mut interval = ticker(lease::BEAT);
     let mut unused: HashMap<(String, u64), Instant> = HashMap::new();
     #[cfg(unix)]
