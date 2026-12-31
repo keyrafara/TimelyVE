@@ -525,11 +525,25 @@ pub fn allowed_notification_targets(cfg: &NotificationConfig, title: &str, messa
     out
 }
 
-pub fn render_notify_template(tpl: &str, title: &str, message: &str) -> String {
-    if tpl.trim().is_empty() {
-        return String::new();
-    }
-    tpl.replace("{title}", title).replace("{message}", message)
+fn fill_in(template: &str, title: &str, message: &str) -> String {
+    template.replace("{title}", title).replace("{message}", message)
+}
+
+/// The subject and the text of a notification. Whatever the templates are, they
+/// say what happened.
+fn render_notification(cfg: &NotificationConfig, title: &str, message: &str) -> (String, String) {
+    let (subject, body) = (cfg.subject_template.trim(), cfg.body_template.trim());
+    let subject = match subject {
+        "" => format!("[TimelyVE] {title}"),
+        s if s.contains("{title}") || s.contains("{message}") => fill_in(s, title, message),
+        s => format!("{s} {title}"),
+    };
+    let body = match body {
+        "" => message.to_string(),
+        b if b.contains("{message}") => fill_in(b, title, message),
+        b => format!("{message}\n\n{}", fill_in(b, title, message)),
+    };
+    (subject, body)
 }
 
 fn targets_for_matcher(target: &str) -> Vec<&'static str> {
@@ -586,14 +600,7 @@ pub async fn dispatch_notification_filtered(
 ) -> Result<Vec<String>, String> {
     let cfg = get_notification_config();
     let targets = resolve_notification_targets(&cfg, title, message, target_filter, matcher_name)?;
-    let rendered_subject = {
-        let s = render_notify_template(&cfg.subject_template, title, message);
-        if s.is_empty() { format!("[TimelyVE] {title}") } else { s }
-    };
-    let rendered_body = {
-        let b = render_notify_template(&cfg.body_template, title, message);
-        if b.is_empty() { message.to_string() } else { b }
-    };
+    let (rendered_subject, rendered_body) = render_notification(&cfg, title, message);
     let mut delivered = Vec::new();
     let mut errors = Vec::new();
 
@@ -1855,7 +1862,16 @@ mod tests {
         });
         assert_eq!(allowed_notification_targets(&cfg, "Backup failed", "error"), vec!["smtp"]);
         assert!(allowed_notification_targets(&cfg, "HA failover", "node2").is_empty());
-        assert_eq!(render_notify_template("[Alert] {title}", "Disk", "Full"), "[Alert] Disk");
+        let with = |subject: &str, body: &str| {
+            let cfg = NotificationConfig { subject_template: subject.into(), body_template: body.into(), ..Default::default() };
+            render_notification(&cfg, "Disk", "Full")
+        };
+        assert_eq!(with("", " "), ("[TimelyVE] Disk".into(), "Full".into()));
+        assert_eq!(with("[Alert] {title}", "{title}: {message}!"), ("[Alert] Disk".into(), "Disk: Full!".into()));
+        assert_eq!(with("{message}", "{message}"), ("Full".into(), "Full".into()));
+        // Without a place for it, what happened is added.
+        assert_eq!(with("Server 3", "Call Ann"), ("Server 3 Disk".into(), "Full\n\nCall Ann".into()));
+        assert_eq!(with("Server 3", "About {title}"), ("Server 3 Disk".into(), "Full\n\nAbout Disk".into()));
         assert_eq!(resolve_notification_targets(&cfg, "any", "any", Some("webhook"), None).unwrap(), vec!["webhook"]);
         assert_eq!(resolve_notification_targets(&cfg, "any", "any", None, Some("backup-only")).unwrap(), vec!["smtp"]);
         assert!(resolve_notification_targets(&cfg, "any", "any", None, Some("missing")).is_err());
