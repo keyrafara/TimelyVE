@@ -52,11 +52,14 @@ timelyve (${VERSION}) trixie; urgency=medium
     LXC did it as well, also with those that belong to another node by now.
   * Moving a guest to another node checks for its networks and storages there,
     takes public ports of private networks along, and survives a power failure on
-    either side. Container names are unique in a cluster.
+    either side, also while a running VM changes over. Container names are unique in a cluster.
   * People who sign in with LDAP or OpenID Connect can get permissions, as
     name@realm, and groups fetched from the server count for them. OpenID Connect
     works with a CA of your own, ldap:// is encrypted, and a server that does not
     answer no longer keeps a login waiting.
+  * A disk that is restored, copied or moved to ZFS or LVM waits for its new volume.
+    Before, it could end up as a file in the memory of the host, and be lost when
+    that stopped. If there is one like that, a notification says what to do.
   * Speed limits for backups, restores, replication and moving guests: one for the
     host under Datacenter > Options, and one for each job. There is none by default.
   * Incremental backups of VMs, if you choose them: only what changed since the last

@@ -107,7 +107,8 @@ def login(n):
 def up(n): return machines[n].poll() is None and on(n, "echo yes", 15, False) == "yes"
 def boot(n): return on(n, "cat /proc/sys/kernel/random/boot_id", 15, False)
 def runs(name): return [n for n in NODES if machines[n].poll() is None and on(n, f"lxc-info -n {name} -sH 2>/dev/null", 10, False) == "RUNNING"]
-def runs_vm(vm): return [n for n in NODES if machines[n].poll() is None and on(n, f"kill -0 $(cat /run/timely/vm-{vm}.pid 2>/dev/null) 2>/dev/null && echo yes", 10, False) == "yes"]
+# Not only a process: one that waits for the rest of a move does not run.
+def runs_vm(vm): return [n for n in NODES if machines[n].poll() is None and on(n, f"timely vm state {vm} 2>/dev/null", 10, False) == "running"]
 
 
 class Watch(threading.Thread):

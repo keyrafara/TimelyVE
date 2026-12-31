@@ -151,7 +151,7 @@ incremental_on() {
   [ "$(stat -c %s "$second")" -lt 50000000 ] || fail "the second backup on $st stored everything"
   for i in 0 1; do
     api POST "/backups/${names[$i]}/restore" "{\"target_id\":80$i,\"target_storage\":\"$st\"}" > /root/bak.json || fail "a restore on $st: $(cat /root/bak.json)"
-    [ -b "$(volume_of 80$i)" ] || fail "VM 80$i has no volume on $st"
+    [ -b "$(volume_of 80$i)" ] || fail "VM 80$i has no volume on $st: $(ls -lL "$(volume_of 80$i)" 2>&1)"
     [ "$(sum_of 80$i)" = "${sums[$i]}" ] || fail "the disk of VM 80$i on $st is another one"
     api DELETE "/vms/80$i?confirm=80$i" > /dev/null || fail "VM 80$i cannot be removed"
   done
