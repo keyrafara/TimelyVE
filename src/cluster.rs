@@ -2352,7 +2352,10 @@ async fn move_vm_files(
         }
         // It is there now, whatever happens to this host.
         going.stage(crate::moving::Stage::Complete)?;
-        let _ = crate::kvm::stop_vm(vmid, true);
+        if let Err(e) = crate::kvm::kill_vm(vmid).await {
+            // The note of this move stays, so what is left here goes later.
+            return Err(Stopped { why: format!("VM {vmid} runs on {target_node} now, but was not removed here yet: {e}"), clean: false });
+        }
         return Ok(format!("Live migration completed to {target_node} ({host}:{mig_port})"));
         }
     }

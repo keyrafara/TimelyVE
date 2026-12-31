@@ -69,7 +69,6 @@ def qemu(vm, command, **arguments):
 BOOTS = bytes.fromhex("31c08ed8" "66a16c04" "66a30006" "be187c" "b442b280cd13" "ebf8" "00" "1000400000000010" + "00" * 8).ljust(510, b"\0") + b"\x55\xaa"
 def started(vm): return int(qemu(vm, "human-monitor-command", **{"command-line": "xp /1wx 0x600"}).split()[-1], 16)
 def pid(vm): return int(open(f"/run/timely/vm-{vm}.pid").read())
-# A process that ends has no command line any more, but may still hold its disk.
 def alive(process): return os.path.exists(f"/proc/{process}")
 def shown(vm): return next(v for v in call("GET", "/vms")[1] if v["id"] == vm)["status"]
 
@@ -94,8 +93,7 @@ def after(name, vm, pid_before, clock, snapshot):
     check(started(vm) == clock, "its system did not start again")
     until(30, "the panel says that it runs", lambda: shown(vm) == "running")
     does("it is switched off", "POST", f"/vms/{vm}/stop", {})
-    until(60, "it is off", lambda: not alive(pid_before) and shown(vm) == "stopped")
-    does("it is switched on", "POST", f"/vms/{vm}/start", {})
+    does("it is switched on right after that", "POST", f"/vms/{vm}/start", {})
     until(120, "its system starts from the beginning", lambda: started(vm) not in (0, clock))
     check(pid(vm) != pid_before and shown(vm) == "running", "the panel says that it runs again")
     if snapshot:
@@ -104,7 +102,7 @@ def after(name, vm, pid_before, clock, snapshot):
         check(alive(pid(vm)) and shown(vm) == "running" and qemu(vm, "query-status")["status"] == "running", "it runs on from there")
     last = pid(vm)
     does("it is removed", "DELETE", f"/vms/{vm}?confirm={vm}&force=1")
-    until(60, "nothing of it is left", lambda: not alive(last) and not os.path.exists(f"/var/lib/timely/images/vm-{vm}.qcow2"))
+    check(not alive(last) and not os.path.exists(f"/var/lib/timely/images/vm-{vm}.qcow2"), "nothing of it is left")
 
 
 does("root signs in", "POST", "/auth/login", {"username": "root", "password": password, "realm": "pam"})

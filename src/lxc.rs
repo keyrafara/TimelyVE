@@ -4065,7 +4065,7 @@ pub fn container_action(name: &str, action: &str) -> Result<(), String> {
         let _ = fs::remove_file(img);
     }
     for ds in destroy_zfs {
-        let _ = Command::new("zfs").args(["destroy", "-r", &ds]).status();
+        crate::storage_pools::destroy_dataset(&ds);
     }
     if action == "destroy" {
         crate::state::keep_removed("/var/lib/lxc");

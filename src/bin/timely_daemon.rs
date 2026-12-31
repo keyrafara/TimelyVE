@@ -3821,7 +3821,7 @@ async fn api_vm_action(State(state): State<AppState>, headers: HeaderMap, Path((
     let res = match action.as_str() {
         "start" => start_vm(id),
         "shutdown" => qmp_shutdown(id).await,
-        "stop" => stop_vm(id, true),
+        "stop" => timely_core::kvm::kill_vm(id).await,
         "pause" | "resume" | "reset" | "hibernate" => qmp_simple_action(id, &action).await.map(|_| ()),
         _ => Err("Unsupported VM action".into()),
     };
@@ -3880,7 +3880,10 @@ async fn api_delete_vm(State(state): State<AppState>, headers: HeaderMap, Path(i
     let vm_guest = list_vms().ok().and_then(|vms| vms.into_iter().find(|v| v.config.id == id))
         .map(|v| (v.config.name.clone(), v.guest_ips.iter().find(|i| i.split('.').count() == 4).cloned().unwrap_or_default()));
     let running = timely_core::kvm::read_running_pid(id).is_some();
-    let res = q.refuses(&format!("VM {id}"), running).and_then(|()| delete_vm(id));
+    let res = match q.refuses(&format!("VM {id}"), running) {
+        Ok(()) => tokio::task::spawn_blocking(move || delete_vm(id)).await.unwrap_or_else(|e| Err(e.to_string())),
+        Err(e) => Err(e),
+    };
     if res.is_ok() {
         if let Some((name, ip)) = vm_guest {
             let _ = tokio::task::spawn_blocking(move || timely_core::nat::delete_rules_for_guest(&GuestRef::Vm(id), &name, &ip)).await;
@@ -5177,7 +5180,7 @@ async fn api_remove_vm_disk(
     if let Err(e) = require_priv(&state, &headers, &format!("/vms/{id}"), "VM.Config.Disk").await {
         return e.into_response();
     }
-    let res = remove_vm_extra_disk(id, idx);
+    let res = tokio::task::spawn_blocking(move || remove_vm_extra_disk(id, idx)).await.unwrap_or_else(|e| Err(e.to_string()));
     state
         .tasks
         .record_instant("vm-del-disk", &format!("vm/{id}/disk{}", idx + 1), &res.as_ref().map(|_| ()).map_err(|e| e.clone()))

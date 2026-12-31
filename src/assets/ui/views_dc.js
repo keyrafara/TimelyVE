@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261231b";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261231b";
-import { renderPools, renderRoles } from "./access.js?v=20261231b";
-import { renderApiDoc } from "./api_doc.js?v=20261231b";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20261231c";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20261231c";
+import { renderPools, renderRoles } from "./access.js?v=20261231c";
+import { renderApiDoc } from "./api_doc.js?v=20261231c";
 
 /// Whether backups can be restored and started, tried on a schedule.
 function restoreTests() {
@@ -27,9 +27,14 @@ function restoreTests() {
             <button type="button" class="btn-secondary" data-restore-test-run>Test Now</button>
           </form>
           <p class="helper-text">The newest backup of a guest is restored as a temporary guest without a network, started, and removed again. The original is not touched. If that fails, a notification is sent. Guests that were tried longest ago come first.</p>
+          <p class="helper-text">${startTimes(state.telemetry)}</p>
           <div class="table-wrap"><table><thead><tr><th>Guest</th><th>Archive</th><th>Date</th><th>Result</th></tr></thead>
           <tbody>${rows.map(([guest, r]) => `<tr><td><code>${esc(guest)}</code></td><td><code>${esc(r.archive)}</code></td><td>${formatDateTime(r.at)}</td><td data-say><span class="status-tag status-${r.ok ? "running" : "stopped"}">${r.ok ? "ok" : "failed"}</span> <span class="helper-text">${esc(r.text)}</span></td></tr>`).join("") || `<tr><td colspan="4">Nothing was tried yet.</td></tr>`}</tbody></table></div>
         </section>`;
+}
+
+function startTimes(t) {
+  return t?.time_zone ? `Start times are on the clock of the host: ${esc(t.time_zone)}. Each node of a cluster uses its own.` : "";
 }
 
 export function renderDatacenterView(t, host, toolbar) {
@@ -390,6 +395,7 @@ export function renderDatacenterView(t, host, toolbar) {
             <button type="submit" class="btn-primary">Add Schedule</button>
           </form>
           <p class="helper-text">An incremental backup of a VM stores only what changed since the last one in the same storage. Each can be restored and removed by itself. Backups that are encrypted or copied to the remote storage automatically, and those of containers, are always full.</p>
+          <p class="helper-text">${startTimes(t)}</p>
           <div class="table-wrap"><table><thead><tr><th>ID</th><th>Node / Target</th><th>Pool / Comp / Mode</th><th>Schedule</th><th>Retention (GFS)</th><th>Last Result</th><th>Actions</th></tr></thead>
           <tbody>${state.schedules.map((s) => `<tr><td>${s.id}</td><td><code>${esc(s.node || "all")}</code> · ${esc(s.selection_mode || "include")}: ${s.pool ? `pool ${esc(s.pool)}` : (s.vmid ? `VM ${s.vmid}` : (s.ct_name ? `CT ${esc(s.ct_name)}` : esc(s.target_type || "all")))}</td><td><code>${esc(s.target_storage || "local")}</code> (${s.incremental ? "incremental" : esc(s.compression || "zstd")}, ${esc(s.mode || "snapshot")})</td><td data-say>Every ${s.interval_hours}h${s.start_time ? ` @ ${esc(s.start_time)}` : ""}${s.speed_limit_mbps ? `<br><code>${s.speed_limit_mbps} MB/s</code>` : ""}</td><td>last=${s.keep_last || 5}${s.keep_daily ? ` d=${s.keep_daily}` : ""}${s.keep_weekly ? ` w=${s.keep_weekly}` : ""}${s.keep_monthly ? ` m=${s.keep_monthly}` : ""}${s.keep_yearly ? ` y=${s.keep_yearly}` : ""}</td><td>${s.last_status === "failed" ? `<span class="status-tag status-stopped">failed</span> ${s.last_attempt ? formatTime(s.last_attempt) : ""}<br><span class="helper-text">${esc(s.last_error || "")}</span>` : (s.last_status === "ok" ? `<span class="status-tag status-running">ok</span> ${formatTime(s.last_success || s.last_run)}${(s.last_created || []).length ? `<br><span class="helper-text">${esc(s.last_created.join(", "))}</span>` : ""}` : (s.last_run ? formatTime(s.last_run) : "Pending"))}</td><td><div class="action-row"><button type="button" class="btn-secondary btn-xs" data-sched-run="${s.id}">Run Now</button><button type="button" class="btn-danger btn-xs" data-sched-del="${s.id}">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="7">No backup schedules configured.</td></tr>`}</tbody></table></div>
         </section>

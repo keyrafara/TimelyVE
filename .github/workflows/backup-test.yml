@@ -10,6 +10,7 @@ on:
     paths:
       - packaging/test-backup.py
       - src/backup.rs
+      - src/host_time.rs
       - src/speed.rs
       - src/incremental.rs
       - src/restore_test.rs
