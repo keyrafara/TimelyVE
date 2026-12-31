@@ -1,6 +1,6 @@
-import { $, api, esc, flash, groupNatRules, natCopyAllText, openQuickFormModal, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261231c";
-import { connectShell } from "./console.js?v=20261231c";
-import { renderContextNav } from "./tree.js?v=20261231c";
+import { $, api, esc, flash, groupNatRules, natCopyAllText, openQuickFormModal, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20261231d";
+import { connectShell } from "./console.js?v=20261231d";
+import { renderContextNav } from "./tree.js?v=20261231d";
 
 export async function handleNodeClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -522,6 +522,7 @@ export async function handleNodeSubmit(e, formId, ctx) {
           proto: String(fd.get("proto") || "tcp"),
           label: String(fd.get("label") || ""),
         });
+        e.target.reset();
         flash(`Forward added: public ${r.data.public_port}/${r.data.proto} -> ${r.data.guest_ip}:${r.data.guest_port}`);
         await refreshAll();
       } catch (err) { state.error = err.message; renderMain(); }

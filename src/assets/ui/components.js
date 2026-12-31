@@ -50,6 +50,14 @@ document.addEventListener("pointerdown", (e) => {
   if (openPopup && !openPopup.wrap.contains(e.target) && !openPopup.list.contains(e.target)) closePopup();
 }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopup(); });
+// The title of a select belongs to the native one, which would open the list of
+// the browser. It leads to our button instead.
+document.addEventListener("click", (e) => {
+  const sel = e.target.closest?.("label")?.control;
+  if (!sel?.classList.contains("kf-select-native") || e.target.closest(".kf-select")) return;
+  e.preventDefault();
+  sel.focus();
+});
 window.addEventListener("resize", closePopup);
 window.addEventListener("scroll", (e) => {
   if (openPopup && !openPopup.list.contains(e.target)) closePopup();
@@ -58,6 +66,8 @@ window.addEventListener("scroll", (e) => {
 function enhanceSelect(sel) {
   if (sel.dataset.kfEnhanced || sel.multiple || sel.size > 1) return;
   sel.dataset.kfEnhanced = "1";
+  // It loses the focus when it moves into the wrapper.
+  const focused = document.activeElement === sel;
   const wrap = document.createElement("span");
   wrap.className = "kf-select";
   // Carry layout-affecting inline styles (width/flex) onto the wrapper.
@@ -84,6 +94,7 @@ function enhanceSelect(sel) {
   chev.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>';
   btn.append(text, chev);
   wrap.appendChild(btn);
+  if (focused) btn.focus({ preventScroll: true });
 
   const sync = () => {
     const opt = sel.options[sel.selectedIndex];
@@ -92,7 +103,10 @@ function enhanceSelect(sel) {
     wrap.classList.toggle("is-disabled", sel.disabled);
   };
   sync();
+  sel.addEventListener("focus", () => btn.focus({ preventScroll: true }));
   sel.addEventListener("change", sync);
+  // A form that is emptied says so before it does it.
+  sel.form?.addEventListener("reset", () => setTimeout(sync));
   // Options/value are often rewritten by view code without a change
   // event; observe and resync so the button never shows stale text.
   new MutationObserver(sync).observe(sel, { childList: true, attributes: true, attributeFilter: ["disabled"] });
@@ -103,6 +117,20 @@ function enhanceSelect(sel) {
     configurable: true,
   });
 
+  // The list is not inside the wrapper, so it has its own keys.
+  const onListKey = (e) => {
+    const items = [...e.currentTarget.querySelectorAll(".kf-select-item:not(:disabled)")];
+    const cur = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[Math.min(cur + 1, items.length - 1)]?.focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); items[Math.max(cur - 1, 0)]?.focus(); }
+    if (e.key === "Escape" || e.key === "Tab") {
+      // Escape closes the list only, not the dialog around it.
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); }
+      closePopup();
+      btn.focus();
+    }
+  };
+
   const open = () => {
     if (sel.disabled) return;
     if (openPopup?.btn === btn) { closePopup(); return; }
@@ -110,6 +138,7 @@ function enhanceSelect(sel) {
     const list = document.createElement("div");
     list.className = "kf-select-list";
     list.setAttribute("role", "listbox");
+    list.addEventListener("keydown", onListKey);
     if (label) list.setAttribute("aria-label", label);
     let activeEl = null;
     [...sel.options].forEach((opt, i) => {
@@ -171,21 +200,15 @@ function enhanceSelect(sel) {
       }
     }
   });
-  wrap.addEventListener("keydown", (e) => {
-    if (!openPopup || openPopup.wrap !== wrap) return;
-    const items = [...openPopup.list.querySelectorAll(".kf-select-item:not(:disabled)")];
-    const cur = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); items[Math.min(cur + 1, items.length - 1)]?.focus(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); items[Math.max(cur - 1, 0)]?.focus(); }
-    if (e.key === "Tab") closePopup();
-  });
 }
 
 // Themed tooltip: replaces native title rendering. The title text is
 // moved to data-kf-tip so the browser never draws its own tooltip.
 let tipEl = null;
+let tipOf = null;
 function showTip(target) {
   hideTip();
+  tipOf = target;
   tipEl = document.createElement("div");
   tipEl.className = "kf-tooltip";
   tipEl.setAttribute("role", "tooltip");
@@ -248,6 +271,8 @@ function scan(root) {
 export function initComponents() {
   scan(document);
   new MutationObserver((muts) => {
+    // What it belongs to can go while the pointer is on it, without a word.
+    if (tipEl && !tipOf.isConnected) hideTip();
     for (const m of muts) for (const n of m.addedNodes) scan(n);
   }).observe(document.body, { childList: true, subtree: true });
 }

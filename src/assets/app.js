@@ -1,21 +1,21 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261231c";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261231c";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261231c";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20261231c";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261231c";
-import { renderVmView } from "./ui/views_vm.js?v=20261231c";
-import { renderCtView } from "./ui/views_ct.js?v=20261231c";
-import { renderStorageView } from "./ui/views_storage.js?v=20261231c";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261231c";
-import { bindWizards } from "./ui/wizards.js?v=20261231c";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261231c";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261231c";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261231c";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261231c";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20261231c";
-import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20261231c";
-import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261231c";
-import { initComponents } from "./ui/components.js?v=20261231c";
+import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20261231d";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20261231d";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20261231d";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20261231d";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20261231d";
+import { renderVmView } from "./ui/views_vm.js?v=20261231d";
+import { renderCtView } from "./ui/views_ct.js?v=20261231d";
+import { renderStorageView } from "./ui/views_storage.js?v=20261231d";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20261231d";
+import { bindWizards } from "./ui/wizards.js?v=20261231d";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20261231d";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20261231d";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20261231d";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20261231d";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20261231d";
+import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20261231d";
+import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20261231d";
+import { initComponents } from "./ui/components.js?v=20261231d";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -691,9 +691,30 @@ function renderAll(silent = false) {
   const activeTag = document.activeElement?.tagName;
   const focusedInMain = $("#main-content")?.contains(document.activeElement)
     && (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA");
-  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || focusedInMain || hasActiveConsole()))) {
+  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || state.sending || focusedInMain || hasActiveConsole()))) {
     renderMain();
   }
+}
+
+/** Every field of the page with a key that is the same after it is drawn again,
+    also when others, like the filters of tables, are added or gone. */
+function eachField(root, use) {
+  const seen = {};
+  root.querySelectorAll("input:not([data-own]), select:not([data-own]), textarea").forEach((el) => {
+    const name = `${el.form?.getAttribute("id") || ""}/${el.name || `${el.type}/${el.dataset.tableFilter || ""}`}`;
+    seen[name] = (seen[name] || 0) + 1;
+    use(el, el.id || `${name}:${seen[name]}`);
+  });
+}
+
+/** What a select shows before anybody chooses. */
+function preselected(sel) {
+  return ([...sel.options].find((o) => o.defaultSelected) || sel.options[0])?.value;
+}
+
+function showScheduleGuest(type) {
+  if ($("#sched-vm-wrap")) $("#sched-vm-wrap").hidden = type === "ct";
+  if ($("#sched-ct-wrap")) $("#sched-ct-wrap").hidden = type !== "ct";
 }
 
 function renderMain() {
@@ -732,10 +753,9 @@ function renderMain() {
   const savedFields = {};
   let savedFocusKey = "";
   if (sameView) {
-    mainEl.querySelectorAll("input:not([data-own]), select:not([data-own]), textarea").forEach((el, i) => {
-      const key = el.id || `${el.name || el.type}:${i}`;
-      savedFields[key] = { value: el.value, checked: el.checked };
-      if (document.activeElement === el) savedFocusKey = key;
+    eachField(mainEl, (el, key) => {
+      savedFields[key] = { value: el.value, checked: el.checked, changed: el.value !== (el.tagName === "SELECT" ? preselected(el) : el.defaultValue) };
+      if (document.activeElement === el || (el.tagName === "SELECT" && el.parentElement.contains(document.activeElement) && el.dataset.kfEnhanced)) savedFocusKey = key;
     });
   }
   const err = state.error ? `<div class="error-inline">${esc(state.error)}</div>` : "";
@@ -762,14 +782,18 @@ function renderMain() {
   });
   if (liveConsole) mainEl.querySelector(`#${liveConsole.id}`)?.replaceWith(liveConsole);
   if (sameView) {
-    mainEl.querySelectorAll("input:not([data-own]), select:not([data-own]), textarea").forEach((el, i) => {
-      const key = el.id || `${el.name || el.type}:${i}`;
+    eachField(mainEl, (el, key) => {
       const saved = savedFields[key];
       if (!saved) return;
       if (el.type === "checkbox" || el.type === "radio") el.checked = saved.checked;
+      else if (el.tagName === "SELECT") {
+        // Only what somebody chose here; the rest is as the server says.
+        if (saved.changed && [...el.options].some((o) => o.value === saved.value)) el.value = saved.value;
+        if (el.id === "sched-type-sel") showScheduleGuest(el.value);
+      }
+      else if (el.tagName === "TEXTAREA") { if (saved.changed) el.value = saved.value; }
       else if (saved.value !== undefined && el.value !== saved.value
-        && ["text","search","number","password","email","url","tel",""].includes(el.type || "")
-        && el.tagName !== "SELECT") el.value = saved.value;
+        && ["text","search","number","password","email","url","tel",""].includes(el.type || "")) el.value = saved.value;
       if (savedFocusKey === key) el.focus({ preventScroll: true });
     });
   } else {
@@ -1304,11 +1328,7 @@ function bindEvents() {
         renderCtTemplateSelect();
       }).catch(() => {});
     }
-    if (e.target.id === "sched-type-sel") {
-      const val = e.target.value;
-      if ($("#sched-vm-wrap")) $("#sched-vm-wrap").hidden = val === "ct";
-      if ($("#sched-ct-wrap")) $("#sched-ct-wrap").hidden = val !== "ct";
-    }
+    if (e.target.id === "sched-type-sel") showScheduleGuest(e.target.value);
     if (e.target.id === "bm-action") {
       const wrap = $("#bm-target-wrap");
       if (wrap) wrap.hidden = e.target.value !== "migrate";
@@ -1461,9 +1481,14 @@ function bindEvents() {
              ${ct.protection ? "" : `<div class="ctx-menu-sep"></div><button type="button" class="ctx-menu-item danger" data-ct-act="destroy" data-ct-name="${esc(ct.name)}">Remove</button>`}` : ""}`;
       }
     }
-    menu.style.left = `${Math.min(e.clientX, window.innerWidth - 190)}px`;
-    menu.style.top = `${Math.min(e.clientY, window.innerHeight - 240)}px`;
     menu.hidden = false;
+    const place = () => {
+      menu.style.left = `${Math.max(8, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8))}px`;
+      menu.style.top = `${Math.max(8, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8))}px`;
+    };
+    place();
+    // In another language it can be wider.
+    requestAnimationFrame(place);
     menu.querySelector("button.ctx-menu-item")?.focus();
   });
 
@@ -1880,7 +1905,14 @@ function bindEvents() {
     document.querySelectorAll("svg.perf-svg .chart-cross, svg.perf-svg .chart-dot").forEach((el) => { el.hidden = true; });
   });
 
+  // While a form is sent the page is not drawn again, or it would not be this
+  // form that is emptied afterwards.
   document.addEventListener("submit", async (e) => {
+    if (!e.target?.closest?.("#main-content")) return sendForm(e);
+    state.sending = (state.sending || 0) + 1;
+    try { await sendForm(e); } finally { state.sending -= 1; }
+  });
+  const sendForm = async (e) => {
     const formId = e.target?.getAttribute?.("id") || "";
     // Never as a page load: that would put the fields, passwords too, in the address.
     if (e.target?.getAttribute?.("method") !== "dialog") e.preventDefault();
@@ -1911,7 +1943,7 @@ function bindEvents() {
       if (state.error) flash(state.error, true);
       else $("#quick-form-modal")?.close();
     }
-  });
+  };
 
   document.addEventListener("change", async (e) => {
     const fwTog = e.target.closest("[data-fw-toggle]");
