@@ -1,5 +1,5 @@
-import { $, api, esc, state } from "./core.js?v=20261231a";
-import { inIndonesian } from "./i18n.js?v=20261231a";
+import { $, api, esc, state } from "./core.js?v=20261231b";
+import { inIndonesian } from "./i18n.js?v=20261231b";
 
 let _consoleRenderMain = () => {};
 export function setConsoleRenderMain(fn) { _consoleRenderMain = fn; }
