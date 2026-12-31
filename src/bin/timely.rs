@@ -102,11 +102,10 @@ async fn main() -> ExitCode {
                     Some(c) => {
                         let qs = timely_core::enterprise::quorum_status();
                         println!(
-                            "Cluster: {} ({} nodes, quorate={}, corosync={})",
+                            "Cluster: {} ({} nodes{})",
                             c.cluster_name,
                             c.nodes.len(),
-                            qs.quorate,
-                            qs.corosync_installed
+                            if qs.corosync_installed { format!(", corosync quorate={}", qs.quorate) } else { String::new() }
                         );
                         for n in c.nodes {
                             println!("  - {} ({}, {})", n.name, n.role, n.endpoint);

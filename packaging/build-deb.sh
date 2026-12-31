@@ -48,6 +48,8 @@ timelyve (${VERSION}) trixie; urgency=medium
     node is armed. It needs three nodes or more. The watchdog can be switched off
     without a restart of the host, and an orderly shutdown stops guests first. The
     package corosync, if it is only installed, no longer keeps HA from working.
+  * When the host starts, only the panel starts containers, in their order. Before,
+    LXC did it as well, also with those that belong to another node by now.
   * Moving a guest to another node checks for its networks and storages there,
     takes public ports of private networks along, and survives a power failure on
     either side. Container names are unique in a cluster.
