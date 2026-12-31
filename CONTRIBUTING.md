@@ -60,8 +60,8 @@ restart or change a guest.
    the ISO and `SHA256SUMS`, and publishes them. Never move a published tag.
 5. Run **Test a release** by hand with the new version and the one before. It
    takes the published files, updates Debian 13 and Ubuntu 24.04 with a running
-   container, and installs the ISO with BIOS and UEFI. Only then tell people to
-   install it.
+   container and running VMs, and installs the ISO with BIOS and UEFI. Only then
+   tell people to install it.
 6. Set the versions in `release-test.yml` to the new ones.
 
 On a working branch `claude/**`, **Test a release** also runs when it or its
@@ -89,7 +89,7 @@ change them, and take a result as news:
 - clusters and high availability on real hardware; in virtual machines they are tried
 - Ceph, RBD and iSCSI storage, ZFS, LVM-thin and RAID on real disks, a network storage
   that disappears
-- an update while virtual machines run, and passing real devices to them
+- passing real devices to virtual machines
 - certificates from the real Let's Encrypt, and sign-in with Active Directory
 - shares opened from Windows, macOS and phones
 - the ISO on real hardware, and with Secure Boot

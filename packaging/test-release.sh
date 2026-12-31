@@ -2,8 +2,9 @@
 # Tests released files in a virtual machine of its own:
 #
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
-#     an update with a running container, a mail from the panel, API tokens for
-#     one resource pool each (test-pool.py), then a restart of the host. With
+#     an update with a running container and two running VMs (test-vm.py), a mail
+#     from the panel, API tokens for one resource pool each (test-pool.py), then
+#     a restart of the host. With
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
 #     before and after it, and sees which logins last. That changes this
 #     computer (names, nginx, a CA).
@@ -256,6 +257,8 @@ END
   local mail='nsenter -t "$(lxc-info -n before -pH)" -n python3 -c "import socket; socket.create_connection((\"10.99.0.2\", 25), 5)"'
   until_ok 30 "a guest made by hand reaches port 25" on "$mail"
   pid="$(on 'lxc-info -n before -pH')"
+  copy "$HERE/test-vm.py" /root/test-vm.py
+  LIMIT=600 on "python3 -I /root/test-vm.py before '$PASSWORD'" || fail "the VMs of $from"
 
   if dpkg --compare-versions "$from" lt 1.5.0; then website_on; fi
   # A watchdog that the panel resets, and that nobody may forget in the update.
@@ -281,6 +284,7 @@ END
   if dpkg --compare-versions "$from" lt 1.5.0; then website_off; fi
   check "the container was not interrupted" on "[ \"\$(lxc-info -n before -pH)\" = '$pid' ]"
   check "and still reaches port 25" on "$mail"
+  LIMIT=600 on "python3 -I /root/test-vm.py after '$PASSWORD'" || fail "the VMs of $from in $to"
   on 'nft flush ruleset'
   until_ok 60 "and gets its internet back when all firewall rules were taken away" on "$mail"
   LIMIT=600 on '. ./helpers; login >/dev/null; make after' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a new container"; }
