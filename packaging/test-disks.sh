@@ -130,6 +130,35 @@ vm_on() {
 }
 has() { [ "$(snaps "$VM")" = "$1" ] || fail "$2: the list says '$(snaps "$VM")'"; ok "$2"; }
 
+volume_of() { python3 -c 'import json,sys; print(json.load(open(f"/var/lib/timely/vms/{sys.argv[1]}.json"))["volume_uri"])' "$1"; }
+sum_of() { blockdev --flushbufs "$(volume_of "$1")"; sha256sum < "$(volume_of "$1")"; }
+newest() { ls -t /var/lib/timely/backups/timely-backup-vm-"$VM"-*.vminc 2>/dev/null | head -1 | xargs -r basename; }
+# The disk of a VM that is off, twice, and back into volumes of the same storage.
+incremental_on() {
+  local st="$1" at name="" old i
+  local -a names sums
+  for at in 100 700; do
+    dd if=/dev/urandom of="$(volume_of "$VM")" bs=1M seek="$at" count=40 conv=notrunc,fsync status=none || fail "dd"
+    old="$(newest)"
+    api POST "/vms/$VM/backup?incremental=1" > /root/bak.json || fail "an incremental backup on $st: $(cat /root/bak.json)"
+    for i in $(seq 240); do name="$(newest)"; [ -n "$name" ] && [ "$name" != "$old" ] && [ -e "/var/lib/timely/backups/$name.verify.json" ] && break; sleep 0.5; done
+    [ -n "$name" ] && [ "$name" != "$old" ] || fail "an incremental backup on $st did not come"
+    names+=("$name"); sums+=("$(sum_of "$VM")")
+    sleep 1
+  done
+  [ "${sums[0]}" != "${sums[1]}" ] || fail "nothing was written to $st"
+  local second="/var/lib/timely/backups/.incremental/${names[1]%.vminc}.pack"
+  [ "$(stat -c %s "$second")" -lt 50000000 ] || fail "the second backup on $st stored everything"
+  for i in 0 1; do
+    api POST "/backups/${names[$i]}/restore" "{\"target_id\":80$i,\"target_storage\":\"$st\"}" > /root/bak.json || fail "a restore on $st: $(cat /root/bak.json)"
+    [ -b "$(volume_of 80$i)" ] || fail "VM 80$i has no volume on $st"
+    [ "$(sum_of 80$i)" = "${sums[$i]}" ] || fail "the disk of VM 80$i on $st is another one"
+    api DELETE "/vms/80$i?confirm=80$i" > /dev/null || fail "VM 80$i cannot be removed"
+  done
+  for name in "${names[@]}"; do api DELETE "/backups/$name" > /dev/null || fail "a backup cannot be removed"; done
+  ok "two incremental backups of a volume on $st, restored to the same bytes"
+}
+
 does "a ZFS storage with a mirror" POST /storage/zfs "{\"name\":\"tank\",\"raid_level\":\"mirror\",\"devices\":$(names 5 6)}"
 vm_on tank
 does "a snapshot on ZFS" POST "/vms/$VM/snapshots" '{"name":"one","include_ram":false}'
@@ -145,6 +174,7 @@ does "another one" POST "/vms/$VM/snapshots" '{"name":"two","include_ram":false}
 zfs destroy "${snap%@*}@two" || fail "zfs destroy"
 does "one that was removed by hand can be deleted" DELETE "/vms/$VM/snapshots/two"
 has "" "and leaves the list too"
+incremental_on tank
 
 does "an LVM-Thin storage" POST /storage/lvmthin "{\"name\":\"thin\",\"device\":\"$(d 7)\"}"
 vm_on thin
@@ -154,6 +184,7 @@ does "another one" POST "/vms/$VM/snapshots" '{"name":"two","include_ram":false}
 lvremove -qq -f "thin/$(lvs --noheadings -o lv_name thin | tr -d ' ' | grep '_snap_two$')" || fail "lvremove"
 does "one that was removed by hand can be deleted" DELETE "/vms/$VM/snapshots/two"
 has "" "and leaves the list"
+incremental_on thin
 
 vm_on local
 does "a snapshot on a normal disk" POST "/vms/$VM/snapshots" '{"name":"one","include_ram":false}'

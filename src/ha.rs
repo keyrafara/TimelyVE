@@ -561,6 +561,15 @@ async fn guests_of(turn: &Turn, list: &[HaResource], tries: &mut HashMap<String,
                 if let Some(state) = &turn.state {
                     cluster::drop_taken_over_guest(ha, &owner, &state.nodes, &state.join_token).await;
                 }
+            } else if runs && ha.resource_type == "ct" && !told.contains(&format!("{name} twice")) {
+                // Nothing here starts it like that, but somebody can.
+                let there = turn.look_for(ha).await.unwrap_or_default();
+                if there.iter().any(|(node, runs)| *runs && *node == owner) {
+                    told.insert(format!("{name} twice"));
+                    let text = format!("{name} runs here and on {owner}, to which it belongs. Two of them damage its disk: stop the one on {}", turn.me);
+                    eprintln!("HA: {text}");
+                    let _ = crate::system::dispatch_alert("ha-runs-twice", "error", &format!("ha-twice:{name}"), "A container runs on two nodes", &text).await;
+                }
             }
         }
         if !ha.enabled || turn.maintenance.contains(&turn.me) || !Path::new(GUESTS_STARTED).exists() {
