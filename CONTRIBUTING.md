@@ -74,7 +74,8 @@ for one resource pool only (`test-pool.py`).
 
 **Test a cluster** (`test-cluster.sh`, `test-cluster.py`) has three hosts and a
 fourth machine with their storage, and signs in with a real LDAP server and a real
-OpenID Connect server (`test-realms.py`). It runs when it changes itself, and by hand.
+OpenID Connect server (`test-realms.py`). It runs when it or the code of high
+availability and of moves changes, and by hand.
 
 **Test backups** (`test-backup.py`) makes and restores backups with a speed limit and
 compares the disks, tries incremental backups with damaged and missing parts, and
