@@ -126,11 +126,7 @@ pub fn keep_nat_forwarding() {
     if guest_bridges.is_empty() || !on("/proc/sys/net/ipv4/ip_forward") {
         return;
     }
-    let uplinks = default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default());
-    let mut behind_host: Vec<String> = guest_bridges.iter().filter(|b| *b != "vmbr1" || serves_vmbr1()).cloned().collect();
-    behind_host.extend(crate::sdn::list_vnets().into_iter().filter(|v| v.zone_kind == "simple" && v.snat).map(|v| v.name));
-    crate::docker::keep_passing(&behind_host, &uplinks);
-    for iface in uplinks.iter().chain(&guest_bridges) {
+    for iface in uplinks().iter().chain(&guest_bridges) {
         let path = format!("/proc/sys/net/ipv4/conf/{iface}/forwarding");
         if Path::new(&path).exists() && !on(&path) {
             match fs::write(&path, "1") {
@@ -139,6 +135,45 @@ pub fn keep_nat_forwarding() {
             }
         }
     }
+}
+
+fn uplinks() -> Vec<String> {
+    default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default())
+}
+
+/// Guests behind this host, with what they need of it.
+fn behind_host() -> crate::passing::Behind {
+    let there = |b: &String| Path::new("/sys/class/net").join(b).exists();
+    // Those of all private networks have the same rules, for one name.
+    let short = |all: Vec<String>| {
+        let mut out: Vec<String> = Vec::new();
+        for b in all.into_iter().map(|b| if crate::private_net::is_name(&b) { crate::passing::private() } else { b }) {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+        out
+    };
+    let mut guests: Vec<String> = [nat_bridge()].into_iter().chain(serves_vmbr1().then(|| "vmbr1".to_string())).collect();
+    guests.extend(crate::sdn::list_vnets().into_iter().filter(|v| v.zone_kind == "simple" && v.snat).map(|v| v.name));
+    guests.retain(there);
+    let services = crate::guest_dhcp::services();
+    let inside = |ip: &str| services.iter().filter_map(|s| s.address).any(|(a, prefix)| crate::sdn::ip_matches_cidr(ip, &format!("{a}/{prefix}")));
+    crate::passing::Behind {
+        guests: short(guests),
+        served: short(services.iter().map(|s| s.bridge.clone()).collect()),
+        ways_out: uplinks(),
+        forwarded: crate::nat::forwarded().into_iter().filter(|(_, ip, _)| !inside(ip)).collect(),
+        filters_bridges: fs::read_to_string("/proc/sys/net/bridge/bridge-nf-call-iptables").is_ok_and(|v| v.trim() == "1"),
+    }
+}
+
+/// Called every few seconds, and after a change: neither Docker nor a firewall of
+/// the administrator that refuses at its end keeps guests from their network.
+pub fn keep_passing() {
+    let behind = behind_host();
+    crate::docker::keep_passing(&behind);
+    crate::passing::keep(&behind);
 }
 
 /// Load rules, given as text.
@@ -313,6 +348,7 @@ pub fn ensure_nat_bridge() -> Result<(), String> {
         guest_isolation_rules(bridge, "10.10.200.0/24", BLOCKED_FOR_NAT, &dns)
     );
     load_nft(&nft_rules).map_err(|e| format!("Failed configuring nftables NAT: {e}"))?;
+    keep_passing();
     // Another DHCP server on the bridge, or none, is no reason not to start.
     if let Err(e) = crate::guest_dhcp::update(&nat_service(bridge.to_string())) {
         eprintln!("{e}");

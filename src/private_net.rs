@@ -20,7 +20,7 @@ use crate::forget::GuestRef;
 use crate::sdn::{ip_matches_cidr, list_vnets, SdnVnet};
 
 /// Names of the bridges begin with this.
-const PREFIX: &str = "tpriv";
+pub(crate) const PREFIX: &str = "tpriv";
 const TABLE: &str = "timely_private";
 /// 10.201.0.0/24 and the following ones.
 const FIRST: u32 = u32::from_be_bytes([10, 201, 0, 0]);
@@ -333,6 +333,7 @@ fn after(v: &SdnVnet) {
             eprintln!("Firewall: {e}");
         }
     }
+    crate::network::keep_passing();
     if let Err(e) = crate::guest_dhcp::update(&crate::sdn::guest_service(v)) {
         eprintln!("{e}");
     }

@@ -12,6 +12,7 @@ pub mod ct_profile;
 mod ct_volumes;
 pub mod devices;
 mod docker;
+mod passing;
 pub mod enterprise;
 pub mod esxi;
 pub mod firewall;

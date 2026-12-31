@@ -628,8 +628,12 @@ async fn main() {
         std::thread::sleep(std::time::Duration::from_secs(2));
         loop {
             timely_core::network::keep_nat_forwarding();
-            for _ in 0..5 {
+            for turn in 0..5 {
                 timely_core::network::keep_nat_rules();
+                if turn % 2 == 0 {
+                    timely_core::nat::keep();
+                    timely_core::network::keep_passing();
+                }
                 timely_core::guest_ports::keep_attached();
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }

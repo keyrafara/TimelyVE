@@ -3,7 +3,7 @@
 //! Port-forwarding logic adapted from the Timely port-allocation design:
 //! anti-collision public port allocation (check listening sockets, existing
 //! NAT rules, and our own DB), Timely ranges (normal 1000-2500, Minecraft
-//! Java 10000-10500, Bedrock UDP 10501-10600), DNAT + FORWARD accept +
+//! Java 10000-10500, Bedrock UDP 10501-10600), DNAT +
 //! MASQUERADE. SSH gets a 2201-style sequential allocation.
 //!
 //! Managed rules persist in /etc/timely/nat-gateway.json and are re-applied
@@ -325,7 +325,7 @@ fn validate(req: &AddNatRuleRequest, rules: &[NatRule]) -> Result<u16, String> {
     Ok(req.public_port)
 }
 
-fn rule_args(rule: &NatRule, iface: &str) -> Vec<Vec<String>> {
+fn dnat_args(rule: &NatRule, iface: &str) -> Vec<String> {
     let dest = format!("{}:{}", rule.guest_ip, rule.guest_port);
     let comment = format!("{COMMENT_PREFIX}{}", rule.id);
     let mut dnat = vec!["-t".into(), "nat".into(), "PREROUTING".into()];
@@ -339,35 +339,39 @@ fn rule_args(rule: &NatRule, iface: &str) -> Vec<Vec<String>> {
         "-m".into(), "comment".into(), "--comment".into(), comment,
         "-j".into(), "DNAT".into(), "--to-destination".into(), dest,
     ]);
-    vec![
-        dnat,
-        vec!["FORWARD".into(), "-p".into(), rule.proto.clone(), "-d".into(), rule.guest_ip.clone(),
-             "--dport".into(), rule.guest_port.to_string(), "-j".into(), "ACCEPT".into()],
-        vec!["FORWARD".into(), "-p".into(), rule.proto.clone(), "-s".into(), rule.guest_ip.clone(),
-             "--sport".into(), rule.guest_port.to_string(), "-j".into(), "ACCEPT".into()],
-    ]
+    dnat
+}
+
+/// Up to 1.5.0 these stood at the end of FORWARD, behind a refusal if there was
+/// one. What has to pass is let through by `passing` and `docker` now.
+fn old_forward_args(rule: &NatRule) -> [Vec<String>; 2] {
+    let (port, accept) = (rule.guest_port.to_string(), ["-j".to_string(), "ACCEPT".to_string()]);
+    [("-d", "--dport"), ("-s", "--sport")].map(|(side, of)| {
+        let mut args: Vec<String> = ["FORWARD", "-p", &rule.proto, side, &rule.guest_ip, of, &port].map(String::from).into();
+        args.extend(accept.clone());
+        args
+    })
+}
+
+/// `args` begin with the chain, or with `-t` and a table. `what` is -C, -A or -D.
+fn iptables(bin: &str, what: &str, args: &[String]) -> (bool, String) {
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.insert(if args.first() == Some(&"-t") { 2 } else { 0 }, what);
+    run(bin, &args)
 }
 
 fn apply_rule(rule: &NatRule) -> Result<(), String> {
     ensure_ip_forward();
     let bin = iptables_bin();
     let iface = detect_iface();
-    for args in rule_args(rule, &iface) {
-        let check: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        let mut check_args = check.clone();
-        // insert -C after table selection: [ -t nat ] CHAIN ...
-        let pos = if check_args.first() == Some(&"-t") { 2 } else { 0 };
-        check_args.insert(pos, "-C");
-        if run(bin, &check_args).0 {
-            continue;
-        }
-        let mut add_args = check;
-        add_args.insert(pos, "-A");
-        let (ok, out) = run(bin, &add_args);
+    let dnat = dnat_args(rule, &iface);
+    if !iptables(bin, "-C", &dnat).0 {
+        let (ok, out) = iptables(bin, "-A", &dnat);
         if !ok {
             return Err(format!("iptables apply failed: {}", out.trim()));
         }
     }
+    remove_old_forward(bin, rule);
     // MASQUERADE for guest egress (Timely pattern), idempotent
     if !iface.is_empty() {
         let masq = ["-t", "nat", "-C", "POSTROUTING", "-s", &rule.guest_ip, "-o", &iface, "-j", "MASQUERADE"];
@@ -379,20 +383,48 @@ fn apply_rule(rule: &NatRule) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_old_forward(bin: &str, rule: &NatRule) {
+    for args in old_forward_args(rule) {
+        while iptables(bin, "-D", &args).0 {}
+    }
+}
+
 fn remove_rule_iptables(rule: &NatRule) {
     let bin = iptables_bin();
-    let iface = detect_iface();
-    for args in rule_args(rule, &iface) {
-        // Delete repeatedly in case of duplicates; FORWARD accepts may be
-        // shared with external rules for same guest, only delete DNAT here
-        // plus FORWARD when no other managed rule needs it (caller checks).
-        loop {
-            let mut del: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let pos = if del.first() == Some(&"-t") { 2 } else { 0 };
-            del.insert(pos, "-D");
-            if !run(bin, &del).0 {
-                break;
-            }
+    // Again, in case of duplicates.
+    let dnat = dnat_args(rule, &detect_iface());
+    while iptables(bin, "-D", &dnat).0 {}
+    remove_old_forward(bin, rule);
+}
+
+/// Guests that a public port goes to: protocol, address and port.
+pub(crate) fn forwarded() -> Vec<(&'static str, String, u16)> {
+    let mut out: Vec<_> = load_rules().into_iter().filter(|r| r.enabled).map(|r| (if r.proto == "udp" { "udp" } else { "tcp" }, r.guest_ip, r.guest_port)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Called every few seconds: somebody may have loaded the rules of iptables again,
+/// from a file that has none of these.
+pub fn keep() {
+    let rules: Vec<NatRule> = load_rules().into_iter().filter(|r| r.enabled).collect();
+    if rules.is_empty() {
+        return;
+    }
+    let (ok, there) = run(iptables_bin(), &["-t", "nat", "-S", "PREROUTING"]);
+    let there: HashSet<String> = there.lines().flat_map(crate::passing::words).collect();
+    let lost: Vec<&NatRule> = rules.iter().filter(|r| ok && !there.contains(&format!("{COMMENT_PREFIX}{}", r.id))).collect();
+    if lost.is_empty() {
+        return;
+    }
+    let _lock = crate::state::lock();
+    // Not one that was removed meanwhile.
+    let now = load_rules();
+    println!("{} public ports were taken out of the firewall and are open again", lost.len());
+    for rule in now.iter().filter(|r| r.enabled && lost.iter().any(|l| l.id == r.id)) {
+        if let Err(e) = apply_rule(rule) {
+            eprintln!("Port {}: {e}", rule.public_port);
         }
     }
 }
