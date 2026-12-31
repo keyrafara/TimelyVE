@@ -8,6 +8,11 @@
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
 #     before and after it, and sees which logins last. That changes this
 #     computer (names, nginx, a CA).
+#   test-release.sh firewall SYSTEM OLD.deb NEW.deb
+#     a host whose own firewall refuses what it does not know, as Oracle Cloud
+#     delivers them, before the panel is there: guests have their network and
+#     nothing more, also after that firewall was loaded again, after a restart,
+#     and nothing is left of it when the package is removed
 #   test-release.sh disks NEW.deb
 #     RAID, ZFS, LVM, snapshots and ISOs on empty disks, by test-disks.sh
 #   test-release.sh iso bios|uefi FILE.iso
@@ -181,6 +186,22 @@ mail = json.loads(open(\"/root/mails\").readline()); want = json.load(open(\"/ro
 assert mail[0] == \"\0me@example.com\0\" + want[\"smtp_pass\"], mail"'
 }
 
+# Somebody outside with a mail server, to see that nothing limits a guest made by
+# hand, and with what a cloud tells its machines at 169.254.169.254.
+outside() {
+  LIMIT=60 on 'cat > /root/outside; bash /root/outside' <<'END'
+ip netns add outside; ip link add out0 type veth peer name in0 netns outside
+ip addr add 10.99.0.1/24 dev out0; ip link set out0 up
+ip -n outside addr add 10.99.0.2/24 dev in0; ip -n outside addr add 9.9.9.9/32 dev lo; ip route add 9.9.9.9 via 10.99.0.2 table 99; ip rule add to 9.9.9.9 table 99
+ip -n outside addr add 169.254.169.254/32 dev lo; ip route add 169.254.169.254/32 via 10.99.0.2
+ip -n outside link set in0 up; ip -n outside link set lo up; ip -n outside route add default via 10.99.0.1
+echo 'import socketserver as s, threading; [threading.Thread(target=s.ThreadingTCPServer(("", p), s.BaseRequestHandler).serve_forever).start() for p in (25, 80)]' > /root/mail.py
+ip netns exec outside setsid python3 /root/mail.py > /dev/null 2>&1 < /dev/null &
+END
+}
+# From inside the container "before".
+mail='nsenter -t "$(lxc-info -n before -pH)" -n python3 -c "import socket; socket.create_connection((\"10.99.0.2\", 25), 5)"'
+
 # Up to 1.4.0 a host could work with a website, which made servers for its customers. Such a host
 # is not updated; one without customers is, and keeps nothing of it.
 website_on() {
@@ -212,12 +233,10 @@ website_off() {
   check "nothing is left of its settings and networks" on '. ./helpers; . ./website; [ ! -e /etc/timely/cloud.json ] && ! nft list tables | grep timely_cloud && ! ip link | grep tcloud && ! pgrep -f "[t]imely-cloud" && [ "$(with other /cloud/info)" = 404 ]'
 }
 
-update() {
-  local system="$1" old="$2" new="$3" from to pid
-  from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
-  echo "$system: $from to $to, sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+# host SYSTEM OLD.deb NEW.deb: a machine that is up and has the files
+host() {
   SEED=()
-  [ -n "${IMAGE:-}" ] || cloud_image "$system"
+  [ -n "${IMAGE:-}" ] || cloud_image "$1"
   container_image
   rm -f "$WORK/disk.qcow2"
   qemu-img create -q -f qcow2 -b "$(realpath "$IMAGE")" -F "$(qemu-img info "$IMAGE" | awk '/^file format:/ {print $3}')" "$WORK/disk.qcow2" 20G
@@ -227,9 +246,16 @@ update() {
   LIMIT=400 on 'command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null; mkdir -p /var/lib/timely/template/cache; ssh-keygen -q -t ed25519 -N "" -f /root/ct </dev/null'  || true
   helpers > "$WORK/helpers"
   copy "$WORK/helpers" /root/helpers
-  copy "$old" /root/old.deb
-  copy "$new" /root/new.deb
+  copy "$2" /root/old.deb
+  copy "$3" /root/new.deb
   copy "$WORK/container.tar.gz" /var/lib/timely/template/cache/
+}
+
+update() {
+  local system="$1" old="$2" new="$3" from to pid
+  from="$(dpkg-deb -f "$old" Version)" to="$(dpkg-deb -f "$new" Version)"
+  echo "$system: $from to $to, sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  host "$system" "$old" "$new"
 
   LIMIT=1500 on "export DEBIAN_FRONTEND=noninteractive; { [ -n '${IMAGE_READY:-}' ] || apt-get -qq update; } && apt-get -qq -y install /root/old.deb" > "$WORK/install.log" 2>&1 || fail "installation of $from"
   ok "installation of $from"
@@ -245,16 +271,7 @@ update() {
   ok "a container runs"
   # Versions up to 1.1.1 do not set up SSH in Alpine, so it is tested in the new one.
   until_ok 120 "the container has an address" on '. ./helpers; [ -n "$(address before)" ]'
-  # Somebody outside with a mail server, to see that nothing limits this guest.
-  LIMIT=60 on 'cat > /root/outside; bash /root/outside' <<'END'
-ip netns add outside; ip link add out0 type veth peer name in0 netns outside
-ip addr add 10.99.0.1/24 dev out0; ip link set out0 up
-ip -n outside addr add 10.99.0.2/24 dev in0; ip -n outside addr add 9.9.9.9/32 dev lo; ip route add 9.9.9.9 via 10.99.0.2 table 99; ip rule add to 9.9.9.9 table 99
-ip -n outside link set in0 up; ip -n outside link set lo up; ip -n outside route add default via 10.99.0.1
-echo 'import socketserver as s; s.ThreadingTCPServer(("", 25), s.BaseRequestHandler).serve_forever()' > /root/mail.py
-ip netns exec outside setsid python3 /root/mail.py > /dev/null 2>&1 < /dev/null &
-END
-  local mail='nsenter -t "$(lxc-info -n before -pH)" -n python3 -c "import socket; socket.create_connection((\"10.99.0.2\", 25), 5)"'
+  outside
   until_ok 30 "a guest made by hand reaches port 25" on "$mail"
   pid="$(on 'lxc-info -n before -pH')"
   copy "$HERE/test-vm.py" /root/test-vm.py
@@ -278,6 +295,7 @@ END
   if [ -n "${BROWSER:-}" ]; then
     signing_in new
     check "the mail says so" on 'grep -q "Subject: .*Sign-in with a new device.*Safari on iPhone" /root/mails'
+    signing_in form
     check "only root reads the browsers" on '[ "$(stat -c "%a %U" /etc/timely/browsers.json)" = "600 root" ]'
   fi
   check "all services run" on 'systemctl is-active timely-daemon timely-proxy timely-guests timely-ha timely-statd'
@@ -315,6 +333,98 @@ END
     until_ok 60 "the panel is back" on '. ./helpers; api GET /health'
     signing_in asked
   fi
+}
+
+# --- a host with a firewall of its own -------------------------------------------
+
+# As on the images of Oracle Cloud for Ubuntu, in /etc/iptables/rules.v4.
+oracle_rules() {
+  cat <<'END'
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [463:49013]
+:InstanceServices - [0:0]
+-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -p icmp -j ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
+-A INPUT -j REJECT --reject-with icmp-host-prohibited
+-A FORWARD -j REJECT --reject-with icmp-host-prohibited
+-A OUTPUT -d 169.254.0.0/16 -j InstanceServices
+-A InstanceServices -d 169.254.169.254/32 -p tcp -m tcp --dport 80 -m comment --comment "See the Oracle-Provided Images section in the Oracle Cloud Infrastructure documentation for security impact of modifying or removing this rule" -j ACCEPT
+-A InstanceServices -d 169.254.0.0/16 -p tcp -m tcp -m comment --comment "See the Oracle-Provided Images section in the Oracle Cloud Infrastructure documentation for security impact of modifying or removing this rule" -j REJECT --reject-with tcp-reset
+COMMIT
+END
+}
+
+# From inside the container "before", over the way out of this host.
+internet="${mail/10.99.0.2\\\", 25/1.1.1.1\\\", 443}"
+
+# From inside a container of a pool, by test-pool.py
+network_of_a_pool() {
+  local seconds="$1" when="$2"
+  until_ok "$seconds" "$when: a guest in a private network has an address" on '. ./helpers; [ -n "$(address shop-web)" ]'
+  until_ok "$seconds" "$when: it reaches the internet" on 'lxc-attach -n shop-web -- nc -w 4 -z 9.9.9.9 25'
+  until_ok "$seconds" "$when: its public port answers" pool_port
+  until_ok "$seconds" "$when: and a guest behind NAT has the internet" on "$internet"
+  check "$when: names come from the gateway" on 'g=$(ip -4 -o addr show type bridge | sed -n "s/.*tpriv.* inet \([0-9.]*\).*/\1/p" | head -1); lxc-attach -n shop-web -- nc -w 4 -z $g 53'
+  check "$when: the host, its network and its cloud stay closed" on 'g=$(ip -4 -o addr show type bridge | sed -n "s/.*tpriv.* inet \([0-9.]*\).*/\1/p" | head -1)
+    for to in "$g 22" "$g 8006" "10.99.0.1 22" "10.99.0.2 25" "169.254.169.254 80"; do ! lxc-attach -n shop-web -- nc -w 3 -z $to || exit 1; done'
+  check "$when: from outside only SSH of the host answers" on 'ip netns exec outside python3 -c "
+import socket
+def open(port):
+    try: socket.create_connection((\"10.99.0.1\", port), 3); return True
+    except OSError: return False
+assert open(22) and not open(8006)"'
+}
+
+# Without what the panel put there: exactly the firewall of the administrator.
+own_rules() { on 'iptables -S | grep -v " timely-net:\| \"timely-net:"' 2>/dev/null; }
+
+firewall() {
+  local system="$1" old="$2" new="$3" to
+  to="$(dpkg-deb -f "$new" Version)"
+  echo "$system with a firewall: $(dpkg-deb -f "$old" Version) to $to, sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  host "$system" "$old" "$new"
+  oracle_rules > "$WORK/rules.v4"
+  LIMIT=600 on 'export DEBIAN_FRONTEND=noninteractive; echo "iptables-persistent iptables-persistent/autosave_v4 boolean false
+iptables-persistent iptables-persistent/autosave_v6 boolean false" | debconf-set-selections; apt-get -qq update && apt-get -qq -y install iptables-persistent' > "$WORK/firewall.log" 2>&1 || { tail -20 "$WORK/firewall.log"; fail "iptables-persistent"; }
+  copy "$WORK/rules.v4" /etc/iptables/rules.v4
+  check "a firewall that refuses at its end" on 'iptables-restore < /etc/iptables/rules.v4 && iptables -S | tail -5 | grep -q REJECT'
+  own_rules > "$WORK/rules"
+  LIMIT=1500 on "export DEBIAN_FRONTEND=noninteractive; apt-get -qq -y install /root/old.deb" > "$WORK/install.log" 2>&1 || { tail -20 "$WORK/install.log"; fail "installation"; }
+  on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy"
+  until_ok 120 "login" on '. ./helpers; [ "$(login)" = 200 ]'
+  LIMIT=600 on '. ./helpers; login > /dev/null; make before' > "$WORK/container.log" 2>&1 || { cat "$WORK/container.log"; fail "a container"; }
+  outside
+  sleep 20
+  if on '. ./helpers; [ -n "$(address before)" ]'; then echo "      the old version gave it an address"; else echo "      with the old version a guest has no address here"; fi
+  LIMIT=900 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/new.deb' > "$WORK/update.log" 2>&1 || { tail -20 "$WORK/update.log"; fail "update to $to"; }
+  ok "update to $to"
+  until_ok 120 "a guest that ran without a network gets one" on '. ./helpers; [ -n "$(address before)" ]'
+  until_ok 60 "and the internet" on "$internet"
+  until_ok 120 "login after the update" on '. ./helpers; [ "$(login)" = 200 ]'
+  copy "$HERE/test-pool.py" /root/test-pool.py
+  LIMIT=2400 on "NO_SSH=${NO_SSH:-} python3 -I /root/test-pool.py container.tar.gz '$PASSWORD' 9.9.9.9 10.99.0.2 2022" || fail "tokens for one pool"
+  network_of_a_pool 60 "a firewall"
+  own_rules > "$WORK/rules.now"
+  check "the rules of the administrator are as they were" cmp "$WORK/rules" "$WORK/rules.now"
+  check "none of ours is there twice, or in a file" on '[ -z "$(iptables -S | grep timely-net: | sort | uniq -d)" ] && ! grep -rq timely-net: /etc/iptables /etc/nftables.conf 2>/dev/null'
+  on 'systemctl restart netfilter-persistent; iptables -S | grep -c timely-net:' || true
+  network_of_a_pool 30 "the firewall was loaded again"
+  own_rules > "$WORK/rules.now"
+  check "and the rules of the administrator are as they were" cmp "$WORK/rules" "$WORK/rules.now"
+  on 'touch /run/before-restart; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'
+  sleep 5
+  until_ok 400 "the host is back" on '[ ! -e /run/before-restart ]'
+  outside
+  until_ok 240 "the containers started with the host" on 'for c in before shop-web; do lxc-info -n $c -sH | grep -q RUNNING || exit 1; done'
+  if [ -z "${NO_SSH:-}" ]; then network_of_a_pool 240 "a restart"; fi
+  LIMIT=300 on 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y remove timelyve' > "$WORK/remove.log" 2>&1 || { tail -20 "$WORK/remove.log"; fail "removal of the package"; }
+  sleep 10
+  on 'iptables -S' > "$WORK/rules.now"
+  check "without the package the firewall is as it was" cmp "$WORK/rules" "$WORK/rules.now"
 }
 
 # --- disks --------------------------------------------------------------------
@@ -427,8 +537,9 @@ iso() {
 
 case "${1:-}" in
   update) [ $# -eq 4 ] || fail "update SYSTEM OLD.deb NEW.deb"; update "$2" "$3" "$4" ;;
+  firewall) [ $# -eq 4 ] || fail "firewall SYSTEM OLD.deb NEW.deb"; firewall "$2" "$3" "$4" ;;
   disks) [ $# -eq 2 ] || fail "disks NEW.deb"; disks "$2" ;;
   iso) [ $# -eq 3 ] || fail "iso bios|uefi FILE.iso"; iso "$2" "$3" ;;
-  *) sed -n '2,16p' "$0"; exit 1 ;;
+  *) sed -n '2,21p' "$0"; exit 1 ;;
 esac
 echo "Everything passed"

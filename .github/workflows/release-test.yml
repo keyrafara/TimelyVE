@@ -11,12 +11,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Released version to test, e.g. 1.5.0"
+        description: "Released version to test, e.g. 1.5.1"
         required: true
       before:
         description: "Version to update from"
         required: true
-        default: "1.4.0"
+        default: "1.5.0"
   push:
     branches: ["claude/**"]
     paths:
@@ -102,7 +102,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [debian-13, ubuntu-24.04]
-        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.4.0"]') }}
+        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.4.0", "1.5.0"]') }}
     env:
       BEFORE: ${{ matrix.before }}
     steps:
@@ -135,6 +135,45 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: update-${{ matrix.system }}-${{ matrix.before }}
+          path: build/test-release/*.log
+          if-no-files-found: ignore
+
+  firewall:
+    needs: package
+    if: "!cancelled() && needs.package.result != 'failure'"
+    name: A host with a firewall of its own
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BEFORE: ${{ inputs.before || '1.5.0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download the release
+        run: |
+          for v in "$BEFORE" $VERSION; do
+            gh release download "timelyve-v$v" -R "$GITHUB_REPOSITORY" -D "files/$v" -p '*.deb' -p SHA256SUMS
+            (cd "files/$v" && sha256sum --ignore-missing -c SHA256SUMS)
+          done
+      - name: Take the package of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: files/new
+      - name: Test the network of guests
+        run: bash packaging/test-release.sh firewall ubuntu-24.04 "files/$BEFORE/timelyve_${BEFORE}_amd64.deb" files/"${VERSION:-new}"/timelyve_*_amd64.deb
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firewall
           path: build/test-release/*.log
           if-no-files-found: ignore
 

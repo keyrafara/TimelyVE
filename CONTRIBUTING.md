@@ -69,7 +69,8 @@ scripts change: with a package built from that branch. An ISO is made of it and
 installed as well when the message of the last commit has "Test the ISO".
 It also signs in with Chrome (`test-login.py`) and tries RAID, ZFS and LVM on
 virtual disks (`test-disks.sh`), and works with API tokens that have a permission
-for one resource pool only (`test-pool.py`).
+for one resource pool only (`test-pool.py`). One host has a firewall that refuses
+at its end, as Oracle Cloud delivers them, before the panel is installed.
 `packaging/test-release.sh` runs on your computer as well, best with KVM.
 
 **Test a cluster** (`test-cluster.sh`, `test-cluster.py`) has three hosts and a

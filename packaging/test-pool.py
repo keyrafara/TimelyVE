@@ -122,7 +122,8 @@ until(600, "the other one has SSH too", lambda: reaches("other-web", "127.0.0.1"
 check(not reaches("shop-web", where["other-web"], 22) and not reaches("other-web", where["shop-web"], 22), "but not those of another pool")
 asks = [line for line in inside("shop-db", "cat", "/etc/resolv.conf").stdout.splitlines() if line.startswith("nameserver")]
 check(where["shop-db"].endswith(".200") and asks == ["nameserver " + gateway] and reaches("shop-db", gateway, 53), "one with an address of its own asks the gateway for names")
-check(not any(reaches("shop-web", *to) for to in ((closed, 25), (gateway, 22), (gateway, 8006))), "nor the host and its network")
+check(not any(reaches("shop-web", *to) for to in ((closed, 25), (gateway, 22), (gateway, 8006), ("169.254.169.254", 80))), "nor the host, its network and what its cloud tells it")
+with socket.create_connection(("169.254.169.254", 80), 5): ok("which are there")
 
 # --- what the token sees and may not do
 seen = [c["name"] for c in does("", shop, "GET", "/containers")]
