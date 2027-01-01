@@ -714,6 +714,7 @@ async fn main() {
         .route("/api/v1/node/apt-changelog", get(api_apt_changelog))
         .route("/api/v1/cluster/cpu-models", get(api_list_cpu_models).post(api_upsert_cpu_model))
         .route("/api/v1/cluster/cpu-models/{id}", delete(api_delete_cpu_model))
+        .route("/api/v1/next-id", get(api_next_id))
         .route("/api/v1/datacenter/options", get(api_get_dc_options).put(api_save_dc_options))
         .route("/api/v1/node/certificates", get(api_get_certificates))
         .route("/api/v1/node/certificates/upload", post(api_upload_certificate))
@@ -7447,7 +7448,7 @@ async fn api_delete_cpu_model(
 
 async fn api_get_dc_options(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
-    let mut opts = get_datacenter_options();
+    let mut opts = get_datacenter_options().whole();
     if !can_audit_host(&info) {
         opts.migration_network.clear();
     }
@@ -7464,11 +7465,22 @@ async fn api_save_dc_options(
         Ok(saved) => {
             record_audit(&info.username, "datacenter-options", "datacenter", true, &saved.mac_prefix);
             state.tasks.record_instant("datacenter-options", "datacenter", &Ok(())).await;
-            Json(json!({ "data": saved })).into_response()
+            Json(json!({ "data": saved.whole() })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
+#[derive(Deserialize)]
+struct NextIdQuery {
+    /// ct or vm
+    kind: timely_core::kvm::GuestKind,
+}
+
+async fn api_next_id(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NextIdQuery>) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    Json(json!({ "id": timely_core::kvm::next_id(q.kind, &list_vms().unwrap_or_default(), &Default::default()) })).into_response()
+}
+
 
 async fn api_vm_rrd(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };

@@ -2359,11 +2359,16 @@ pub fn vm_id_taken(id: u32) -> Option<String> {
     })
 }
 
-pub fn next_vm_id(existing: &[VmView]) -> u32 {
-    next_vm_id_except(existing, &std::collections::HashSet::new())
+/// Containers and VMs share their numbers, and each kind begins at its own.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuestKind {
+    Ct,
+    Vm,
 }
 
-pub fn next_vm_id_except(existing: &[VmView], taken: &std::collections::HashSet<u32>) -> u32 {
+/// The lowest number that nobody has, from where its kind begins.
+pub fn next_id(kind: GuestKind, existing: &[VmView], taken: &std::collections::HashSet<u32>) -> u32 {
     let opts = crate::system::get_datacenter_options();
     let mut used = taken.clone();
     let mut max_id = 99u32;
@@ -2388,9 +2393,11 @@ pub fn next_vm_id_except(existing: &[VmView], taken: &std::collections::HashSet<
     let left = image_ids(&vm_image_dirs());
     used.extend(&left);
     max_id = left.into_iter().fold(max_id, u32::max);
-    (opts.next_id_min.max(100)..=opts.next_id_max.max(100))
-        .find(|cand| !used.contains(cand))
-        .unwrap_or_else(|| max_id.max(99) + 1)
+    lowest_free(opts.first_id(kind), opts.next_id_max, &used, max_id)
+}
+
+fn lowest_free(from: u32, to: u32, used: &std::collections::HashSet<u32>, highest: u32) -> u32 {
+    (from.max(100)..=to.max(100)).find(|id| !used.contains(id)).unwrap_or_else(|| highest.max(99) + 1)
 }
 
 /// IDs of the VMs that disks in these directories belong to.
@@ -5005,6 +5012,15 @@ pub fn list_usb_devices() -> Vec<UsbDeviceView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_guest_gets_the_lowest_free_number() {
+        let used = [100, 101, 103, 200].into();
+        assert_eq!(lowest_free(100, 999_999, &used, 200), 102);
+        assert_eq!(lowest_free(200, 999_999, &used, 200), 201);
+        assert_eq!(lowest_free(0, 101, &used, 200), 201, "the range is full");
+        assert_eq!(lowest_free(100, 999_999, &(100..205).collect(), 204), 205, "past the beginning of the other kind");
+    }
 
     #[test]
     fn a_killed_process_is_waited_for() {

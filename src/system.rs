@@ -1606,9 +1606,43 @@ pub struct DatacenterOptions {
     pub next_id_min: u32,
     #[serde(default = "default_dc_id_max")]
     pub next_id_max: u32,
+    /// Where the numbers of new containers begin.
+    #[serde(default)]
+    pub first_ct_id: Option<u32>,
+    /// Where the numbers of new VMs begin.
+    #[serde(default)]
+    pub first_vm_id: Option<u32>,
     /// For each backup, restore or move on this host, 0 for none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub speed_limit_mbps: u64,
+}
+
+impl DatacenterOptions {
+    /// With both beginnings, as they count.
+    pub fn whole(mut self) -> Self {
+        self.first_ct_id = Some(self.first_id(crate::kvm::GuestKind::Ct));
+        self.first_vm_id = Some(self.first_id(crate::kvm::GuestKind::Vm));
+        self
+    }
+
+    /// A program that knows only the one range changed that and sent the rest back.
+    fn from_before(mut self, was: &Self) -> Self {
+        let was = was.clone().whole();
+        if self.next_id_min != was.next_id_min && (self.first_ct_id, self.first_vm_id) == (was.first_ct_id, was.first_vm_id) {
+            (self.first_ct_id, self.first_vm_id) = (None, None);
+        }
+        self
+    }
+
+    /// Whoever had chosen a range of their own before there were two beginnings
+    /// keeps it for both kinds.
+    pub fn first_id(&self, kind: crate::kvm::GuestKind) -> u32 {
+        let own_range = (self.next_id_min, self.next_id_max) != (default_dc_id_min(), default_dc_id_max());
+        match kind {
+            crate::kvm::GuestKind::Ct => self.first_ct_id.unwrap_or(self.next_id_min),
+            crate::kvm::GuestKind::Vm => self.first_vm_id.unwrap_or(if own_range { self.next_id_min } else { 200 }),
+        }
+    }
 }
 
 fn is_zero(n: &u64) -> bool { *n == 0 }
@@ -1634,6 +1668,8 @@ impl Default for DatacenterOptions {
             max_workers: default_dc_workers(),
             next_id_min: default_dc_id_min(),
             next_id_max: default_dc_id_max(),
+            first_ct_id: None,
+            first_vm_id: None,
             speed_limit_mbps: 0,
         }
     }
@@ -1699,6 +1735,9 @@ pub fn validate_datacenter_options(mut opts: DatacenterOptions) -> Result<Datace
     opts.max_workers = opts.max_workers.clamp(1, 32);
     opts.next_id_min = opts.next_id_min.clamp(100, 999_999);
     opts.next_id_max = opts.next_id_max.clamp(opts.next_id_min, 999_999);
+    for first in [&mut opts.first_ct_id, &mut opts.first_vm_id] {
+        *first = first.map(|id| id.clamp(100, opts.next_id_max));
+    }
     Ok(opts)
 }
 
@@ -1711,7 +1750,7 @@ pub fn get_datacenter_options() -> DatacenterOptions {
 
 pub fn save_datacenter_options(opts: DatacenterOptions) -> Result<DatacenterOptions, String> {
     let _lock = crate::state::lock();
-    let valid = validate_datacenter_options(opts)?;
+    let valid = validate_datacenter_options(opts.from_before(&get_datacenter_options()))?;
     let _ = fs::create_dir_all("/var/lib/timely");
     crate::state::save_json(DC_OPTIONS_FILE, &valid)?;
     Ok(valid)
@@ -1838,6 +1877,17 @@ mod tests {
         assert_eq!(validated.next_id_min, 200);
         assert_eq!(validated.next_id_max, 200);
         assert_eq!(validated.mac_prefix, "52:54:00");
+        // Two beginnings. A range of one's own from before counts for both kinds.
+        let firsts = |o: &DatacenterOptions| (o.first_id(crate::kvm::GuestKind::Ct), o.first_id(crate::kvm::GuestKind::Vm));
+        assert_eq!(firsts(&DatacenterOptions::default()), (100, 200));
+        assert_eq!(firsts(&validated), (200, 200));
+        assert_eq!(firsts(&serde_json::from_str(r#"{"next_id_min":5000}"#).unwrap()), (5000, 5000));
+        assert_eq!(firsts(&serde_json::from_str(r#"{"next_id_min":100,"next_id_max":999999,"keyboard":"de"}"#).unwrap()), (100, 200));
+        let was = DatacenterOptions::default();
+        assert_eq!(firsts(&DatacenterOptions { next_id_min: 4000, ..was.clone().whole() }.from_before(&was)), (4000, 4000));
+        assert_eq!(firsts(&DatacenterOptions { next_id_min: 300, first_ct_id: Some(300), ..was.clone().whole() }.from_before(&was)), (300, 200));
+        let both = DatacenterOptions { next_id_min: 5000, first_ct_id: Some(1000), first_vm_id: Some(50), ..Default::default() };
+        assert_eq!(firsts(&validate_datacenter_options(both).unwrap()), (1000, 100));
     }
 
     #[test]

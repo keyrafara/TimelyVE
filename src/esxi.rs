@@ -8,7 +8,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::auth::random_hex;
-use crate::kvm::{create_vm, delete_vm, get_vm_config, list_vms, next_vm_id, vm_disk_path_for, CreateVmRequest};
+use crate::kvm::{create_vm, delete_vm, get_vm_config, list_vms, next_id, vm_disk_path_for, GuestKind, CreateVmRequest};
 
 const ESXI_SOURCES_FILE: &str = "/etc/timely/esxi-sources.json";
 
@@ -457,7 +457,7 @@ pub async fn import_esxi_vm(source_name: &str, req: ImportEsxiVmRequest) -> Resu
         None
     };
     let existing = list_vms()?;
-    let new_id = req.vmid.unwrap_or_else(|| next_vm_id(&existing));
+    let new_id = req.vmid.unwrap_or_else(|| next_id(GuestKind::Vm, &existing, &Default::default()));
     if let Some(why) = crate::kvm::vm_id_taken(new_id) {
         return Err(why);
     }

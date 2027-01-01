@@ -4,6 +4,7 @@
 
 use crate::busy::{self, GuestLock};
 use crate::forget::GuestRef;
+use crate::kvm::GuestKind;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -26,14 +27,14 @@ fn take_id(id: u32) -> Result<GuestLock, String> {
     }
 }
 
-/// The wanted ID, or the next one that is free.
-fn claim_id(wanted: Option<u32>) -> Result<(u32, GuestLock), String> {
+/// The wanted ID, or the next one that is free for a guest of this kind.
+fn claim_id(kind: GuestKind, wanted: Option<u32>) -> Result<(u32, GuestLock), String> {
     if let Some(id) = wanted {
         return take_id(id).map(|lock| (id, lock));
     }
     let mut tried = HashSet::new();
     for _ in 0..1000 {
-        let id = crate::kvm::next_vm_id_except(&crate::kvm::list_vms().unwrap_or_default(), &tried);
+        let id = crate::kvm::next_id(kind, &crate::kvm::list_vms().unwrap_or_default(), &tried);
         if let Ok(lock) = take_id(id) {
             return Ok((id, lock));
         }
@@ -43,7 +44,7 @@ fn claim_id(wanted: Option<u32>) -> Result<(u32, GuestLock), String> {
 }
 
 pub fn claim_vm(wanted: Option<u32>) -> Result<NewGuest, String> {
-    let (id, lock) = claim_id(wanted)?;
+    let (id, lock) = claim_id(GuestKind::Vm, wanted)?;
     let guest = GuestRef::Vm(id);
     let new = NewGuest { id, _id: lock, _guest: busy::begin(&guest, "its creation")? };
     drop_leftovers(&guest);
@@ -58,7 +59,7 @@ pub fn claim_ct(name: &str, wanted: Option<u32>) -> Result<NewGuest, String> {
     if let Some(node) = crate::cluster::ct_name_elsewhere(name) {
         return Err(format!("Container '{name}' already exists on node {node}. Permissions and pools know it by its name, so choose another one"));
     }
-    let (id, lock) = claim_id(wanted)?;
+    let (id, lock) = claim_id(GuestKind::Ct, wanted)?;
     let new = NewGuest { id, _id: lock, _guest: guest };
     drop_leftovers(&GuestRef::Ct(name.to_string(), Some(id)));
     Ok(new)
