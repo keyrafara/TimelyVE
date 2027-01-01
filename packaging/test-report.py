@@ -101,7 +101,8 @@ for hide in ("", "?hide=1"):
         if word not in report[file]: fail(f"{file} says nothing of {word}: {report[file][:600]}")
     ok("and what somebody needs is there")
     names = ["kasir-toko", "anna-lengkap", "annashare", "firma.example", "192.0.2.99", "192.0.2.25", os.uname().nodename] + subprocess.run("ip -o address show scope global | sed 's/.*inet6* \\([^/ ]*\\).*/\\1/'; cat /sys/class/net/*/address | grep -v 00:00:00:00:00:00", shell=True, capture_output=True, text=True).stdout.split()
-    left = [n for n in names if n != "localhost" and n in everything]
+    # As a word: a host that is called ubuntu is not meant by the version 1ubuntu5.
+    left = [n for n in names if n != "localhost" and re.search(rf"(?<![A-Za-z0-9]){re.escape(n)}(?![A-Za-z0-9])", everything)]
     check(left == [] if hide else "kasir-toko" in left, "no name and no address" if hide else "with the names of guests") if hide == "" or not left else fail(f"still in it: {left}")
 
 check(not [f for f in os.listdir("/var/tmp") if f.startswith("timely-report")], "nothing of it stays on the host")
