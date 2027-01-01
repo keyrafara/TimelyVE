@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
@@ -157,11 +157,41 @@ fn network() -> String {
         ("ip", &["rule"]),
         ("bridge", &["link"]),
         ("bridge", &["vlan"]),
-        ("cat", &["/etc/network/interfaces"]),
-        ("cat", &["/etc/network/interfaces.new"]),
         ("cat", &["/etc/resolv.conf"]),
         ("sysctl", &["net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding", "net.bridge.bridge-nf-call-iptables"]),
-    ])
+    ]) + &interface_files().into_iter().map(|f| format!("# {}\n{}\n", f.display(), known_lines(&text_of(&f)))).collect::<String>()
+}
+
+fn interface_files() -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = ["/etc/network/interfaces", "/etc/network/interfaces.new"].iter().map(PathBuf::from).collect();
+    all.extend(files_in("/etc/network/interfaces.d"));
+    all.retain(|f| f.is_file());
+    all
+}
+
+/// Of a line that is not known only its first word: others have the passwords of a
+/// Wi-Fi, of a tunnel or of PPPoE, and commands can have anything.
+fn known_lines(text: &str) -> String {
+    let (mut out, mut goes_on) = (String::new(), false);
+    for line in text.lines() {
+        let inside = &line[..line.len() - line.trim_start().len()];
+        let first: String = line.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+        let known = ["auto", "iface", "inherits", "address", "netmask", "broadcast", "gateway", "pointopoint", "metric", "mtu", "hwaddress", "source", "source-directory", "vlan_raw_device"].contains(&first.as_str())
+            || ["allow-", "no-auto-", "bridge-", "bridge_", "bond-", "vlan-", "dns-"].iter().any(|k| first.starts_with(k));
+        if line.trim().is_empty() {
+            out.push('\n');
+        } else if goes_on {
+            let _ = writeln!(out, "{inside}{HIDDEN}");
+        } else if known {
+            let _ = writeln!(out, "{}", line.trim_end());
+        } else if line.trim_start().starts_with('#') {
+            let _ = writeln!(out, "{inside}# {HIDDEN}");
+        } else {
+            let _ = writeln!(out, "{inside}{first} {HIDDEN}");
+        }
+        goes_on = line.trim_end().ends_with('\\');
+    }
+    out
 }
 
 fn lines(all: &[Value]) -> String {
@@ -238,13 +268,46 @@ fn audit() -> String {
 
 /// Names of settings whose value is a secret.
 fn secretish(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    ["pass", "pwd", "secret", "token", "psk", "credential", "cookie", "private", "apikey", "api_key", "api-key", "accesskey", "access_key", "authkey", "auth_key", "webhook", "salt", "hash", "recovery", "otp", "seed"].iter().any(|w| k.contains(w))
-        || ["key", "auth", "authorization", "sig", "signature"].contains(&k.rsplit(['_', '-', '.']).next().unwrap_or(""))
+    // `allow-hotplug`, `passive-interface`, `pci-passthrough`: names of other things.
+    let k = ["hotplug", "passive", "passthr", "passed", "passing", "bypass"].iter().fold(key.to_ascii_lowercase(), |k, other| k.replace(other, ""));
+    ["pass", "pwd", "secret", "token", "psk", "credential", "cookie", "private", "apikey", "api_key", "api-key", "accesskey", "access_key", "authkey", "auth_key", "sharedkey", "key-string", "webhook", "salt", "hash", "recovery", "otp", "seed"].iter().any(|w| k.contains(w))
+        || ["key", "auth", "authorization", "sig", "signature"].contains(&last_part(&k))
+}
+
+/// `wireless-key1`: key
+fn last_part(key: &str) -> &str {
+    key.trim_end_matches(|c: char| c.is_ascii_digit()).rsplit(['_', '-', '.']).next().unwrap_or("")
+}
+
+/// Words that have a password behind them also without a sign: `password x`,
+/// `wpa-psk x`, `message-digest-key 1 md5 x`. Not `token` or `key` alone, which
+/// other words follow as often.
+fn a_password(key: &str) -> bool {
+    let k = key.to_ascii_lowercase().replace('_', "-");
+    let last = last_part(&k);
+    ["password", "passwd", "passphrase", "passcode"].iter().any(|w| last.ends_with(w))
+        || ["psk", "pwd", "secret"].contains(&last)
+        || (last == "pass" && k.contains('-'))
+        || k == "key-string"
+        || (last == "key" && ["wireless", "wep", "authentication", "digest", "shared", "preshared", "secret", "auth", "access", "api", "encryption"].iter().any(|w| k.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches("-key").ends_with(w)))
+}
+
+/// What a log says about a password, without saying it. Anything else behind the
+/// word is hidden: a sentence that lost a word can still be read.
+const ABOUT: &[&str] = &[
+    "a", "about", "accepted", "again", "age", "aging", "ago", "all", "already", "and", "are", "as", "at", "attempt", "attempts", "auth", "authentication", "be", "because", "been", "but", "by", "can", "cannot", "change", "changed", "changes", "check", "checked", "contains", "correct",
+    "could", "days", "denied", "did", "disabled", "does", "empty", "enabled", "encryption", "entry", "error", "expired", "expires", "expiry", "failed", "failure", "failures", "field", "file", "for", "found", "from", "given", "has", "hash", "hashes", "hashing", "have", "helper", "if", "in",
+    "incorrect", "invalid", "is", "it", "key", "keys", "length", "less", "login", "manager", "matches", "may", "minimum", "mismatch", "missing", "more", "must", "needed", "needs", "never", "no", "not", "of", "ok", "on", "only", "or", "policy", "prompt", "protected", "protection", "provided",
+    "quality", "rejected", "removed", "request", "requests", "required", "reset", "saved", "set", "should", "store", "successfully", "supplied", "than", "that", "the", "times", "to", "too", "twice", "unchanged", "unlocked", "until", "update", "updated", "user", "verification", "was", "were", "when", "which", "will", "with", "without", "wrong",
+];
+
+fn about(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| c.is_ascii_punctuation());
+    w.is_empty() || ABOUT.contains(&w.to_ascii_lowercase().as_str())
 }
 
 struct Cleaner {
-    /// As they are saved here, the longest first.
+    /// As they are saved here and as others write them, the longest first.
     secrets: Vec<String>,
     /// Names of people, guests and hosts, and what stands for them.
     names: Vec<(String, String)>,
@@ -253,55 +316,157 @@ struct Cleaner {
     numbers: std::cell::RefCell<Numbers>,
 }
 
-fn secrets_in(value: &Value, under: bool, out: &mut BTreeSet<String>) {
+/// `under`: the shortest that counts there, when a name above says that it is a
+/// secret. A short `token_name` is an ordinary word more often than a password is.
+fn secrets_in(value: &Value, under: Option<usize>, out: &mut BTreeSet<String>) {
     match value {
-        Value::String(s) if under => {
+        Value::String(s) if under.is_some_and(|least| s.chars().count() >= least) => {
             out.insert(s.clone());
         }
         Value::Array(all) => all.iter().for_each(|v| secrets_in(v, under, out)),
-        Value::Object(all) => all.iter().for_each(|(k, v)| secrets_in(v, under || secretish(k), out)),
+        Value::Object(all) => all.iter().for_each(|(k, v)| secrets_in(v, if a_password(k) { Some(4) } else { under.or(secretish(k).then_some(6)) }, out)),
         _ => {}
     }
 }
 
-fn saved_secrets(dirs: &[&Path]) -> BTreeSet<String> {
+/// Also what is not UTF-8, as the output of programs is read.
+fn text_of(file: &Path) -> String {
+    fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn files_in(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    all.sort();
+    all
+}
+
+/// Files where a secret of this host can be, of TimelyVE and of the system.
+fn places() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        "/etc/timely", "/etc/timely/tls", "/var/lib/timely", "/var/lib/timely/vms", "/var/lib/timely/moving", "/var/lib/timely/ha-configs", "/var/lib/timely/network-undo",
+        "/etc/network", "/etc/network/interfaces.d", "/etc/netplan", "/etc/systemd/network", "/etc/NetworkManager/system-connections", "/etc/wpa_supplicant", "/etc/wireguard", "/etc/ppp", "/etc/frr", "/etc/corosync", "/etc/ceph", "/etc/iscsi", "/var/lib/ceph/bootstrap-osd",
+    ].iter().map(PathBuf::from).collect();
+    let below = |dir: &str| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    for dir in ["/var/lib/lxc", "/var/lib/ceph/mon", "/var/lib/ceph/mgr", "/var/lib/ceph/mds", "/var/lib/ceph/osd"] {
+        dirs.extend(below(dir));
+    }
+    dirs.iter().flat_map(files_in).collect()
+}
+
+fn saved_secrets(files: &[PathBuf]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for file in dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| p.is_file()) {
-        let Ok(text) = fs::read_to_string(&file) else { continue };
+    for file in files {
+        let (text, name) = (text_of(file), file.file_name().unwrap_or_default().to_string_lossy().into_owned());
         if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            secrets_in(&value, false, &mut out);
-        } else {
-            for l in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
-                match l.split_once(['=', ':']) {
-                    // An environment of a container: NAME=value, whatever it is called.
-                    Some((k, v)) if k.trim() == "lxc.environment" => out.extend(v.split_once('=').map(|(_, v)| v.trim().to_string())),
-                    Some((k, v)) if secretish(k.trim()) => out.extend([v.trim().trim_matches('"').to_string()]),
-                    // Keys and certificates.
-                    _ if file.extension().is_some_and(|e| e == "pem") && !l.starts_with('-') => out.extend([l.to_string()]),
-                    _ => {}
-                }
+            secrets_in(&value, None, &mut out);
+            continue;
+        }
+        // Nothing but a secret is in these.
+        let all_of_it = name.ends_with(".pem") || name == "authkey" || name == "admin.secret";
+        for l in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            if all_of_it && !l.starts_with('-') {
+                out.insert(l.to_string());
             }
+            // chap-secrets: client, server, secret, addresses
+            if name.ends_with("-secrets") {
+                out.extend(l.split_whitespace().nth(2).map(|w| w.trim_matches('"').to_string()));
+            }
+            match l.split_once(['=', ':']) {
+                // An environment of a container: NAME=value, whatever it is called.
+                Some((k, v)) if k.trim() == "lxc.environment" => out.extend(v.split_once('=').map(|(_, v)| v.trim().to_string())),
+                Some((k, v)) if secretish(k.trim()) => {
+                    out.insert(v.trim().trim_matches(['"', '\'']).to_string());
+                    if !v.contains(['=', ':']) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            out.extend(behind_a_word(l));
+            // And as in any other text: in a command, or several in one line.
+            out.extend(secrets_of(l).into_iter().filter(|s| s.named).map(|s| l[s.from..s.to].to_string()));
         }
     }
+    // `key 0:x`, `s:x`: a log can have it without that.
+    let plain: Vec<String> = out.iter().filter(|s| s.as_bytes().get(1) == Some(&b':') && s.as_bytes()[0].is_ascii_alphanumeric()).map(|s| s[2..].to_string()).collect();
+    out.extend(plain);
     // Shorter ones would take words out of every line.
-    out.retain(|s| s.len() >= 6 && !["enabled", "disabled", "default", "secure", "insecure", "required", "optional"].contains(&s.as_str()));
+    out.retain(|s| s.chars().count() >= 4 && !about(s) && !["true", "false", "none", "null", "auto", "shared", "default", "secure", "insecure", "optional", "sha1", "sha256", "sha384", "sha512", "aes256", HIDDEN].contains(&s.to_ascii_lowercase().as_str()));
+    out
+}
+
+/// `wpa-psk my own phrase`, `neighbor 192.0.2.1 password x`: to the end of the line,
+/// as these files mean it.
+fn behind_a_word(line: &str) -> Option<String> {
+    let first = line.split_whitespace().next()?;
+    if ["pre-up", "up", "post-up", "pre-down", "down", "post-down"].contains(&first) {
+        return None;
+    }
+    let mut at = 0;
+    for word in line.split_inclusive(char::is_whitespace) {
+        at += word.len();
+        let word = word.trim();
+        if a_password(word) || (word == first && secretish(word)) {
+            let value = line[at + kinds(&line[at..])..].trim();
+            let inner = value.trim_matches(['"', '\'']);
+            return Some(inner.to_string()).filter(|v| !v.is_empty() && !v.starts_with(['=', ':']));
+        }
+    }
+    None
+}
+
+/// `1 md5 x`, `8 x`: how far it is to x
+fn kinds(text: &str) -> usize {
+    let mut at = text.len() - text.trim_start().len();
+    while let Some(end) = text[at..].find(char::is_whitespace) {
+        let word = &text[at..at + end];
+        let next = at + end + (text[at + end..].len() - text[at + end..].trim_start().len());
+        if next == text.len() || !((word.len() <= 2 && word.bytes().all(|b| b.is_ascii_digit())) || ["md5", "sha1", "sha256", "hmac-sha-256", "hex", "ascii"].contains(&word)) {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// The same secret in JSON, in a link, in a log that shows bytes, and in base64.
+fn forms(secret: &str) -> BTreeSet<String> {
+    let json = serde_json::to_string(secret).unwrap_or_default();
+    let json = json[1.min(json.len())..json.len().saturating_sub(1).max(1.min(json.len()))].to_string();
+    let wide = |text: &str| text.encode_utf16().map(|u| if u < 128 { (u as u8 as char).to_string() } else { format!("\\u{u:04x}") }).collect::<String>();
+    let link = |keep: &str, space: &str, small: bool| secret.bytes().map(|b| match b {
+        b' ' => space.to_string(),
+        b if b.is_ascii_alphanumeric() || keep.as_bytes().contains(&b) => (b as char).to_string(),
+        b if small => format!("%{b:02x}"),
+        b => format!("%{b:02X}"),
+    }).collect::<String>();
+    let shown = secret.bytes().map(|b| if b.is_ascii() { (b as char).to_string() } else { format!("\\x{b:02x}") }).collect::<String>();
+    let mut out: BTreeSet<String> = [secret.to_string(), wide(&json), json.replace('\\', "\\\\").replace('"', "\\\""), json, shown, secret.replace('\'', "'\\''")].into();
+    for (keep, space) in [("-_.~", "%20"), ("-_.~/", "%20"), ("-_.*", "+"), ("-_.!~*'()", "%20")] {
+        out.extend([link(keep, space, false), link(keep, space, true)]);
+    }
+    let base = crate::auth::base64url_nopad(secret.as_bytes());
+    out.extend([base.replace('-', "+").replace('_', "/"), base]);
+    out
+}
+
+fn every_form(saved: BTreeSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = saved.iter().flat_map(|s| forms(s)).collect::<BTreeSet<_>>().into_iter().collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
     out
 }
 
 impl Cleaner {
     fn of_this_host(hide: bool) -> Self {
-        let mut dirs: Vec<std::path::PathBuf> = ["/etc/timely", "/etc/timely/tls", "/var/lib/timely", "/var/lib/timely/vms", "/var/lib/timely/moving", "/var/lib/timely/ha-configs"].iter().map(Into::into).collect();
-        dirs.extend(fs::read_dir("/var/lib/lxc").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-        let mut secrets: Vec<String> = saved_secrets(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>()).into_iter().collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Self { secrets, names: if hide { names_here() } else { Vec::new() }, hide, numbers: Default::default() }
+        Self { secrets: every_form(saved_secrets(&places())), names: if hide { names_here() } else { Vec::new() }, hide, numbers: Default::default() }
     }
 
     fn clean(&self, text: &str) -> String {
         let mut text = text.to_string();
         for s in &self.secrets {
             if text.contains(s.as_str()) {
-                text = text.replace(s.as_str(), HIDDEN);
+                // A short one only as a word, or it takes a piece out of others.
+                text = if s.chars().count() < 6 { replace_word(&text, s, HIDDEN) } else { text.replace(s.as_str(), HIDDEN) };
             }
         }
         let mut numbers = self.numbers.borrow_mut();
@@ -332,50 +497,147 @@ impl Cleaner {
 /// What looks like a secret, wherever it comes from.
 fn without_secrets(line: &str) -> String {
     let line = &without_hashes(line);
-    let mut out = String::with_capacity(line.len());
-    let mut hide_next = false;
-    // Words with what stands between them.
-    let words: Vec<&str> = line.split_inclusive([' ', '\t', ',', ';']).collect();
-    for (i, word) in words.iter().enumerate() {
-        let (body, gap) = word.split_at(word.trim_end_matches([' ', '\t', ',', ';']).len());
-        if body.is_empty() {
-            out.push_str(gap);
-            continue;
+    let (mut out, mut at) = (String::with_capacity(line.len()), 0);
+    for s in secrets_of(line) {
+        out.push_str(&without_long(&line[at..s.from]));
+        out.push_str(HIDDEN);
+        at = s.to;
+    }
+    out + &without_long(&line[at..])
+}
+
+/// A piece of a line. `named`: a word before it says what it is.
+#[derive(Debug, PartialEq)]
+struct Secret {
+    from: usize,
+    to: usize,
+    named: bool,
+}
+
+const GAPS: [char; 4] = [' ', '\t', ',', ';'];
+
+fn secrets_of(line: &str) -> Vec<Secret> {
+    let mut out: Vec<Secret> = Vec::new();
+    let mut at = 0;
+    while at < line.len() {
+        at += line[at..].len() - line[at..].trim_start_matches(GAPS).len();
+        let end = line[at..].find(GAPS).map_or(line.len(), |e| at + e);
+        if end == at {
+            break;
         }
-        if std::mem::take(&mut hide_next) {
-            // `password = x`, `Bearer x`, `Basic x`
-            if ["=", ":", "is", "->", "Bearer", "Basic"].contains(&body) {
-                out.push_str(body);
-                hide_next = true;
-            } else {
-                out.push_str(HIDDEN);
-            }
-            out.push_str(gap);
-            continue;
-        }
-        let bare = body.trim_start_matches(['"', '\'', '(', '[', '{']);
-        // A link keeps its host. The rest can be all that somebody needs to use it.
-        if let Some(at) = body.find("://") {
-            let (before, rest) = body.split_at(at + 3);
-            let end = rest.find(['/', '?', '#', '"', '\'']).unwrap_or(rest.len());
-            let host = rest[..end].rsplit('@').next().unwrap_or("");
-            let _ = write!(out, "{before}{}{host}{}", if rest[..end].contains('@') { "***@" } else { "" }, if rest[end..].len() > 1 { "/***" } else { &rest[end..] });
-        } else if let Some((key, _)) = body.split_once(['=', ':']).filter(|(k, _)| secretish(k.trim_matches(['"', '\'', '{', '[', '(', '-']))) {
-            let sign = &body[key.len()..=key.len()];
-            let value = body[key.len() + 1..].trim_matches(['"', '\'']);
-            let _ = write!(out, "{key}{sign}{}", if value.is_empty() { "" } else { HIDDEN });
-            hide_next = value.is_empty() || ["Bearer", "Basic"].contains(&value);
-        } else if bare.eq_ignore_ascii_case("bearer") || (bare.starts_with("--") && secretish(bare)) {
-            out.push_str(body);
-            hide_next = true;
-        } else {
-            out.push_str(&without_long(body));
-            // `password = x`, with room around the sign
-            hide_next = secretish(bare) && words.get(i + 1).is_some_and(|w| ["=", ":"].contains(&w.trim()));
-        }
-        out.push_str(gap);
+        let found = secret_at(line, at, end);
+        at = found.last().map_or(end, |s| s.to.max(end));
+        out.extend(found.into_iter().filter(|s| s.from < s.to));
     }
     out
+}
+
+/// What the word from `at` to `end` has, or announces.
+fn secret_at(line: &str, at: usize, end: usize) -> Vec<Secret> {
+    let word = &line[at..end];
+    let named = |(from, to): (usize, usize)| vec![Secret { from, to, named: true }];
+    // A link keeps its host. The rest can be all that somebody needs to use it.
+    if let Some(begin) = word.find("://").map(|i| at + i + 3) {
+        let stop = line[begin..end].find(['/', '?', '#', '"', '\'']).map_or(end, |i| begin + i);
+        let host = line[begin..stop].rfind('@').map(|i| begin + i);
+        let mut all: Vec<Secret> = host.map(|h| Secret { from: begin, to: h, named: false }).into_iter().collect();
+        if stop + 1 < end {
+            let from = if line[stop..].starts_with('/') { stop + 1 } else { stop };
+            all.push(Secret { from, to: end, named: false });
+        }
+        return all;
+    }
+    // `key=x`, `"key":"x"`, `{"a":"key=x"}`
+    for (i, _) in word.match_indices(['=', ':']) {
+        let key = word[..i].trim_end_matches(['"', '\'', '\\']);
+        let from = key.rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).map_or(0, |k| k + key[k..].chars().next().map_or(1, char::len_utf8));
+        let key = &key[from..];
+        let value = at + i + 1;
+        if !secretish(key) || line[value..].starts_with("chauthtok") {
+            continue;
+        }
+        if value < end {
+            return named(value_from(line, value));
+        }
+        // `key: x` and `password: my own phrase`, but of `key= x` only the next word
+        let next = value + (line[value..].len() - line[value..].trim_start().len());
+        return named(if a_password(key) && word.ends_with(':') { to_the_end(line, next) } else { value_from(line, next) });
+    }
+    let bare = word.trim_matches(['"', '\'', '(', '[', '{', '\\', ')', ']']);
+    let next = end + (line[end..].len() - line[end..].trim_start().len());
+    let rest = &line[next..];
+    if rest.is_empty() || line[end..].starts_with([',', ';']) || bare.contains('/') {
+        return Vec::new();
+    }
+    // `key = x`
+    if let Some(sign) = ["=>", "->", "=", ":"].into_iter().find(|s| rest.starts_with(s)).filter(|_| secretish(bare)) {
+        let value = next + sign.len();
+        let value = value + (line[value..].len() - line[value..].trim_start().len());
+        return named(if a_password(bare) { to_the_end(line, value) } else { value_from(line, value) });
+    }
+    if bare.eq_ignore_ascii_case("bearer") || (bare.starts_with("--") && secretish(bare)) {
+        return named(value_from(line, next));
+    }
+    // A command: its network and its phrase.
+    if bare == "wpa_passphrase" {
+        return named((next, line.len()));
+    }
+    // `key 0:x`, as iw and iwconfig have it
+    let following = rest.split_whitespace().next().unwrap_or("");
+    if ["key", "keys"].contains(&bare) {
+        let mut pieces = following.splitn(3, ':');
+        let kind = pieces.next().unwrap_or("");
+        let numbered = pieces.next().is_some() && kind.len() == 1 && kind.starts_with(|c: char| c.is_ascii_digit() || c == 's' || c == 'd');
+        let mixed = following.len() >= 5 && !following.contains('/') && following.bytes().any(|b| b.is_ascii_digit());
+        return if numbered || mixed { named((next, next + following.len())) } else { Vec::new() };
+    }
+    if !a_password(bare) {
+        return Vec::new();
+    }
+    let mut value = next + kinds(rest);
+    // `password is x`, but not `password is wrong`
+    for verb in ["is ", "was "] {
+        if let Some(r) = line[value..].strip_prefix(verb) {
+            value = line.len() - r.trim_start().len();
+        }
+    }
+    if about(line[value..].split_whitespace().next().unwrap_or("")) {
+        return Vec::new();
+    }
+    named(value_from(line, value))
+}
+
+/// To the quote that closes it, or to the next gap.
+fn value_from(line: &str, from: usize) -> (usize, usize) {
+    for scheme in ["Bearer ", "Basic ", "Digest "] {
+        if let Some(rest) = line[from..].strip_prefix(scheme) {
+            return value_from(line, line.len() - rest.trim_start().len());
+        }
+    }
+    let text = &line[from..];
+    for quote in ["\\\"", "\"", "'"] {
+        let Some(inner) = text.strip_prefix(quote) else { continue };
+        let begin = from + quote.len();
+        let (mut at, bytes) = (0, inner.as_bytes());
+        while at < bytes.len() {
+            if inner[at..].starts_with(quote) {
+                let after = begin + at + quote.len();
+                // 'it'\''s my own': a shell goes on with it
+                if let Some(rest) = line[after..].strip_prefix("\\''").filter(|_| quote == "'") {
+                    return (begin, value_from(line, line.len() - rest.len() - 1).1);
+                }
+                return (begin, if line[after..].starts_with(|c: char| c.is_alphanumeric() || (c == '\\' && quote == "'")) { line[after..].find(GAPS).map_or(line.len(), |e| after + e) } else { begin + at });
+            }
+            at += if bytes[at] == b'\\' { 1 + inner[at + 1..].chars().next().map_or(0, char::len_utf8) } else { inner[at..].chars().next().map_or(1, char::len_utf8) };
+        }
+        return (begin, line.len());
+    }
+    let to = text.find(GAPS).map_or(line.len(), |e| from + e);
+    (from, to)
+}
+
+fn to_the_end(line: &str, from: usize) -> (usize, usize) {
+    if line[from..].starts_with(['"', '\'', '\\']) { value_from(line, from) } else { (from, line.len()) }
 }
 
 /// Passwords as Linux and this panel save them: `$6$…`, `$y$…`, `$argon2id$…`.
@@ -569,12 +831,17 @@ mod tests {
             "smtp_pass=MARK-er-1", "password: MARK", "\"password\":\"MARK\",\"x\":1", "db password = MARK", "curl --token MARK https://x", "Authorization: Bearer MARK", "authorization: Basic MARK=",
             "see https://hooks.example.com/services/MARK/x", "mount //nas/share -o username=a,password=MARK,vers=3", "smb://someone:MARK@nas.example/share", "https://x.example/?key=MARK", "TimelyAPIToken=root!x=MARK",
             "hash $6$salt12345$MARKMARKMARK", "$argon2id$v=19$m=19456,t=2,p=1$MARK$MARK", "a1b2c3MARKd4e5F6g7H8i9J0k1L2m3N4", "psk=MARK", "secret_key = \"MARK\"", "--password=MARK now", "cookie: session=MARK", "wpa-psk MARK1aB2cD3eF4gH5iJ6kL7mN8oP9",
+            "wpa-psk MARK", "wireless-key1 s:MARK", "neighbor 192.0.2.1 password MARK", "neighbor 192.0.2.1 password 8 MARK", "ip ospf message-digest-key 1 md5 MARK", "key-string MARK", "iw dev wlan0 connect home key 0:MARK", "iwconfig wlan0 key s:MARK", "wpa_passphrase home MARK",
+            "the password is MARK", "password \"my MARK\" was given", "password='my MARK'", "{\"a\":{\"password\":\"my, \\\"own\\\" MARK\"}}", "{\\\"password\\\":\\\"my MARK\\\"}", "{\"message\":\"password=MARK\"}", "password: my own MARK", "passphrase = my own MARK", "secret süßMARK",
+            "smtp-pass MARK", "sent \"password\" : \"MARK\" to x", "password='it'\\''s MARK'", "credentials: user=a,password=MARK",
         ] {
             let out = without_secrets(line);
             assert!(!out.contains("MARK"), "{line} -> {out}");
         }
         // And what somebody needs is still there.
-        for line in ["2027-01-01T10:45:30+0000 host timely-daemon[895]: DHCP and DNS for guests on vmbr1", "ct-debian-trixie-web.raw 8G", "UUID=3f2504e0-4f89-11d3-9a0c-0305e82c3301 /boot ext4", "link/ether 52:54:00:12:34:56", "/var/lib/timely/images/vm-100.qcow2", "timely-network-undo.service loaded active running", "keep_last 7"] {
+        for line in ["2027-01-01T10:45:30+0000 host timely-daemon[895]: DHCP and DNS for guests on vmbr1", "ct-debian-trixie-web.raw 8G", "UUID=3f2504e0-4f89-11d3-9a0c-0305e82c3301 /boot ext4", "link/ether 52:54:00:12:34:56", "/var/lib/timely/images/vm-100.qcow2", "timely-network-undo.service loaded active running", "keep_last 7",
+            "sshd[1]: Failed password for root from 192.0.2.7 port 22 ssh2", "su: password incorrect", "wrong password", "password changed for anna", "password check failed for user (root)", "the password is wrong", "Server needs the password, not the key", "pam_unix(passwd:chauthtok): password changed for anna",
+            "pam_unix(sshd:auth): authentication failure; logname= uid=0", "service password-encryption", "key 5 of 9", "Creating SSH2 RSA key; this may take some time ...", "COMMAND=/usr/bin/passwd anna"] {
             assert_eq!(without_secrets(line), line);
         }
     }
@@ -587,12 +854,24 @@ mod tests {
         fs::write(dir.join("b.ini"), "# x\ndns_token = plain word\nname = shop\n").unwrap();
         fs::write(dir.join("config"), "lxc.environment = DB=letters only\nlxc.uts.name = web\n").unwrap();
         fs::write(dir.join("key.pem"), "-----BEGIN PRIVATE KEY-----\nMIIEvQ\n-----END PRIVATE KEY-----\n").unwrap();
-        let found = saved_secrets(&[&dir]);
+        fs::write(dir.join("interfaces"), "iface wlan0 inet dhcp\n    wpa-ssid home\n    wpa-psk my own phrase\n    wireless-key \"abcd\"\nallow-hotplug vmbr1\n    pre-up iw dev wlan0 connect x key 0:hunter && echo well\n").unwrap();
+        fs::write(dir.join("frr.conf"), "router bgp 1\n passive-interface vmbr0\n neighbor 192.0.2.1 password 8 zebra\n key-string süß\"e\n").unwrap();
+        fs::write(dir.join("chap-secrets"), "anna * dialin *\n").unwrap();
+        fs::write(dir.join("authkey"), "text of a key\n").unwrap();
+        let found = saved_secrets(&files_in(&dir));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found.iter().map(String::as_str).collect::<Vec<_>>(), ["MIIEvQ", "correct horse", "letters only", "one-two-3", "plain word"]);
-        let c = Cleaner { secrets: found.into_iter().collect(), names: vec![], hide: false, numbers: Default::default() };
+        assert_eq!(found.iter().map(String::as_str).collect::<Vec<_>>(), ["0:hunter", "MIIEvQ", "abcd", "correct horse", "dialin", "hunter", "letters only", "my own phrase", "one-two-3", "plain word", "süß\"e", "text of a key", "zebra"]);
+        let c = Cleaner { secrets: every_form(found), names: vec![], hide: false, numbers: Default::default() };
         let out = c.clean("said correct horse\nx -----BEGIN RSA PRIVATE KEY-----\nabc\ndef\n-----END RSA PRIVATE KEY-----\nafter\nanna at mail.example\n");
         assert_eq!(out, "said ***\nx ***\nafter\nanna at mail.example\n");
+        let out = c.clean("connected with my own phrase\nzebras, zebra and abcd\n{\"a\":\"s\\u00fc\\u00df\\\"e\"} s%C3%BC%C3%9F%22e s%c3%bc%c3%9f%22e s\\xc3\\xbc\\xc3\\x9f\"e\n?p=correct+horse correct%20horse Y29ycmVjdCBob3JzZQ==\n");
+        assert_eq!(out, "connected with ***\nzebras, *** and ***\n{\"a\":\"***\"} *** *** ***\n?p=*** *** ***==\n");
+    }
+
+    #[test]
+    fn of_the_network_only_what_is_known() {
+        let text = "# my psk is rahasia\nauto wlan0\niface wlan0 inet static\n    address 10.0.0.2/24\n    wpa-psk rahasia\n    wpa-psk=rahasia\n    pre-up iw dev wlan0 \\\n        connect x key 0:rahasia\n    bridge-ports none\n\nsource /etc/network/interfaces.d/*\n";
+        assert_eq!(known_lines(text), "# ***\nauto wlan0\niface wlan0 inet static\n    address 10.0.0.2/24\n    wpa-psk ***\n    wpa-psk ***\n    pre-up ***\n        ***\n    bridge-ports none\n\nsource /etc/network/interfaces.d/*\n");
     }
 
     #[test]

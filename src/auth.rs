@@ -332,7 +332,7 @@ pub(crate) fn verify_secret_or_hash(plain: &str, stored: &str) -> bool {
     }
 }
 
-fn base64url_nopad(data: &[u8]) -> String {
+pub(crate) fn base64url_nopad(data: &[u8]) -> String {
     const TBL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in data.chunks(3) {
