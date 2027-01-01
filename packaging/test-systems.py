@@ -84,7 +84,8 @@ for image in images:
         bad.append(image)
         print(f"FAIL  {image}: no SSH after {took} s, address {address(name) or 'none'}", flush=True)
         print(run("lxc-attach", "-n", name, "--", "sh", "-c", "cat /proc/1/comm; (journalctl -u timely-ssh-setup --no-pager || cat /var/log/timely-ssh-setup.log) 2>/dev/null | tail -25; systemctl is-enabled timely-ssh-setup; ls /usr/sbin/sshd /usr/bin/sshd; ip -br address; cat /etc/resolv.conf"), flush=True)
-    call("DELETE", f"/containers/{name}")
+    call("POST", f"/containers/{name}/stop", {})
+    call("POST", f"/containers/{name}/destroy", {})
     # The image is not needed any more, and the disk is small.
     run("rm", "-rf", f"/var/cache/lxc/download/{dist}/{release}")
 print("all of them" if not bad else f"not: {', '.join(bad)}", flush=True)
