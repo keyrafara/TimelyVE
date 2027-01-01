@@ -54,9 +54,10 @@ package() {
     xbps-install -Suy xbps
     xbps-install -Sy openssh
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y openssh-server
+    # A slow server for the list of mirrors kept one try busy for six minutes.
+    dnf --setopt=timeout=20 --setopt=retries=2 install -y openssh-server
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y openssh-server
+    yum --setopt=timeout=20 --setopt=retries=2 install -y openssh-server
   else
     # Nothing to try again.
     touch /run/timely-ssh-none
