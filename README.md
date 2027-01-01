@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/backend-Rust-orange.svg" alt="Backend: Rust">
-  <img src="https://img.shields.io/badge/version-1.5.1-informational.svg" alt="Version 1.5.1">
+  <img src="https://img.shields.io/badge/version-1.6.0-informational.svg" alt="Version 1.6.0">
   <img src="https://img.shields.io/badge/platform-Debian%2013%20%7C%20Ubuntu-lightgrey.svg" alt="Platform: Debian 13 / Ubuntu">
   <img src="https://img.shields.io/badge/arch-x86__64-lightgrey.svg" alt="Architecture: x86_64">
 </p>
@@ -70,7 +70,7 @@ the host sits behind a shared public IPv4 address.
 | **Storage & NAS** | Directory, NFS, CIFS, ZFS, LVM-thin, and Ceph (RBD, CephFS) pools; mdadm/Btrfs/ZFS RAID; S.M.A.R.T. monitoring; Samba (SMB) shares, and a page for their files with resumable uploads, previews, and a trash |
 | **Cluster** | Multi-node clustering with a single-pane proxy, pinned TLS public keys between nodes (read over SSH), and atomic configuration sync; moving guests between nodes, running VMs as well; ZFS replication; and high availability with majority votes and a watchdog, for three nodes or more with a common storage |
 | **API** | REST API under `/api/v1`, with a page in the panel that lists every route, its parameters and the privilege it needs, one-time console tickets, and an asynchronous create-job API with honest provisioning stages |
-| **Safety rails** | Node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
+| **Safety rails** | Changes of the host network (`/etc/network/interfaces`) undo themselves unless they are confirmed over the network in time, also after a power failure; a report for finding problems without passwords, keys and tokens; node reboot/shutdown and bulk power actions require typing the exact node name; guest IP/SSH details with copyable connection lines on every summary page |
 
 ## Quick install
 

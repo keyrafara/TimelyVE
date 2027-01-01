@@ -10,7 +10,7 @@ set -euo pipefail
 # shellcheck source=installer/image-mounts.sh
 . "$(dirname "$(readlink -f "$0")")/image-mounts.sh"
 
-VERSION="${1:-1.5.1}"
+VERSION="${1:-1.6.0}"
 DEB_PATH="${2:-build/timelyve_${VERSION}_amd64.deb}"
 INSTALLER_BIN="${3:-target/release/timely-installer}"
 OUT_DIR="${4:-build}"
