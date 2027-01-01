@@ -235,7 +235,10 @@ END
 }
 
 website_off() {
-  check "the token of the website is gone" on '. ./helpers; . ./website; ! grep -q "root!site\|TimelyCloud" /etc/timely/tokens.json && [ "$(with site /containers)" = 401 ] && journalctl -u timely-daemon | grep -q "API token removed.*root!site"'
+  check "the token of the website is not saved any more" on '! grep -q "root!site\|TimelyCloud" /etc/timely/tokens.json'
+  check "and opens nothing" on '. ./helpers; . ./website; [ "$(with site /containers)" = 401 ]'
+  on 'journalctl -u timely-daemon -o short-precise --no-pager | grep -q "API token removed.*root!site"' || { on 'journalctl -u timely-daemon -o short-precise --no-pager | tail -60; journalctl --disk-usage' | cut -c1-220; fail "the log says so"; }
+  ok "the log says so"
   check "and the other one works" on '. ./helpers; . ./website; [ "$(with other /containers)" = 200 ]'
   check "nothing is left of its settings and networks" on '. ./helpers; . ./website; [ ! -e /etc/timely/cloud.json ] && ! nft list tables | grep timely_cloud && ! ip link | grep tcloud && ! pgrep -f "[t]imely-cloud" && [ "$(with other /cloud/info)" = 404 ]'
 }
