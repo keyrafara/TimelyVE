@@ -14,6 +14,7 @@ import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrat
 import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20270101a";
 import { bindDevices, openDevices } from "./ui/devices.js?v=20270101a";
 import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20270101a";
+import { bindNetworkUndo, lookAtNetwork } from "./ui/network_undo.js?v=20270101a";
 import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20270101a";
 import { afterOpenList, initComponents } from "./ui/components.js?v=20270101a";
 
@@ -26,6 +27,13 @@ async function loadRoles() {
   const r = await api("/access/roles");
   state.roles = r.data || [];
   state.rolePrivileges = r.privileges || [];
+}
+
+function takeNetwork(r) {
+  state.interfaces = r.data || [];
+  state.netPendingDiff = r.pending_diff || "";
+  state.netMoves = r.moves || [];
+  state.netManagedBy = r.managed_by || "";
 }
 
 async function refreshAll(silent = false) {
@@ -64,6 +72,7 @@ async function refreshAll(silent = false) {
       api("/cluster/peers").catch(loadFailed),
     ]);
     if (reqEpoch !== getAuthEpoch()) return;
+    if (audit) lookAtNetwork();
     if (cpeers) {
       state.clusterPeers = cpeers.data || [];
       try { sessionStorage.setItem("timely-cluster-peers", JSON.stringify(state.clusterPeers)); } catch {}
@@ -272,7 +281,7 @@ async function refreshAll(silent = false) {
     if (sc === "datacenter" && tb === "metrics") lazy.push(api("/metrics/config").then((r) => { state.metricConfig = r.data || null; }).catch(loadFailed));
     if (sc === "localnet") {
       lazy.push(loadRoles().catch(loadFailed));
-      lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
+      lazy.push(api("/network").then(takeNetwork).catch(loadFailed));
       lazy.push(api("/sdn").then((r) => { state.sdn = r.data || []; }).catch(loadFailed));
       lazy.push(api("/acls").then((r) => { state.acls = r.data || []; }).catch(loadFailed));
     }
@@ -282,7 +291,7 @@ async function refreshAll(silent = false) {
       lazy.push(api("/node/system-info").then((r) => { state.sysInfo = r.data || state.sysInfo; }).catch(loadFailed));
     }
     if (sc === "node" && tb === "accesslog") lazy.push(api("/audit").then((r) => { state.auditLog = r.data || []; }).catch(loadFailed));
-    if (sc === "node" && tb === "network") lazy.push(api("/network").then((r) => { state.interfaces = r.data || []; state.netPendingDiff = r.pending_diff || ""; }).catch(loadFailed));
+    if (sc === "node" && tb === "network") lazy.push(api("/network").then(takeNetwork).catch(loadFailed));
     if (sc === "node" && tb === "syslog") lazy.push(api("/node/syslog").then((r) => { state.syslog = r.data || []; }).catch(loadFailed));
     if (sc === "node" && tb === "updates") {
       lazy.push(api("/node/updates").then((r) => { state.updates = r.data || []; state.upgrading = Boolean(r.upgrading); state.upgradeLog = r.log || []; }).catch(loadFailed));
@@ -1529,6 +1538,7 @@ function bindEvents() {
 
   bindDevices();
   bindApiDoc(renderMain);
+  bindNetworkUndo(refreshAll);
   document.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest?.("[data-copy-text]");
     if (copyBtn) {

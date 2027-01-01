@@ -237,6 +237,18 @@
             <h1 class="main-heading" id="main-heading"></h1>
             <div class="action-row" id="main-toolbar-actions"></div>
           </div>
+          <div class="net-waiting" id="net-waiting" role="alert" hidden>
+            <div>
+              <strong>Is the network still right? The change is undone in <span id="net-waiting-left" data-raw></span></strong>
+              <span class="net-waiting-more"><span>Changed by</span> <code id="net-waiting-by"></code><span>. Without a confirmation the configuration from before comes back by itself.</span></span>
+              <span class="net-waiting-more" id="net-waiting-there" hidden><span>Open the panel at its new address and confirm it there:</span> <span id="net-waiting-links"></span></span>
+              <span class="net-waiting-more" id="net-waiting-silent" hidden>The host does not answer right now. If that stays so, do nothing: it comes back when the time is over.</span>
+            </div>
+            <div class="action-row">
+              <button type="button" class="btn-secondary btn-sm" id="net-waiting-undo">Undo now</button>
+              <button type="button" class="btn-primary btn-sm" id="net-waiting-keep">Keep the change</button>
+            </div>
+          </div>
           <div class="main-scroll" id="main-content"></div>
         </main>
       </div>
@@ -778,6 +790,27 @@
     </dialog>
 
     <!-- Reusable Confirm / Prompt / Alert Dialog (Replaces native window dialogs) -->
+    <dialog class="modal" id="net-apply-modal" aria-labelledby="net-apply-title">
+      <form method="dialog" class="modal-card" id="net-apply-form">
+        <div class="modal-header">
+          <h2 id="net-apply-title">Apply the network changes</h2>
+          <button type="button" class="icon-btn" id="net-apply-x" aria-label="Close">&times;</button>
+        </div>
+        <p style="margin:0;">After that the panel asks whether everything still works. Without your confirmation the configuration from before comes back by itself, also when the host is switched off meanwhile.</p>
+        <div class="pending-box" id="net-apply-moves" hidden></div>
+        <div class="field-group">
+          <label for="net-apply-time">Time for the confirmation</label>
+          <select id="net-apply-time"><option value="30">30 seconds</option><option value="90">90 seconds</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select>
+        </div>
+        <div class="error-inline" id="net-apply-error" hidden></div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" id="net-apply-cancel">Cancel</button>
+          <div class="spacer"></div>
+          <button type="submit" class="btn-primary" id="net-apply-ok">Apply</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog class="modal" id="timely-dialog" aria-labelledby="timely-dialog-title">
       <form method="dialog" class="modal-card" id="timely-dialog-form">
         <div class="modal-header">

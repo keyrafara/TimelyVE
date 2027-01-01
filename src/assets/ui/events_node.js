@@ -1,4 +1,5 @@
 import { $, api, esc, flash, groupNatRules, natCopyAllText, openQuickFormModal, pct, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20270101a";
+import { askNetworkApply } from "./network_undo.js?v=20270101a";
 import { connectShell } from "./console.js?v=20270101a";
 import { renderContextNav } from "./tree.js?v=20270101a";
 
@@ -367,8 +368,7 @@ export async function handleNodeClick(e, ctx) {
       return true;
     }
     if (e.target.id === "apply-net-btn") {
-      try { const r = await api("/network/apply", "POST"); flash(r.guests_without_network?.length ? r.message : "Network configuration applied (ifreload -a).", Boolean(r.guests_without_network?.length)); await refreshAll(); }
-      catch (err) { state.error = err.message; renderMain(); }
+      askNetworkApply();
       return true;
     }
     const svcAct = e.target.closest("[data-svc-act]");

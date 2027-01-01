@@ -110,6 +110,7 @@ export function renderNodeView(t, host, toolbar) {
               <button type="button" class="btn-primary btn-sm" id="apply-net-btn">Apply Configuration (ifreload)</button>
             </div>
           </div>
+          ${state.netManagedBy ? `<div class="pending-box" id="net-managed-by" style="margin-bottom:12px;">${state.netManagedBy === "something else" ? "<span>The network of this host is not set up by /etc/network/interfaces.</span>" : `<code>${esc(state.netManagedBy)}</code> <span>sets up the network of this host, and not /etc/network/interfaces.</span>`} <span>Change it there: what is changed here may not reach it, and a change that is made there does not undo itself.</span></div>` : ""}
           ${state.netPendingDiff ? `<div class="pending-box" style="margin-bottom:12px;"><strong>Pending Network Changes (/etc/network/interfaces.new):</strong><pre style="margin:6px 0 0;font-family:var(--font-mono);font-size:0.75rem;white-space:pre-wrap;max-height:140px;overflow:auto;">${esc(state.netPendingDiff)}</pre></div>` : ""}
           <template data-modal-tpl="net-bridge"><form id="add-bridge-form" class="field-row" style="align-items:end;">
             <div class="field-group" style="margin:0;"><label>Bridge Name</label><input name="name" required placeholder="vmbr1" /></div>

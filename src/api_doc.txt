@@ -208,7 +208,10 @@ POST /network/bond | Administrator | Join network cards
 POST /network/vlan | Administrator | Add a VLAN interface
 PUT /network/{name} | Administrator | Change an interface
 DELETE /network/{name} | Administrator | Remove an interface
-POST /network/apply | Administrator | Use the changes of the network
+POST /network/apply | Administrator | Use the changes of the network. With undo_after, 30 to 600 seconds, they are undone unless POST /network/confirm comes in time; without it they stay
+GET /network/waiting | Sys.Audit on /nodes | The change of the network that waits for a confirmation, and what became of the last one
+POST /network/confirm | Administrator | Keep a change of the network that waits, by its id. Only over the network, not from the host itself
+POST /network/undo | Administrator | Do not wait any longer and go back to the configuration from before
 POST /network/revert | Administrator | Drop the changes of the network
 GET /nat | NAT.Audit on the guest | Forwarded ports of the guests that the account may see, and the public address
 POST /nat | NAT.Allocate on the guest | Forward a public port to a guest. With vmid or ct for a guest in a private network; only an Administrator can give an address instead, or a public port outside of 1000-2500 and 10000-10600

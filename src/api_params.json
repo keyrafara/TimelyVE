@@ -717,6 +717,9 @@
     {"name":"ipv6_cidr","in":"body","type":"string"},
     {"name":"vlan_aware","in":"body","type":"boolean"}
   ],
+  "POST /network/confirm": [
+    {"name":"id","in":"body","type":"string","required":true,"text":"The one that waits, from GET /network/waiting"}
+  ],
   "POST /network/vlan": [
     {"name":"name","in":"body","type":"string","required":true},
     {"name":"raw_device","in":"body","type":"string"},

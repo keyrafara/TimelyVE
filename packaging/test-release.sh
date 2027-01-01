@@ -13,6 +13,10 @@
 #     delivers them, before the panel is there: guests have their network and
 #     nothing more, also after that firewall was loaded again, after a restart,
 #     and nothing is left of it when the package is removed
+#   test-release.sh network NEW.deb
+#     changes of the host network that undo themselves, by test-network.py: the
+#     machine cuts itself off and comes back, also without the panel and after a
+#     power failure
 #   test-release.sh disks NEW.deb
 #     RAID, ZFS, LVM, snapshots and ISOs on empty disks, by test-disks.sh
 #   test-release.sh iso bios|uefi FILE.iso
@@ -538,11 +542,40 @@ iso() {
   check "no service failed" shell '[ -z "$(systemctl --failed --no-legend)" ]'
 }
 
+# Debian with the network of a host that was installed from our ISO: one bridge in
+# /etc/network/interfaces, and ifupdown2 that sets it up.
+network() {
+  local new="$1"
+  echo "The network of $(dpkg-deb -f "$new" Version), sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  [ -n "${IMAGE:-}" ] || cloud_image debian-13
+  qemu-img create -q -f qcow2 -b "$(realpath "$IMAGE")" -F qcow2 "$WORK/disk.qcow2" 20G
+  machine -drive "file=$WORK/disk.qcow2,if=virtio" "${SEED[@]}"
+  until_ok 300 "SSH" on true
+  LIMIT=120 on 'cloud-init status --wait >/dev/null 2>&1; true'
+  copy "$new" /root/new.deb
+  LIMIT=1500 on 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && apt-get -qq -y install ifupdown2' > "$WORK/install.log" 2>&1 || { tail -20 "$WORK/install.log"; fail "ifupdown2"; }
+  on 'card="$(ip -o route get 1.1.1.1 | sed "s/.* dev \([^ ]*\).*/\1/")"
+    printf "auto lo\niface lo inet loopback\n\nauto %s\niface %s inet manual\n\nauto vmbr0\niface vmbr0 inet static\n    address 10.0.2.15/24\n    gateway 10.0.2.2\n    bridge-ports %s\n    bridge-stp off\n    bridge-fd 0\n" "$card" "$card" "$card" > /etc/network/interfaces
+    echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-network.cfg
+    rm -f /etc/netplan/*.yaml
+    systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+    systemctl enable networking
+    rm -f /etc/resolv.conf; echo "nameserver 10.0.2.3" > /etc/resolv.conf; sync' > /dev/null 2>&1
+  on 'systemctl reboot' || true
+  sleep 15
+  until_ok 300 "SSH over a bridge" on 'ip -br address show vmbr0 | grep -q 10.0.2.15'
+  LIMIT=1500 on 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq -y install /root/new.deb' > "$WORK/install.log" 2>&1 || { tail -20 "$WORK/install.log"; fail "installation"; }
+  on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy"
+  WEB_PORT="$WEB_PORT" SSH_PORT="$SSH_PORT" KEY="$KEY" PASSWORD="$PASSWORD" QMP="$WORK/qmp" python3 -I "$HERE/test-network.py" \
+    || { on 'journalctl -u timely-network-undo -u timely-network-before -u timely-daemon --no-pager | tail -40; cat /etc/network/interfaces'; fail "changes of the network"; }
+}
+
 case "${1:-}" in
+  network) [ $# -eq 2 ] || fail "network NEW.deb"; network "$2" ;;
   update) [ $# -eq 4 ] || fail "update SYSTEM OLD.deb NEW.deb"; update "$2" "$3" "$4" ;;
   firewall) [ $# -eq 4 ] || fail "firewall SYSTEM OLD.deb NEW.deb"; firewall "$2" "$3" "$4" ;;
   disks) [ $# -eq 2 ] || fail "disks NEW.deb"; disks "$2" ;;
   iso) [ $# -eq 3 ] || fail "iso bios|uefi FILE.iso"; iso "$2" "$3" ;;
-  *) sed -n '2,21p' "$0"; exit 1 ;;
+  *) sed -n '2,25p' "$0"; exit 1 ;;
 esac
 echo "Everything passed"

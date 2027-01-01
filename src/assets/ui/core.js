@@ -90,6 +90,8 @@ export const state = {
   sdnIpam: [],
   ksm: null,
   netPendingDiff: "",
+  netMoves: [],
+  netManagedBy: "",
   selectedHwRow: "",
   permSubTab: "users",
   fwSubTab: "rules",

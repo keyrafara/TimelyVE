@@ -702,6 +702,19 @@ label { font-family: var(--font-display); font-size: 0.86rem; font-weight: 700; 
   color: var(--warn); font-size: 0.85rem; font-weight: 700;
 }
 .pending-val { color: var(--warn); font-weight: 800; }
+.net-waiting {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap;
+  margin: 10px 12px 0; padding: 12px 14px;
+  border: 2px solid var(--warn); border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+.net-waiting[hidden] { display: none; }
+.net-waiting > div:first-child { flex: 1 1 320px; min-width: 0; }
+.net-waiting strong { display: block; font-size: 0.98rem; }
+.net-waiting-more { display: block; font-size: 0.86rem; margin-top: 2px; }
+.net-waiting-more[hidden] { display: none; }
+#net-waiting-left { font-variant-numeric: tabular-nums; }
+.net-move { margin: 6px 0; overflow-wrap: anywhere; }
 
 
 /* --- Global spacing rhythm: nothing touches ---
@@ -1367,6 +1380,7 @@ body.role-auditor #open-ct-modal-btn,
 body.role-auditor #apply-fw-btn,
 body.role-auditor #apply-sdn-btn,
 body.role-auditor #apply-net-btn,
+body.role-auditor #net-waiting .action-row,
 body.role-auditor #revert-net-btn,
 body.role-auditor #sync-cluster-btn,
 body.role-auditor #corosync-init-btn,
@@ -1387,6 +1401,7 @@ body.role-vmuser [data-disk-gpt],
 body.role-vmuser [data-disk-wipe],
 body.role-vmuser [data-disk-fmt],
 body.role-vmuser #apply-net-btn,
+body.role-vmuser #net-waiting .action-row,
 body.role-vmuser #revert-net-btn,
 body.role-vmuser #sync-cluster-btn,
 body.role-vmuser #corosync-init-btn,

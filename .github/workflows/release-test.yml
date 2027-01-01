@@ -22,6 +22,7 @@ on:
     paths:
       - packaging/test-release.sh
       - packaging/test-login.py
+      - packaging/test-network.py
       - packaging/test-disks.sh
       - packaging/test-pool.py
       - packaging/test-vm.py
@@ -102,7 +103,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [debian-13, ubuntu-24.04]
-        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.4.0", "1.5.0"]') }}
+        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.5.0", "1.5.1"]') }}
     env:
       BEFORE: ${{ matrix.before }}
     steps:
@@ -174,6 +175,42 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: firewall
+          path: build/test-release/*.log
+          if-no-files-found: ignore
+
+  network:
+    needs: package
+    if: "!cancelled() && needs.package.result != 'failure'"
+    name: Changes of the host network
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download the release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          gh release download "timelyve-v$VERSION" -R "$GITHUB_REPOSITORY" -D files/new -p '*.deb' -p SHA256SUMS
+          cd files/new && sha256sum --ignore-missing -c SHA256SUMS
+      - name: Take the package of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: files/new
+      - name: Cut it off
+        run: bash packaging/test-release.sh network files/new/timelyve_*_amd64.deb
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: network
           path: build/test-release/*.log
           if-no-files-found: ignore
 
