@@ -15,7 +15,7 @@ import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v
 import { bindDevices, openDevices } from "./ui/devices.js?v=20270101a";
 import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20270101a";
 import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20270101a";
-import { initComponents } from "./ui/components.js?v=20270101a";
+import { afterOpenList, initComponents } from "./ui/components.js?v=20270101a";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -691,9 +691,7 @@ function renderAll(silent = false) {
   const activeTag = document.activeElement?.tagName;
   const focusedInMain = $("#main-content")?.contains(document.activeElement)
     && (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA");
-  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || state.sending || focusedInMain || hasActiveConsole()
-    // A list that was opened while this was on its way belongs to a field of now.
-    || document.querySelector(".kf-select-list")))) {
+  if (!(silent && (state.tab === "shell" || state.tab === "console" || state.openDrawer || state.uploading || state.sending || focusedInMain || hasActiveConsole()))) {
     renderMain();
   }
 }
@@ -739,6 +737,8 @@ function renderMain() {
   const mainEl = $("#main-content");
   const viewKey = `${state.scopeType}:${state.scopeId}:${state.tab}`;
   const sameView = state._lastViewKey === viewKey;
+  // A list that somebody has open belongs to a field of now: when it is closed.
+  if (sameView && afterOpenList(mainEl, renderMain)) return;
   const savedMainTop = sameView ? mainEl.scrollTop : 0;
   const savedBoxes = {};
   if (sameView) {

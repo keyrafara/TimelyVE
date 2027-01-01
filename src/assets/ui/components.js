@@ -19,11 +19,24 @@
 
 let openPopup = null;
 
+/** What waits until the open list is closed. */
+let later = null;
+
 function closePopup() {
   if (!openPopup) return;
   openPopup.list.remove();
   openPopup.btn.setAttribute("aria-expanded", "false");
   openPopup = null;
+  // After whoever closed it: the choice and the focus are still on their way.
+  if (later) setTimeout(later);
+  later = null;
+}
+
+/** When a list of a field in there is open: does it after that, and says so. */
+export function afterOpenList(root, work) {
+  if (!openPopup || !root.contains(openPopup.btn)) return false;
+  later = work;
+  return true;
 }
 
 // A modal <dialog> opened with showModal() lives in the browser top

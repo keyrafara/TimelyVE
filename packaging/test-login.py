@@ -410,7 +410,18 @@ def form(browser, state):
         check("and the form is empty again", v.until(lambda: {n: value(n) for n in first} == first) and drawn_again() and {n: value(n) for n in first} == first)
         made = max(v.fetch("GET", "/schedules")["body"]["data"], key=lambda s: s["id"])
         check("as it was chosen", (made["target_type"], made["keep_last"], made["compression"]) == ("ct", 7, "gzip"))
-        v.fetch("DELETE", f"/schedules/{made['id']}")
+        # After something was saved the page is drawn again in any case, also when a
+        # list was opened meanwhile. The answers are slow here, so that this happens.
+        page.evaluate("const ask = window.fetch; window.fetch = async (...a) => { if (String(a[0]).includes('/tasks')) await new Promise((go) => setTimeout(go, 3000)); return ask(...a); }")
+        page.click('#sched-form button[type="submit"]')
+        check("another one is saved", v.until(lambda: count() == there + 2))
+        page.click('#sched-form .kf-select:has([name="compression"]) .kf-select-btn')
+        page.wait_for_timeout(6000)
+        page.click('.kf-select-list .kf-select-item span:text-is("gzip")')
+        page.wait_for_timeout(500)
+        check("a list that was open while the page was loaded anew keeps its choice", value("compression") == "gzip")
+        for s in v.fetch("GET", "/schedules")["body"]["data"]:
+            v.fetch("DELETE", f"/schedules/{s['id']}")
 
 
 STEPS = {"before": before, "after": after, "new": new, "stay": stay, "stayed": stayed, "asked": asked, "form": form}
