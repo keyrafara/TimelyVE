@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20270101a";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20270101a";
-import { renderPools, renderRoles } from "./access.js?v=20270101a";
-import { renderApiDoc } from "./api_doc.js?v=20270101a";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20270101b";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20270101b";
+import { renderPools, renderRoles } from "./access.js?v=20270101b";
+import { renderApiDoc } from "./api_doc.js?v=20270101b";
 
 /// Whether backups can be restored and started, tried on a schedule.
 function restoreTests() {
@@ -42,7 +42,7 @@ export function renderDatacenterView(t, host, toolbar) {
   let html = "";
     heading = `Datacenter - ${formatTabTitle(state.tab)}`;
     if (state.tab === "options") {
-      const o = state.dcOptions || { keyboard: "en-us", language: "en", console: "novnc", migration_type: "secure", migration_network: "", mac_prefix: "52:54:00", max_workers: 4, next_id_min: 100, next_id_max: 999999 };
+      const o = state.dcOptions || { keyboard: "en-us", language: "en", console: "novnc", migration_type: "secure", migration_network: "", mac_prefix: "52:54:00", max_workers: 4, first_ct_id: 100, first_vm_id: 200, next_id_max: 999999 };
       html = `<section class="panel"><div class="panel-head"><h2>Datacenter Options</h2></div>
         <form id="dc-options-form" class="field-row" style="align-items:end;">
           <div class="field-group" style="margin:0;"><label>Keyboard Layout</label><select name="keyboard">${["en-us","de","fr","es","it","ja","pt-br"].map((k) => `<option value="${k}" ${o.keyboard === k ? "selected" : ""}>${k}</option>`).join("")}</select></div>
@@ -52,17 +52,20 @@ export function renderDatacenterView(t, host, toolbar) {
           <div class="field-group" style="margin:0;"><label>Migration Network (CIDR)</label><input name="migration_network" value="${esc(o.migration_network || "")}" placeholder="10.10.0.0/24" /></div>
           <div class="field-group" style="margin:0;"><label>MAC Prefix (3 octets)</label><input name="mac_prefix" value="${esc(o.mac_prefix || "52:54:00")}" placeholder="52:54:00" /></div>
           <div class="field-group" style="margin:0;"><label>Max Workers</label><input name="max_workers" type="number" min="1" max="32" value="${o.max_workers || 4}" style="width:82px;" /></div>
-          <div class="field-group" style="margin:0;"><label>Next-ID Min</label><input name="next_id_min" type="number" min="100" max="999999" value="${o.next_id_min || 100}" style="width:94px;" /></div>
-          <div class="field-group" style="margin:0;"><label>Next-ID Max</label><input name="next_id_max" type="number" min="100" max="999999" value="${o.next_id_max || 999999}" style="width:104px;" /></div>
+          <div class="field-group" style="margin:0;"><label>Containers from</label><input name="first_ct_id" type="number" min="100" max="999999" value="${o.first_ct_id || 100}" style="width:104px;" /></div>
+          <div class="field-group" style="margin:0;"><label>VMs from</label><input name="first_vm_id" type="number" min="100" max="999999" value="${o.first_vm_id || 200}" style="width:104px;" /></div>
+          <div class="field-group" style="margin:0;"><label>Highest ID</label><input name="next_id_max" type="number" min="100" max="999999" value="${o.next_id_max || 999999}" style="width:104px;" /></div>
           <div class="field-group" style="margin:0;"><label>Speed limit (MB/s, 0 = none)</label><input name="speed_limit_mbps" type="number" min="0" max="100000" value="${o.speed_limit_mbps || 0}" style="width:94px;" /></div>
           <button type="submit" class="btn-primary">Save Options</button>
         </form>
         <p class="helper-text">The speed limit is for each backup, restore, replication and move of a guest, on every node of a cluster. Two at the same time have it each. A single job can have a lower one.</p>
+        <p class="helper-text">A new guest gets the lowest free ID from where its kind begins. Containers and VMs never share one, and guests that are there keep theirs.</p>
         <div class="table-wrap" style="margin-top:12px;"><table class="kv-table"><tbody>
           <tr><td>Console / Keyboard / Language</td><td><code>${esc(o.console)}</code> · <code>${esc(o.keyboard)}</code> · <code>${esc(o.language)}</code></td></tr>
           <tr><td>Migration</td><td><code>${esc(o.migration_type)}</code>${o.migration_network ? ` via <code>${esc(o.migration_network)}</code>` : " (default cluster network)"}</td></tr>
           <tr><td>Generated MAC Prefix</td><td><code>${esc(o.mac_prefix)}:XX:XX:XX</code></td></tr>
-          <tr><td>Next Guest ID Range</td><td><code>${o.next_id_min} .. ${o.next_id_max}</code> · Max Workers: <code>${o.max_workers}</code></td></tr>
+          <tr><td>IDs of new guests</td><td>Containers from <code>${o.first_ct_id}</code>, VMs from <code>${o.first_vm_id}</code>, up to <code>${o.next_id_max}</code></td></tr>
+          <tr><td>Max Workers</td><td><code>${o.max_workers}</code></td></tr>
           <tr><td>Speed limit</td><td>${o.speed_limit_mbps ? `<code>${o.speed_limit_mbps} MB/s</code>` : "none"}</td></tr>
         </tbody></table></div></section>`;
     } else if (state.tab === "summary") {

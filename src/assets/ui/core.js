@@ -1,7 +1,7 @@
 // Core state, API client, formatters, dialogs, ACL/FW shared helpers, and preferences
 // Toast presentation lives in the component library (ui/components.js).
-import { showToast } from "./components.js?v=20270101a";
-import { showLanguage } from "./i18n.js?v=20270101a";
+import { showToast } from "./components.js?v=20270101b";
+import { showLanguage } from "./i18n.js?v=20270101b";
 
 let _onAuthErr = () => {};
 let _onRenderMain = () => {};
@@ -673,6 +673,20 @@ export function flash(msg, isErr = false) {
   }
   showToast(msg, isErr, slot);
 }
+
+/** The number a new guest would get, to be seen and changed. */
+export async function suggestId(input, kind, node = "") {
+  if (!input) return;
+  input.value = input.dataset.next = "";
+  const path = `/next-id?kind=${kind}`, here = !node || node === (state.telemetry?.hostname || "timelyve");
+  const r = await (here ? api(path) : api("/cluster/proxy", "POST", { node, method: "GET", path: `/api/v1${path}` })).catch(() => null);
+  const id = r?.id ?? r?.data?.id;
+  // Somebody was faster with a number of their own.
+  if (id && !input.value) input.value = input.dataset.next = String(id);
+}
+
+/** What somebody typed there. A number that was only suggested may be gone by now, so the host takes the next one. */
+export const chosenId = (input) => (input?.value.trim() && input.value.trim() !== input.dataset.next ? Number(input.value) : null);
 
 export function storageQS() {
   if (state.scopeType === "storage" && state.scopeId) return `?storage=${encodeURIComponent(state.scopeId)}`;

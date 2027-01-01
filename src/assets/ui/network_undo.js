@@ -1,6 +1,6 @@
 // A change of the host network takes itself back unless somebody confirms it in
 // time: the question before it, and the bar that asks for the confirmation.
-import { $, api, esc, flash, state } from "./core.js?v=20270101a";
+import { $, api, esc, flash, state } from "./core.js?v=20270101b";
 
 const USUAL = 90;
 const MOVED = 300;

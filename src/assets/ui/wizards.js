@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20270101a";
-import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20270101a";
+import { $, api, chosenId, suggestId, esc, flash, formatBytes, state, syncCtNetModeFields, syncVmNetModeFields, uiPrompt } from "./core.js?v=20270101b";
+import { clearActiveRfb, getActiveRfb, sendRfbCombo } from "./console.js?v=20270101b";
 
 // Default guest bridge: vmbr1 (isolated guest network) when present,
 // otherwise the first bridge (vmbr0 on a plain install).
@@ -358,6 +358,7 @@ export function bindWizards(ctx) {
     if ($("#vm-net-mode")) $("#vm-net-mode").value = "bridge";
     syncVmNetModeFields($("#create-vm-form"));
     $("#vm-error").hidden = true;
+    suggestId($("#vm-id"), "vm", selNode);
     setWizStep(0);
     $("#vm-modal").showModal();
   }
@@ -397,6 +398,7 @@ export function bindWizards(ctx) {
     if ($("#ct-gw")) $("#ct-gw").disabled = !isStatic4;
     if ($("#ct-net-mode")) $("#ct-net-mode").value = "bridge";
     syncCtNetModeFields($("#create-ct-form"));
+    suggestId($("#ct-id"), "ct", selNode);
     setCtWizStep(0);
     $("#ct-modal").showModal();
   }
@@ -498,12 +500,11 @@ export function bindWizards(ctx) {
       const localHost = state.telemetry?.hostname || "timelyve";
       const targetNode = String(fd.get("node") || localHost).trim();
       const isPeer = targetNode && targetNode !== localHost;
-      const idRaw = String(fd.get("id") || "").trim();
       const vlanRaw = String(fd.get("vlan") || "").trim();
       const tags = String(fd.get("tags") || "").split(",").map((s) => s.trim()).filter(Boolean);
       const rpoolId = String(fd.get("resource_pool") || "").trim();
       const payload = {
-        id: idRaw ? Number(idRaw) : null,
+        id: chosenId($("#vm-id")),
         name: String(fd.get("name") || "").trim(), sockets: Number(fd.get("sockets")), cores: Number(fd.get("cores")),
         cpu_type: String(fd.get("cpu_type")),
         cpu_limit: Number(fd.get("cpu_limit") || 0),
@@ -568,7 +569,6 @@ export function bindWizards(ctx) {
       const targetNode = String(fd.get("node") || localHost).trim();
       const isPeer = targetNode && targetNode !== localHost;
       const name = String(fd.get("name") || "").trim();
-      const ctidRaw = String(fd.get("ctid") || "").trim();
       const tags = String(fd.get("tags") || "").split(",").map((s) => s.trim()).filter(Boolean);
       const rpoolId = String(fd.get("resource_pool") || "").trim();
       const tplRaw = String(fd.get("template") || "debian|trixie");
@@ -578,7 +578,7 @@ export function bindWizards(ctx) {
       const rateRaw = String(fd.get("rate_mbps") || "").trim();
       const isStatic4 = fd.get("ct_ip4_mode") === "static";
       const payload = {
-        ctid: ctidRaw ? Number(ctidRaw) : null,
+        ctid: chosenId($("#ct-id")),
         name,
         dist: dist || "debian",
         release: release || "trixie",

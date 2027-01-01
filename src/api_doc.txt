@@ -247,6 +247,7 @@ POST /firewall/groups | Administrator | Save a security group
 DELETE /firewall/groups/{name} | Administrator | Remove a security group
 GET /firewall/log | Sys.Audit on /nodes | What the firewall noted
 == Host
+GET /node/report | Administrator | A file for finding problems: versions, services, logs, storage, network, guests and tasks, without passwords, keys and tokens
 GET /nodes | signed in | Nodes of the cluster
 GET /node/telemetry | signed in | Load of the host; without Sys.Audit only its name
 GET /node/history | Sys.Audit on /nodes | Measurements of the host over time
@@ -307,6 +308,7 @@ GET /cluster/corosync-conf | Administrator | Settings of Corosync
 GET /cluster/cpu-models | signed in | Own CPU models
 POST /cluster/cpu-models | Administrator | Save an own CPU model
 DELETE /cluster/cpu-models/{id} | Administrator | Remove an own CPU model
+GET /next-id | signed in | The number that a new guest of this kind would get now. It is not kept: a guest that is made without a number gets the next free one
 GET /datacenter/options | signed in | Settings of the datacenter
 PUT /datacenter/options | Administrator | Change the settings of the datacenter
 GET /ha | VM.Audit on the guests | Guests with high availability

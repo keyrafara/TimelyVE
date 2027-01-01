@@ -1,7 +1,7 @@
-import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20270101a";
-import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20270101a";
-import { renderShellPane } from "./console.js?v=20270101a";
-import { renderNasView } from "./nas.js?v=20270101a";
+import { api, esc, filterTaskList, formatBytes, formatTabTitle, formatTime, formatUptime, pct, peerFallbackRow, renderFwRuleForm, renderFwRuleRows, renderNatGuestGroups, renderNotesPanel, renderObjectAclSection, renderTableFilter, renderTagPills, renderTaskFilterBar, state } from "./core.js?v=20270101b";
+import { renderPowerCard, renderRingGauge, renderSvgChart } from "./charts.js?v=20270101b";
+import { renderShellPane } from "./console.js?v=20270101b";
+import { renderNasView } from "./nas.js?v=20270101b";
 
 // What TimelyVE does for guests on a bridge, or why it does nothing.
 const GUEST_SERVICE = {
@@ -43,6 +43,7 @@ export function renderNodeView(t, host, toolbar) {
   }
     heading = `Node '${host}' - ${formatTabTitle(state.tab)}`;
     toolbar.innerHTML = `<button type="button" class="btn-secondary btn-sm" data-open-bulk="1">Bulk Actions</button>
+      <button type="button" class="btn-secondary btn-sm" id="node-report-btn">Report</button>
       <button type="button" class="btn-secondary btn-sm" data-node-power="reboot">Reboot Node</button>
       <button type="button" class="btn-danger btn-sm" data-node-power="shutdown">Shutdown Node</button>`;
     if (state.tab === "summary") {

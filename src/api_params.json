@@ -231,11 +231,17 @@
     {"name":"size","in":"query","type":"integer","required":true},
     {"name":"modified","in":"query","type":"integer"}
   ],
+  "GET /next-id": [
+    {"name":"kind","in":"query","type":"string","required":true,"text":"ct or vm"}
+  ],
   "GET /node/apt-changelog": [
     {"name":"pkg","in":"query","type":"string","required":true}
   ],
   "GET /node/history": [
     {"name":"range","in":"query","type":"string"}
+  ],
+  "GET /node/report": [
+    {"name":"hide","in":"query","type":"string","text":"\"1\" to put numbers in place of names and addresses"}
   ],
   "GET /resource-pools/{id}": [
     {"name":"id","in":"path","type":"string","required":true}
@@ -1204,6 +1210,8 @@
     {"name":"max_workers","in":"body","type":"integer"},
     {"name":"next_id_min","in":"body","type":"integer"},
     {"name":"next_id_max","in":"body","type":"integer"},
+    {"name":"first_ct_id","in":"body","type":"integer","text":"Where the numbers of new containers begin."},
+    {"name":"first_vm_id","in":"body","type":"integer","text":"Where the numbers of new VMs begin."},
     {"name":"speed_limit_mbps","in":"body","type":"integer","text":"For each backup, restore or move on this host, 0 for none."}
   ],
   "PUT /firewall/guest-options": [

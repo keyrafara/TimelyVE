@@ -33,11 +33,11 @@
     <meta name="twitter:title" content="TimelyVE — Your Personal Cloud Hypervisor Panel" />
     <meta name="twitter:description" content="Your personal cloud hypervisor panel for managing virtual machines and containers, right on time." />
     <meta name="twitter:image" content="https://www.victortimely.cv/assets/og.png?v=20261227a" />
-    <link rel="shortcut icon" href="/favicon.ico?v=20270101a" />
-    <link rel="icon" href="/favicon.ico?v=20270101a" sizes="256x256" type="image/x-icon" />
-    <link rel="icon" type="image/png" href="/assets/favicon.png?v=20270101a" sizes="256x256" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20270101a" sizes="180x180" />
-    <link rel="stylesheet" href="/assets/app.css?v=20270101a" />
+    <link rel="shortcut icon" href="/favicon.ico?v=20270101b" />
+    <link rel="icon" href="/favicon.ico?v=20270101b" sizes="256x256" type="image/x-icon" />
+    <link rel="icon" type="image/png" href="/assets/favicon.png?v=20270101b" sizes="256x256" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20270101b" sizes="180x180" />
+    <link rel="stylesheet" href="/assets/app.css?v=20270101b" />
   </head>
   <body>
     <div id="boot-screen" class="boot-screen" role="status" aria-label="Loading TimelyVE">
@@ -291,7 +291,7 @@
         <div class="wiz-panel" data-wiz-panel="0">
           <div class="field-row">
             <div class="field-group"><label for="vm-node">Node</label><select id="vm-node" name="node"><option value="">local</option></select></div>
-            <div class="field-group"><label for="vm-id">VM ID (blank = auto)</label><input id="vm-id" name="id" type="number" min="100" max="999999" placeholder="Auto (e.g. 100)" /></div>
+            <div class="field-group"><label for="vm-id">VM ID</label><input id="vm-id" name="id" type="number" min="100" max="999999" placeholder="Auto" /></div>
             <div class="field-group"><label for="vm-name">Name</label><input id="vm-name" name="name" type="text" required placeholder="e.g. ubuntu-srv-01" /></div>
             <div class="field-group"><label for="vm-rpool">Resource Pool</label><select id="vm-rpool" name="resource_pool"><option value="">None</option></select></div>
           </div>
@@ -404,7 +404,7 @@
         <div class="wiz-panel" data-ctwiz-panel="0">
           <div class="field-row">
             <div class="field-group"><label for="ct-node">Node</label><select id="ct-node" name="node"><option value="">local</option></select></div>
-            <div class="field-group"><label for="ct-id">CT ID (blank = auto)</label><input id="ct-id" name="ctid" type="number" min="100" max="999999" placeholder="Auto (e.g. 101)" /></div>
+            <div class="field-group"><label for="ct-id">CT ID</label><input id="ct-id" name="ctid" type="number" min="100" max="999999" placeholder="Auto" /></div>
             <div class="field-group"><label for="ct-name">Hostname</label><input id="ct-name" name="name" type="text" required placeholder="e.g. nginx-ct-01" /></div>
             <div class="field-group"><label for="ct-pass">Root Password</label><input id="ct-pass" name="password" type="password" placeholder="Set root password" /></div>
           </div>
@@ -659,7 +659,7 @@
         <input type="hidden" name="kind" id="clm-kind" />
         <input type="hidden" name="source_id" id="clm-source" />
         <div class="field-row">
-          <div class="field-group"><label for="clm-tid">Target ID (blank = auto)</label><input id="clm-tid" name="target_id" type="number" min="100" max="999999" placeholder="Auto" /></div>
+          <div class="field-group"><label for="clm-tid">Target ID</label><input id="clm-tid" name="target_id" type="number" min="100" max="999999" placeholder="Auto" /></div>
           <div class="field-group"><label for="clm-name">Name / Hostname</label><input id="clm-name" name="name" required /></div>
         </div>
         <div class="field-row">
@@ -790,6 +790,39 @@
     </dialog>
 
     <!-- Reusable Confirm / Prompt / Alert Dialog (Replaces native window dialogs) -->
+    <dialog class="modal" id="report-modal" aria-labelledby="report-title">
+      <form method="dialog" class="modal-card" id="report-form">
+        <div class="modal-header">
+          <h2 id="report-title">Report for finding a problem</h2>
+          <button type="button" class="icon-btn" data-close-modal="report-modal" aria-label="Close">&times;</button>
+        </div>
+        <p style="margin:0;">One file for whoever helps you. It is made now and only downloaded: nothing is sent, and nothing stays on the host.</p>
+        <div><strong>In it</strong>
+          <ul class="report-list">
+            <li>Versions, services and their logs of the last three days</li>
+            <li>Storage, network and the rules of the firewall</li>
+            <li>Guests with their settings, the cluster and high availability</li>
+            <li>Tasks that failed, and the last entries of the audit log</li>
+            <li>So also names of guests and users, addresses and host names</li>
+          </ul></div>
+        <div><strong>Not in it</strong>
+          <ul class="report-list">
+            <li>Passwords, keys, tokens, certificates and codes</li>
+            <li>Notes, the environment of containers and what cloud-init was given</li>
+            <li>Files and disks of guests</li>
+          </ul></div>
+        <label class="check-row"><input type="checkbox" id="report-hide" /> Put numbers in place of names and addresses</label>
+        <p class="helper-text" style="margin:0;">Logs can say what nobody expects. Look through the file before you give it away.</p>
+        <div class="error-inline" id="report-error" role="alert" hidden></div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" data-close-modal="report-modal">Cancel</button>
+          <div class="spacer"></div>
+          <span class="helper-text" id="report-wait" role="status" hidden>It is being made…</span>
+          <button type="submit" class="btn-primary" id="report-ok">Download</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog class="modal" id="net-apply-modal" aria-labelledby="net-apply-title">
       <form method="dialog" class="modal-card" id="net-apply-form">
         <div class="modal-header">
@@ -920,6 +953,6 @@
 
     <div id="chart-tooltip" class="chart-tooltip" hidden></div>
     <div id="toast-slot" class="toast-slot" role="status" aria-live="polite"></div>
-    <script type="module" src="/assets/app.js?v=20270101a"></script>
+    <script type="module" src="/assets/app.js?v=20270101b"></script>
   </body>
 </html>

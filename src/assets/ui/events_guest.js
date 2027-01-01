@@ -1,5 +1,5 @@
-import { $, api, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20270101a";
-import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20270101a";
+import { $, api, chosenId, suggestId, esc, flash, formatBytes, state, storageQS, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20270101b";
+import { closeActiveConsoles, connectInlineVnc, connectShell, getInlineRfb, openVncConsole } from "./console.js?v=20270101b";
 
 export function updateCloneSpaceWarn() {
   const warn = $("#clm-space-warn");
@@ -458,7 +458,7 @@ export async function handleGuestClick(e, ctx) {
       if ($("#clm-title")) $("#clm-title").textContent = `Clone VM ${id}`;
       if ($("#clm-kind")) $("#clm-kind").value = "vm";
       if ($("#clm-source")) $("#clm-source").value = id;
-      if ($("#clm-tid")) $("#clm-tid").value = "";
+      suggestId($("#clm-tid"), "vm");
       if ($("#clm-name")) $("#clm-name").value = `vm-${id}-clone`;
       if ($("#clm-mode-wrap")) $("#clm-mode-wrap").hidden = false;
       if ($("#clm-storage")) $("#clm-storage").innerHTML = [`<option value="">Same as source</option>`, ...pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)} (${esc(p.kind)})</option>`)].join("");
@@ -500,7 +500,7 @@ export async function handleGuestClick(e, ctx) {
       if ($("#clm-title")) $("#clm-title").textContent = `Clone CT '${name}'`;
       if ($("#clm-kind")) $("#clm-kind").value = "ct";
       if ($("#clm-source")) $("#clm-source").value = name;
-      if ($("#clm-tid")) $("#clm-tid").value = "";
+      suggestId($("#clm-tid"), "ct");
       if ($("#clm-name")) $("#clm-name").value = `${name}-clone`;
       if ($("#clm-mode-wrap")) $("#clm-mode-wrap").hidden = true;
       if ($("#clm-storage")) $("#clm-storage").innerHTML = [`<option value="">Same / local</option>`, ...pools.map((p) => `<option value="${esc(p.id)}">${esc(p.id)} (${esc(p.kind)})</option>`)].join("");
@@ -1030,14 +1030,14 @@ export async function handleGuestSubmit(e, formId, ctx) {
       const fd = new FormData(e.target);
       const kind = String(fd.get("kind"));
       const src = String(fd.get("source_id"));
-      const tid = String(fd.get("target_id") || "").trim();
+      const tid = chosenId($("#clm-tid"));
       const st = String(fd.get("target_storage") || "").trim();
       try {
         if (kind === "vm") {
           const linked = String(fd.get("linked") || "0") === "1";
           await api(`/vms/${src}/clone`, "POST", {
             name: String(fd.get("name")),
-            target_id: tid ? Number(tid) : null,
+            target_id: tid,
             linked,
             target_storage: st || null,
           });
@@ -1046,7 +1046,7 @@ export async function handleGuestSubmit(e, formId, ctx) {
           flash(`Cloning CT ${src}...`);
           const res = await api(`/containers/${encodeURIComponent(src)}/clone`, "POST", {
             name: String(fd.get("name")),
-            target_id: tid ? Number(tid) : null,
+            target_id: tid,
             target_storage: st || null,
           });
           flash(res.message || `Cloned CT ${src}.`);

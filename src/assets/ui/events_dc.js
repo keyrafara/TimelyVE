@@ -1,5 +1,5 @@
-import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20270101a";
-import { renderContextNav } from "./tree.js?v=20270101a";
+import { $, api, b64uToBytes, bytesToB64u, esc, flash, getNotesKey, roleOptions, state, uiAlert, uiConfirm, uiConfirmId, uiPrompt } from "./core.js?v=20270101b";
+import { renderContextNav } from "./tree.js?v=20270101b";
 
 export async function handleDcClick(e, ctx) {
   const { refreshAll, renderMain, renderAll, openTaskViewer, openCreateVmModal, openCreateCtModal, renderTplCatalog } = ctx;
@@ -955,7 +955,9 @@ export async function handleDcSubmit(e, formId, ctx) {
           speed_limit_mbps: Number(fd.get("speed_limit_mbps") || 0),
           mac_prefix: String(fd.get("mac_prefix") || "52:54:00").trim(),
           max_workers: Number(fd.get("max_workers") || 4),
-          next_id_min: Number(fd.get("next_id_min") || 100),
+          next_id_min: Math.min(Number(fd.get("first_ct_id") || 100), Number(fd.get("first_vm_id") || 200)),
+          first_ct_id: Number(fd.get("first_ct_id") || 100),
+          first_vm_id: Number(fd.get("first_vm_id") || 200),
           next_id_max: Number(fd.get("next_id_max") || 999999),
         });
         state.dcOptions = res.data || state.dcOptions;

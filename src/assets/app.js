@@ -1,22 +1,23 @@
-import { $, api, applyUiLang, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20270101a";
-import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20270101a";
-import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20270101a";
-import { renderDatacenterView } from "./ui/views_dc.js?v=20270101a";
-import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20270101a";
-import { renderVmView } from "./ui/views_vm.js?v=20270101a";
-import { renderCtView } from "./ui/views_ct.js?v=20270101a";
-import { renderStorageView } from "./ui/views_storage.js?v=20270101a";
-import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20270101a";
-import { bindWizards } from "./ui/wizards.js?v=20270101a";
-import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20270101a";
-import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20270101a";
-import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20270101a";
-import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20270101a";
-import { bindDevices, openDevices } from "./ui/devices.js?v=20270101a";
-import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20270101a";
-import { bindNetworkUndo, lookAtNetwork } from "./ui/network_undo.js?v=20270101a";
-import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20270101a";
-import { afterOpenList, initComponents } from "./ui/components.js?v=20270101a";
+import { $, api, applyUiLang, chosenId, suggestId, compactActions, b64uToBytes, bumpAuthEpoch, bytesToB64u, enhanceDataTables, esc, flash, formatBytes, getAuthEpoch, getNotesKey, hydrateGuestRrd, loadUiPrefs, openQuickFormModal, pct, renderHelpContent, saveUiPref, setAuthErrCallback, setRenderMainCallback, state, storageQS, syncCtNetModeFields, syncVmNetModeFields, uiAlert, uiConfirm, uiConfirmId, uiPrompt, setMainHeading } from "./ui/core.js?v=20270101b";
+import { appendShell, clearActiveRfb, closeActiveConsoles, connectInlineVnc, connectShell, getActiveRfb, getInlineRfb, getShellWs, hasActiveConsole, openVncConsole, renderShellPane, sendRfbCombo, setConsoleRenderMain } from "./ui/console.js?v=20270101b";
+import { initSplitters, renderContextNav, renderSearchPopover, renderTasksDock, renderTree } from "./ui/tree.js?v=20270101b";
+import { renderDatacenterView } from "./ui/views_dc.js?v=20270101b";
+import { renderNodeView, renderPeerView } from "./ui/views_node.js?v=20270101b";
+import { renderVmView } from "./ui/views_vm.js?v=20270101b";
+import { renderCtView } from "./ui/views_ct.js?v=20270101b";
+import { renderStorageView } from "./ui/views_storage.js?v=20270101b";
+import { handleRowEditSubmit, openRowEditor } from "./ui/row_editor.js?v=20270101b";
+import { bindWizards } from "./ui/wizards.js?v=20270101b";
+import { handleDcClick, handleDcSubmit } from "./ui/events_dc.js?v=20270101b";
+import { handleNodeClick, handleNodeSubmit } from "./ui/events_node.js?v=20270101b";
+import { handleGuestClick, handleGuestSubmit, updateCloneSpaceWarn, updateMigrateSpaceWarn } from "./ui/events_guest.js?v=20270101b";
+import { handleNasClick, handleNasSubmit, initNas, loadNas } from "./ui/nas.js?v=20270101b";
+import { bindDevices, openDevices } from "./ui/devices.js?v=20270101b";
+import { handleAccessClick, handleAccessSubmit } from "./ui/access.js?v=20270101b";
+import { bindReport } from "./ui/report.js?v=20270101b";
+import { bindNetworkUndo, lookAtNetwork } from "./ui/network_undo.js?v=20270101b";
+import { bindApiDoc, loadApiDoc } from "./ui/api_doc.js?v=20270101b";
+import { afterOpenList, initComponents } from "./ui/components.js?v=20270101b";
 
 setAuthErrCallback(renderAuth);
 setRenderMainCallback(renderMain);
@@ -1308,9 +1309,11 @@ function bindEvents() {
     }
     if (e.target.id === "vm-node") {
       loadVmWizardNodeResources(e.target.value).catch(() => {});
+      if (!chosenId($("#vm-id"))) suggestId($("#vm-id"), "vm", e.target.value);
     }
     if (e.target.id === "ct-node") {
       loadCtWizardNodeResources(e.target.value).catch(() => {});
+      if (!chosenId($("#ct-id"))) suggestId($("#ct-id"), "ct", e.target.value);
     }
     if (e.target.id === "vm-iso-storage") {
       const st = encodeURIComponent(e.target.value || "local");
@@ -1539,6 +1542,7 @@ function bindEvents() {
   bindDevices();
   bindApiDoc(renderMain);
   bindNetworkUndo(refreshAll);
+  bindReport();
   document.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest?.("[data-copy-text]");
     if (copyBtn) {

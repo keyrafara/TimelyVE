@@ -1,4 +1,4 @@
-import { ICONS, esc, state } from "./core.js?v=20270101a";
+import { ICONS, esc, state } from "./core.js?v=20270101b";
 
 const GAUGE_ICONS = {
   cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/>',

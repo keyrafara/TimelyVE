@@ -73,7 +73,8 @@ document.addEventListener("click", (e) => {
 });
 window.addEventListener("resize", closePopup);
 window.addEventListener("scroll", (e) => {
-  if (openPopup && !openPopup.list.contains(e.target)) closePopup();
+  // Only when its button has moved: the event comes late, and for other parts too.
+  if (openPopup && !openPopup.list.contains(e.target) && Math.abs(openPopup.btn.getBoundingClientRect().top - openPopup.top) > 1) closePopup();
 }, true);
 
 function enhanceSelect(sel) {
@@ -196,7 +197,7 @@ function enhanceSelect(sel) {
       Math.max(8, Math.min(r.left, window.innerWidth - list.offsetWidth - 8)),
       below >= lh + 8 || below >= r.top ? r.bottom + 6 : Math.max(8, r.top - lh - 6));
     btn.setAttribute("aria-expanded", "true");
-    openPopup = { wrap, btn, list };
+    openPopup = { wrap, btn, list, top: btn.getBoundingClientRect().top };
     (activeEl || list.firstElementChild)?.focus();
   };
 
