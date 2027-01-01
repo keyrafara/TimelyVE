@@ -1,6 +1,6 @@
 // A file for somebody who looks for a problem on this host. What is in it is said
 // before it is made, and it is only ever downloaded.
-import { $ } from "./core.js?v=20270101b";
+import { $ } from "./core.js?v=20270101c";
 
 export function askReport() {
   $("#report-error").hidden = true;

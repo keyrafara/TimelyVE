@@ -1,7 +1,7 @@
-import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20270101b";
-import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20270101b";
-import { renderPools, renderRoles } from "./access.js?v=20270101b";
-import { renderApiDoc } from "./api_doc.js?v=20270101b";
+import { computePruneSim, esc, formatBytes, formatDateTime, formatTabTitle, formatTime, formatUptime, pct, renderFwRuleForm, renderFwRuleRows, renderNotesPanel, renderTableFilter, renderTagPills, roleOptions, sortArrow, sortRows, state } from "./core.js?v=20270101c";
+import { renderGuestsCard, renderRingGauge } from "./charts.js?v=20270101c";
+import { renderPools, renderRoles } from "./access.js?v=20270101c";
+import { renderApiDoc } from "./api_doc.js?v=20270101c";
 
 /// Whether backups can be restored and started, tried on a schedule.
 function restoreTests() {
