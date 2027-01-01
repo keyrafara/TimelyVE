@@ -68,14 +68,13 @@ for image in images:
         call("POST", f"/containers/{name}/start", {})
     system, took = wait(420, lambda: inside(name))
     if system:
+        # The package starts SSH before the setup is at its end.
+        wait(120, lambda: not setup_left(name))
         call("POST", f"/containers/{name}/stop", {})
         wait(60, lambda: "STOPPED" in run("lxc-info", "-n", name, "-sH"))
         call("POST", f"/containers/{name}/start", {})
         again, later = wait(120, lambda: inside(name))
-        # It may still be at its last step when SSH is there already.
         left = setup_left(name)
-        for _ in range(20):
-            if left: time.sleep(3); left = setup_left(name)
         if again and not left:
             print(f"ok    {image}: {system}, SSH after {took} s, after another start {later} s", flush=True)
         else:

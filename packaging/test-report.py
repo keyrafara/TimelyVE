@@ -97,7 +97,7 @@ for hide in ("", "?hide=1"):
                 at = next(l for l in everything.split("\n") if form in l)
                 fail(f"the secret of '{place}' is in it: {at.replace(form, '<HERE>')[:200]}")
     ok(f"none of {len(marks)} secrets")
-    for file, word in {"summary.txt": "TimelyVE", "services.txt": "timely-daemon", "log-timelyve.txt": "timely-proxy", "network.txt": bridge, "firewall.txt": "chain", "guests.json": f'"vm":{number}', "storage.txt": "local", "tasks.txt": "vm-create", "audit.txt": "report", "cluster.txt": "no cluster"}.items():
+    for file, word in {"summary.txt": "TimelyVE", "services.txt": "timely-daemon", "log-timelyve.txt": "timely-proxy", "network.txt": bridge, "firewall.txt": "chain", "guests.json": f'"vm":{number}', "storage.txt": "local", "tasks.txt": "vm-create", "audit.txt": "login", "cluster.txt": "no cluster"}.items():
         if word not in report[file]: fail(f"{file} says nothing of {word}: {report[file][:600]}")
     ok("and what somebody needs is there")
     names = ["kasir-toko", "anna-lengkap", "annashare", "firma.example", "192.0.2.99", "192.0.2.25", os.uname().nodename] + subprocess.run("ip -o address show scope global | sed 's/.*inet6* \\([^/ ]*\\).*/\\1/'; cat /sys/class/net/*/address | grep -v 00:00:00:00:00:00", shell=True, capture_output=True, text=True).stdout.split()
