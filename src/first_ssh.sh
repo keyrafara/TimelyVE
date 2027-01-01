@@ -27,7 +27,61 @@ installed() {
       ''|'install ok installed'|*' not-installed') ;;
       *) return 1 ;;
     esac
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -Q openssh >/dev/null 2>&1
+  elif command -v rpm >/dev/null 2>&1; then
+    rpm -q openssh-server >/dev/null 2>&1 || rpm -qf /usr/sbin/sshd >/dev/null 2>&1
+  elif command -v xbps-query >/dev/null 2>&1; then
+    [ "$(xbps-query -p state openssh 2>/dev/null)" = installed ]
+  elif command -v apk >/dev/null 2>&1; then
+    apk info -e openssh-server >/dev/null 2>&1
   fi
+}
+
+# Whether pacman has a key of its own and trusts those of Arch. The folder alone says
+# nothing: it is also there when that was interrupted.
+keys_ready() {
+  gpg --homedir /etc/pacman.d/gnupg --no-permission-warning --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:' &&
+    gpg --homedir /etc/pacman.d/gnupg --no-permission-warning --batch --list-keys --with-colons 2>/dev/null | grep -q '^pub:f:'
+}
+
+forget_keys() {
+  gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null
+  rm -rf /etc/pacman.d/gnupg
+}
+
+keys() {
+  # Images have a service for it, which starts together with this one. Two at once
+  # break the keys for good, so this waits for it.
+  if [ $init = systemd ] && systemctl cat pacman-init.service >/dev/null 2>&1; then
+    timeout 300 systemctl start pacman-init.service || systemctl stop pacman-init.service
+  fi
+  keys_ready && return
+  echo "The keys of pacman are not ready and are made anew"
+  forget_keys
+  pacman-key --init && pacman-key --populate && keys_ready
+}
+
+again=
+with_pacman() {
+  keys || return
+  # What was interrupted leaves its lock, and nobody else takes it away.
+  cat /proc/[0-9]*/comm 2>/dev/null | grep -qx pacman || rm -f /var/lib/pacman/db.lck
+  # Of a system that is always the newest one, a single new package may not fit to
+  # the rest. Its download runs as another user, which is not possible in every
+  # container.
+  log=/run/timely-pacman.log
+  { LC_ALL=C pacman -Syu --noconfirm --needed --disable-sandbox ${again:+"--overwrite=*"} openssh || LC_ALL=C pacman -Syu --noconfirm --needed ${again:+"--overwrite=*"} openssh; } > $log 2>&1
+  failed=$?
+  cat $log
+  # Files of a try that was interrupted, which belong to no package yet.
+  if grep -q 'exists in filesystem' $log; then again=yes; fi
+  # Not without a network, where the keys are not to blame.
+  if [ $failed != 0 ] && grep -qE 'error:.*(signature|PGP|GPG| key)' $log; then
+    echo "pacman does not trust its keys, they are made anew for the next try"
+    forget_keys
+  fi
+  rm -f $log
 }
 
 package() {
@@ -42,11 +96,7 @@ package() {
   elif command -v apk >/dev/null 2>&1; then
     apk add --no-cache openssh-server openssh-sftp-server
   elif command -v pacman >/dev/null 2>&1; then
-    # Of a system that is always the newest one, a single new package may not
-    # fit to the rest.
-    [ -d /etc/pacman.d/gnupg ] || { pacman-key --init && pacman-key --populate; } >/dev/null 2>&1
-    # Its download runs as another user, which is not possible in every container.
-    pacman -Syu --noconfirm --needed --disable-sandbox openssh || pacman -Syu --noconfirm --needed openssh
+    with_pacman
   elif command -v zypper >/dev/null 2>&1; then
     zypper --non-interactive --gpg-auto-import-keys install --no-recommends openssh-server || zypper --non-interactive install openssh
   elif command -v xbps-install >/dev/null 2>&1; then
