@@ -1166,9 +1166,21 @@ async fn mount_image_for_backup(image: &str, rel: &str) -> Result<MountedVolume,
         return Err("image file not found".into());
     }
     let (image, rel) = (image.to_string(), rel.to_string());
-    tokio::task::spawn_blocking(move || match crate::lxc::find_loop_for_file(&image) {
-        Some(dev) => MountedVolume::mount_shared(&dev, &rel),
-        None => MountedVolume::mount(&image, &rel, "loop,ro"),
+    tokio::task::spawn_blocking(move || {
+        let mut left = 10;
+        loop {
+            let mounted = match crate::lxc::find_loop_for_file(&image) {
+                Some(dev) => MountedVolume::mount_shared(&dev, &rel),
+                None => MountedVolume::mount(&image, &rel, "loop,ro"),
+            };
+            // Right after the container was turned off its loop device is still there
+            // and about to go, and cannot be read.
+            if mounted.is_ok() || left == 0 {
+                return mounted;
+            }
+            left -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     })
     .await
     .map_err(|e| e.to_string())?

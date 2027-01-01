@@ -1284,22 +1284,98 @@ pub fn install_first_boot_ssh(rootfs: &Path) {
     // system is up without waiting for a slow network.
     let unit = "[Unit]\nDescription=TimelyVE first-boot SSH setup\nAfter=network.target\nConditionPathExists=!/etc/timely-ssh-ready\nStartLimitInterval=0\n\n[Service]\nType=simple\nExecStart=/usr/local/sbin/timely-ssh-setup\nRestart=on-failure\nRestartSec=15\n\n[Install]\nWantedBy=multi-user.target\n";
     let Some(disk) = Inside::open(rootfs) else { return };
-    // Alpine and others with OpenRC. In the background, because it starts SSH
-    // as a service while this one is being started.
-    if disk.is_dir("etc/runlevels/default") && !disk.is_dir("usr/lib/systemd/system") && !disk.is_dir("lib/systemd/system") {
-        let service = "#!/sbin/openrc-run\n\ndescription=\"TimelyVE first-boot SSH setup\"\n\ndepend() {\n\tneed net\n}\n\nstart() {\n\t[ -e /etc/timely-ssh-ready ] && return 0\n\tebegin \"Setting up SSH in the background\"\n\tstart-stop-daemon --start --background --make-pidfile --pidfile /run/timely-ssh-setup.pid --exec /usr/local/sbin/timely-ssh-setup\n\teend $?\n}\n";
-        if disk.make_dirs("usr/local/sbin", None) && disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) && disk.make_dirs("etc/init.d", None) {
-            disk.write("etc/init.d/timely-ssh-setup", service, Some(0o755), None);
-            disk.link("etc/runlevels/default", "timely-ssh-setup", "/etc/init.d/timely-ssh-setup");
+    let program = "usr/local/sbin/timely-ssh-setup";
+    if !disk.make_dirs("usr/local/sbin", None) || !disk.write(program, script, Some(0o755), None) {
+        return;
+    }
+    match first_init(&disk) {
+        // In the background, because it starts SSH as a service while this one is
+        // being started.
+        Init::OpenRc => {
+            let service = "#!/sbin/openrc-run\n\ndescription=\"TimelyVE first-boot SSH setup\"\n\ndepend() {\n\tneed net\n}\n\nstart() {\n\t[ -e /etc/timely-ssh-ready ] && return 0\n\tebegin \"Setting up SSH in the background\"\n\tstart-stop-daemon --start --background --make-pidfile --pidfile /run/timely-ssh-setup.pid --exec /usr/local/sbin/timely-ssh-setup\n\teend $?\n}\n";
+            if disk.make_dirs("etc/init.d", None) {
+                disk.write("etc/init.d/timely-ssh-setup", service, Some(0o755), None);
+                disk.link("etc/runlevels/default", "timely-ssh-setup", "/etc/init.d/timely-ssh-setup");
+            }
         }
-        return;
+        // Devuan. Not one more link in /etc/rc2.d: what starts at once there is in a
+        // list that only its own programs write.
+        Init::SysV => {
+            let tab = disk.read("etc/inittab").unwrap_or_default();
+            let line = "tssh:2345:once:/usr/local/sbin/timely-ssh-setup > /var/log/timely-ssh-setup.log 2>&1 < /dev/null";
+            disk.write("etc/inittab", &format!("{}\n{line}\n", tab.trim_end()), None, None);
+        }
+        // Void. It is started again until its link is gone.
+        Init::Runit => {
+            if disk.make_dirs("etc/sv/timely-ssh-setup", None) {
+                disk.write("etc/sv/timely-ssh-setup/run", "#!/bin/sh\n[ -e /etc/timely-ssh-ready ] && exec sleep infinity\nexec /usr/local/sbin/timely-ssh-setup > /var/log/timely-ssh-setup.log 2>&1\n", Some(0o755), None);
+                disk.link("etc/runit/runsvdir/default", "timely-ssh-setup", "/etc/sv/timely-ssh-setup");
+            }
+        }
+        Init::Systemd => {
+            let (units, wants) = ("etc/systemd/system", "etc/systemd/system/multi-user.target.wants");
+            if !disk.make_dirs(wants, None) {
+                return;
+            }
+            disk.write(&format!("{units}/timely-ssh-setup.service"), unit, None, None);
+            disk.link(wants, "timely-ssh-setup.service", "../timely-ssh-setup.service");
+            // Red Hat and its relatives switch off at the first start what no such
+            // file names.
+            if disk.make_dirs("etc/systemd/system-preset", None) {
+                disk.write("etc/systemd/system-preset/00-timelyve.preset", "enable timely-ssh-setup.service\n", None, None);
+            }
+        }
     }
-    let (units, wants) = ("etc/systemd/system", "etc/systemd/system/multi-user.target.wants");
-    if !disk.make_dirs("usr/local/sbin", None) || !disk.make_dirs(wants, None) || !disk.write("usr/local/sbin/timely-ssh-setup", script, Some(0o755), None) {
-        return;
+}
+
+/// What starts the services of a system.
+#[derive(Debug, PartialEq)]
+enum Init {
+    Systemd,
+    OpenRc,
+    SysV,
+    Runit,
+}
+
+fn first_init(disk: &Inside) -> Init {
+    if disk.is_dir("usr/lib/systemd/system") || disk.is_dir("lib/systemd/system") {
+        // Packages bring units along also where there is no systemd.
+        if !disk.is_dir("etc/runit/runsvdir/default") && !(disk.is_dir("etc/rc2.d") && disk.read("etc/inittab").is_some()) {
+            return Init::Systemd;
+        }
     }
-    disk.write(&format!("{units}/timely-ssh-setup.service"), unit, None, None);
-    disk.link(wants, "timely-ssh-setup.service", "../timely-ssh-setup.service");
+    if disk.is_dir("etc/runlevels/default") {
+        Init::OpenRc
+    } else if disk.is_dir("etc/runit/runsvdir/default") {
+        Init::Runit
+    } else if disk.is_dir("etc/rc2.d") && disk.read("etc/inittab").is_some() {
+        Init::SysV
+    } else {
+        Init::Systemd
+    }
+}
+
+/// One after the other fetches the same image: two at the same moment break the
+/// copy of it that stays on the host, for every container after them. A copy that
+/// was broken like that before is thrown away.
+fn image_turn(dist: &str, release: &str, arch: &str) -> Option<fs::File> {
+    let _ = fs::create_dir_all("/run/timely");
+    let turn = fs::OpenOptions::new().create(true).append(true).open(format!("/run/timely/image-{dist}-{release}-{arch}.lock")).ok();
+    if turn.as_ref().is_none_or(|f| f.lock().is_err()) {
+        eprintln!("The image of {dist} {release} cannot be kept for one at a time");
+    }
+    drop_broken_image(&Path::new("/var/cache/lxc/download").join(dist).join(release).join(arch));
+    turn
+}
+
+fn drop_broken_image(kept: &Path) {
+    let copy = kept.join("default");
+    if copy.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+        match fs::remove_file(&copy) {
+            Ok(()) => println!("{} was broken and is fetched again", copy.display()),
+            Err(e) => eprintln!("{}: {e}", copy.display()),
+        }
+    }
 }
 
 pub fn create_container(req: CreateContainerRequest) -> Result<(), String> {
@@ -1431,6 +1507,7 @@ pub fn create_container_staged(mut req: CreateContainerRequest, place: &Place, s
         }
         let arch = sanitize_tag(req.arch.as_deref().unwrap_or("amd64"))?;
 
+        let _turn = image_turn(&dist, &release, &arch);
         let out = Command::new("lxc-create")
             .args([
                 "-n",
@@ -5078,6 +5155,45 @@ fn roll_back_ct(name: &str, snap_id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_image_is_thrown_away() {
+        let dir = std::env::temp_dir().join(format!("timely-image-{}", std::process::id()));
+        fs::create_dir_all(dir.join("good/default")).unwrap();
+        fs::create_dir_all(dir.join("bad")).unwrap();
+        fs::write(dir.join("bad/default"), "an archive").unwrap();
+        for kept in ["good", "bad", "none"] {
+            drop_broken_image(&dir.join(kept));
+        }
+        assert!(dir.join("good/default").is_dir() && !dir.join("bad/default").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_at_the_first_start_of_every_system() {
+        let base = std::env::temp_dir().join(format!("timely-first-ssh-{}", std::process::id()));
+        // What tells them apart, and what has to be there afterwards.
+        for (name, dirs, files, want) in [
+            ("debian", &["usr/lib/systemd/system", "etc/rc2.d", "etc/init.d"][..], &[][..], "etc/systemd/system/multi-user.target.wants/timely-ssh-setup.service"),
+            ("fedora", &["usr/lib/systemd/system"], &[], "etc/systemd/system-preset/00-timelyve.preset"),
+            ("alpine", &["etc/runlevels/default", "etc/init.d"], &["etc/inittab"], "etc/runlevels/default/timely-ssh-setup"),
+            ("devuan", &["etc/rc2.d", "etc/rc3.d", "etc/rc4.d", "etc/rc5.d", "etc/init.d", "usr/lib/systemd/system"], &["etc/inittab"], "etc/inittab"),
+            ("void", &["etc/runit/runsvdir/default", "etc/sv"], &[], "etc/runit/runsvdir/default/timely-ssh-setup"),
+        ] {
+            let root = base.join(name);
+            for d in dirs {
+                fs::create_dir_all(root.join(d)).unwrap();
+            }
+            for f in files {
+                fs::write(root.join(f), "").unwrap();
+            }
+            install_first_boot_ssh(&root);
+            assert!(root.join(want).symlink_metadata().is_ok(), "{name}: {want}");
+            assert_eq!(name == "devuan", fs::read_to_string(root.join("etc/inittab")).unwrap_or_default().contains("timely-ssh-setup"), "{name}");
+            assert!(root.join("usr/local/sbin/timely-ssh-setup").exists(), "{name}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn the_disk_of_an_unfinished_container_goes_with_it() {

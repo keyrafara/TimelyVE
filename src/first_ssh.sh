@@ -32,6 +32,18 @@ package() {
     apt-get "$@" -y install openssh-server
   elif command -v apk >/dev/null 2>&1; then
     apk add --no-cache openssh-server openssh-sftp-server
+  elif command -v pacman >/dev/null 2>&1; then
+    # Of a system that is always the newest one, a single new package may not
+    # fit to the rest.
+    [ -d /etc/pacman.d/gnupg ] || { pacman-key --init && pacman-key --populate; } >/dev/null 2>&1
+    # Its download runs as another user, which is not possible in every container.
+    pacman -Syu --noconfirm --needed --disable-sandbox openssh || pacman -Syu --noconfirm --needed openssh
+  elif command -v zypper >/dev/null 2>&1; then
+    zypper --non-interactive --gpg-auto-import-keys install --no-recommends openssh-server || zypper --non-interactive install openssh
+  elif command -v xbps-install >/dev/null 2>&1; then
+    # It installs nothing as long as there is a newer one of itself.
+    xbps-install -Suy xbps
+    xbps-install -Sy openssh
   elif command -v dnf >/dev/null 2>&1; then
     dnf install -y openssh-server
   elif command -v yum >/dev/null 2>&1; then
@@ -56,6 +68,14 @@ start() {
     rc-service sshd restart
     return
   fi
+  if [ -d /etc/runit/runsvdir/default ]; then
+    ln -sfn /etc/sv/sshd /etc/runit/runsvdir/default/sshd
+    return
+  fi
+  if [ ! -d /run/systemd/system ] && [ -x /etc/init.d/ssh ]; then
+    /etc/init.d/ssh restart
+    return
+  fi
   # Where a socket waits for connections, as in Ubuntu 24.04, both work together.
   for unit in ssh sshd; do
     systemctl enable "$unit" 2>/dev/null
@@ -77,7 +97,12 @@ done
 touch /etc/timely-ssh-ready
 if command -v rc-update >/dev/null 2>&1; then
   rc-update del timely-ssh-setup default 2>/dev/null
+elif [ -d /etc/runit/runsvdir/default ]; then
+  rm -f /etc/runit/runsvdir/default/timely-ssh-setup
+elif [ ! -d /run/systemd/system ] && [ -d /etc/rc2.d ]; then
+  sed -i '/timely-ssh-setup/d' /etc/inittab
 else
+  rm -f /etc/systemd/system-preset/00-timelyve.preset
   systemctl disable timely-ssh-setup.service 2>/dev/null
 fi
 exit 0
