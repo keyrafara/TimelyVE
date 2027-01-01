@@ -55,7 +55,9 @@ status, token, _ = call("POST", "/tokens", {"token_name": "for-test", "role": "P
 if status < 300:
     made = json.dumps(token)
     marks["token"] = max(re.findall(r"[A-Za-z0-9-]{20,}", made), key=len)
-status, vm, _ = call("POST", "/vms", {"name": "kasir-toko", "sockets": 1, "cores": 1, "memory_mb": 256, "disk_gb": 1, "storage": "local", "bridge": "vmbr1"})
+# Any bridge: a host that had its network already has no vmbr1.
+bridge = subprocess.run(["ip", "-br", "link", "show", "type", "bridge"], capture_output=True, text=True).stdout.split()[0]
+status, vm, _ = call("POST", "/vms", {"name": "kasir-toko", "sockets": 1, "cores": 1, "memory_mb": 256, "disk_gb": 1, "storage": "local", "bridge": bridge})
 check(status < 300, f"a VM {'' if status < 300 else vm}")
 number = next(v for v in call("GET", "/vms")[1]["data"] if v["name"] == "kasir-toko")["id"]
 put("cloud-init", "POST", f"/vms/{number}/cloudinit", {"user": "anna-lengkap", "password": mark("cloudinit"), "ssh_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMARKEDKEYOFANNA anna@rumah", "custom_user_data": f"#cloud-config\nruncmd: [echo {mark('userdata')}]"})
@@ -95,7 +97,7 @@ for hide in ("", "?hide=1"):
                 at = next(l for l in everything.split("\n") if form in l)
                 fail(f"the secret of '{place}' is in it: {at.replace(form, '<HERE>')[:200]}")
     ok(f"none of {len(marks)} secrets")
-    for file, word in {"summary.txt": "TimelyVE", "services.txt": "timely-daemon", "log-timelyve.txt": "timely-proxy", "network.txt": "vmbr1", "firewall.txt": "chain", "guests.json": f'"vm":{number}', "storage.txt": "local", "tasks.txt": "vm-create", "audit.txt": "report", "cluster.txt": "no cluster"}.items():
+    for file, word in {"summary.txt": "TimelyVE", "services.txt": "timely-daemon", "log-timelyve.txt": "timely-proxy", "network.txt": bridge, "firewall.txt": "chain", "guests.json": f'"vm":{number}', "storage.txt": "local", "tasks.txt": "vm-create", "audit.txt": "report", "cluster.txt": "no cluster"}.items():
         if word not in report[file]: fail(f"{file} says nothing of {word}: {report[file][:600]}")
     ok("and what somebody needs is there")
     names = ["kasir-toko", "anna-lengkap", "annashare", "firma.example", "192.0.2.99", "192.0.2.25", os.uname().nodename] + subprocess.run("ip -o address show scope global | sed 's/.*inet6* \\([^/ ]*\\).*/\\1/'; cat /sys/class/net/*/address | grep -v 00:00:00:00:00:00", shell=True, capture_output=True, text=True).stdout.split()
