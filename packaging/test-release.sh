@@ -2,7 +2,8 @@
 # Tests released files in a virtual machine of its own:
 #
 #   test-release.sh update debian-13|ubuntu-24.04 OLD.deb NEW.deb
-#     an update with a running container and two running VMs (test-vm.py), a mail
+#     an update with a running container and two running VMs (test-vm.py), a report
+#     without secrets (test-report.py), a mail
 #     from the panel, API tokens for one resource pool each (test-pool.py), then
 #     a restart of the host. With
 #     BROWSER, a Python that has Playwright, test-login.py signs in with Chrome
@@ -17,6 +18,8 @@
 #     changes of the host network that undo themselves, by test-network.py: the
 #     machine cuts itself off and comes back, also without the panel and after a
 #     power failure
+#   test-release.sh systems NEW.deb DIST/RELEASE...
+#     a container of each system, by test-systems.py: root gets in over SSH
 #   test-release.sh disks NEW.deb
 #     RAID, ZFS, LVM, snapshots and ISOs on empty disks, by test-disks.sh
 #   test-release.sh iso bios|uefi FILE.iso
@@ -315,6 +318,13 @@ update() {
   ok "a new container runs"
   if [ -z "${NO_SSH:-}" ]; then until_ok 600 "SSH in the new container" on '. ./helpers; [ "$(inside after)" = after ]'; fi
 
+  # Two beginnings for the numbers, and the guests of the old version keep theirs.
+  check "numbers for new guests" on '. ./helpers; login >/dev/null; api GET "/next-id?kind=vm" | grep -q "\"id\":20[0-9]" && api GET "/next-id?kind=ct" | grep -q "\"id\":1[0-9][0-9]"'
+  check "what undoes a change of the network is ready" on 'systemctl is-enabled timely-network-before && . ./helpers && login >/dev/null && api GET /network | grep -q "\"waiting\":null"'
+  [ "$system" = debian-13 ] || check "and the page says that netplan sets it up" on '. ./helpers; login >/dev/null; api GET /network | grep -q "\"managed_by\":\"netplan\""'
+  copy "$HERE/test-report.py" /root/test-report.py
+  LIMIT=600 on "python3 -I /root/test-report.py '$PASSWORD'" || fail "the report"
+
   copy "$HERE/test-pool.py" /root/test-pool.py
   LIMIT=2400 on "NO_SSH=${NO_SSH:-} python3 -I /root/test-pool.py container.tar.gz '$PASSWORD' 9.9.9.9 10.99.0.2 2022" || fail "tokens for one pool"
   until_ok 60 "the port of a pool is open to the outside" pool_port
@@ -542,6 +552,22 @@ iso() {
   check "no service failed" shell '[ -z "$(systemctl --failed --no-legend)" ]'
 }
 
+# Containers of these systems: root gets in over SSH after the first start.
+systems() {
+  local new="$1"; shift
+  echo "Systems in containers of $(dpkg-deb -f "$new" Version), sha256 $(sha256sum "$new" | cut -d' ' -f1)"
+  [ -n "${IMAGE:-}" ] || cloud_image debian-13
+  qemu-img create -q -f qcow2 -b "$(realpath "$IMAGE")" -F qcow2 "$WORK/disk.qcow2" 40G
+  machine -drive "file=$WORK/disk.qcow2,if=virtio" "${SEED[@]}"
+  until_ok 300 "SSH" on true
+  LIMIT=120 on 'cloud-init status --wait >/dev/null 2>&1; true'
+  copy "$new" /root/new.deb
+  LIMIT=1500 on 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && apt-get -qq -y install /root/new.deb' > "$WORK/install.log" 2>&1 || { tail -20 "$WORK/install.log"; fail "installation"; }
+  on "printf 'user=root\npass=$PASSWORD\n' > /etc/timely/admin.conf; systemctl restart timely-daemon timely-proxy; sleep 5"
+  copy "$HERE/test-systems.py" /root/test-systems.py
+  LIMIT=3300 on "python3 -I /root/test-systems.py '$PASSWORD' $*" || fail "SSH in every system"
+}
+
 # Debian with the network of a host that was installed from our ISO: one bridge in
 # /etc/network/interfaces, and ifupdown2 that sets it up.
 network() {
@@ -571,11 +597,12 @@ network() {
 }
 
 case "${1:-}" in
+  systems) [ $# -ge 3 ] || fail "systems NEW.deb DIST/RELEASE..."; shift; systems "$@" ;;
   network) [ $# -eq 2 ] || fail "network NEW.deb"; network "$2" ;;
   update) [ $# -eq 4 ] || fail "update SYSTEM OLD.deb NEW.deb"; update "$2" "$3" "$4" ;;
   firewall) [ $# -eq 4 ] || fail "firewall SYSTEM OLD.deb NEW.deb"; firewall "$2" "$3" "$4" ;;
   disks) [ $# -eq 2 ] || fail "disks NEW.deb"; disks "$2" ;;
   iso) [ $# -eq 3 ] || fail "iso bios|uefi FILE.iso"; iso "$2" "$3" ;;
-  *) sed -n '2,25p' "$0"; exit 1 ;;
+  *) sed -n '2,28p' "$0"; exit 1 ;;
 esac
 echo "Everything passed"

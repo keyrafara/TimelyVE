@@ -25,6 +25,8 @@ on:
       - packaging/test-network.py
       - packaging/test-disks.sh
       - packaging/test-pool.py
+      - packaging/test-report.py
+      - packaging/test-systems.py
       - packaging/test-vm.py
       - .github/workflows/release-test.yml
 
@@ -211,6 +213,52 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: network
+          path: build/test-release/*.log
+          if-no-files-found: ignore
+
+  systems:
+    needs: package
+    if: "!cancelled() && needs.package.result != 'failure'"
+    name: Systems, ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: Debian and its relatives, Alpine
+            images: debian/trixie debian/bookworm ubuntu/resolute ubuntu/noble ubuntu/jammy kali/current devuan/excalibur devuan/daedalus alpine/3.25 alpine/3.23
+          - group: like Red Hat
+            images: almalinux/10 almalinux/9 rockylinux/10 rockylinux/9 centos/10-Stream centos/9-Stream oracle/10 oracle/9 fedora/45 fedora/44 amazonlinux/2023
+          - group: others
+            images: opensuse/16.1 opensuse/16.0 archlinux/current voidlinux/current
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download the release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          gh release download "timelyve-v$VERSION" -R "$GITHUB_REPOSITORY" -D files/new -p '*.deb' -p SHA256SUMS
+          cd files/new && sha256sum --ignore-missing -c SHA256SUMS
+      - name: Take the package of this branch
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: files/new
+      - name: SSH in a container of each
+        run: bash packaging/test-release.sh systems files/new/timelyve_*_amd64.deb ${{ matrix.images }}
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: systems-${{ strategy.job-index }}
           path: build/test-release/*.log
           if-no-files-found: ignore
 
