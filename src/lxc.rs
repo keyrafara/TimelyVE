@@ -1338,13 +1338,11 @@ enum Init {
 }
 
 fn first_init(disk: &Inside) -> Init {
-    if disk.is_dir("usr/lib/systemd/system") || disk.is_dir("lib/systemd/system") {
-        // Packages bring units along also where there is no systemd.
-        if !disk.is_dir("etc/runit/runsvdir/default") && !(disk.is_dir("etc/rc2.d") && disk.read("etc/inittab").is_some()) {
-            return Init::Systemd;
-        }
-    }
-    if disk.is_dir("etc/runlevels/default") {
+    // The program itself: packages bring units along also where there is no systemd,
+    // and SSH of Debian brings a folder of runit.
+    if ["usr/lib/systemd", "lib/systemd"].iter().any(|d| disk.list(d).iter().any(|f| f == "systemd")) {
+        Init::Systemd
+    } else if disk.is_dir("etc/runlevels/default") {
         Init::OpenRc
     } else if disk.is_dir("etc/runit/runsvdir/default") {
         Init::Runit
@@ -5174,11 +5172,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("timely-first-ssh-{}", std::process::id()));
         // What tells them apart, and what has to be there afterwards.
         for (name, dirs, files, want) in [
-            ("debian", &["usr/lib/systemd/system", "etc/rc2.d", "etc/init.d"][..], &[][..], "etc/systemd/system/multi-user.target.wants/timely-ssh-setup.service"),
-            ("fedora", &["usr/lib/systemd/system"], &[], "etc/systemd/system-preset/00-timelyve.preset"),
+            ("debian", &["usr/lib/systemd/system", "etc/rc2.d", "etc/init.d", "etc/runit/runsvdir/default"][..], &["usr/lib/systemd/systemd"][..], "etc/systemd/system/multi-user.target.wants/timely-ssh-setup.service"),
+            ("fedora", &["usr/lib/systemd/system"], &["usr/lib/systemd/systemd"], "etc/systemd/system-preset/00-timelyve.preset"),
             ("alpine", &["etc/runlevels/default", "etc/init.d"], &["etc/inittab"], "etc/runlevels/default/timely-ssh-setup"),
             ("devuan", &["etc/rc2.d", "etc/rc3.d", "etc/rc4.d", "etc/rc5.d", "etc/init.d", "usr/lib/systemd/system"], &["etc/inittab"], "etc/inittab"),
-            ("void", &["etc/runit/runsvdir/default", "etc/sv"], &[], "etc/runit/runsvdir/default/timely-ssh-setup"),
+            ("void", &["etc/runit/runsvdir/default", "etc/sv", "usr/lib/systemd/system"], &[], "etc/runit/runsvdir/default/timely-ssh-setup"),
         ] {
             let root = base.join(name);
             for d in dirs {

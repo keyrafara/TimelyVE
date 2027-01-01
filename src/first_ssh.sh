@@ -3,6 +3,15 @@
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# What starts the services here, by what runs: SSH of Debian brings a folder of runit
+# along, and others bring units for a systemd that is not there.
+if [ -d /run/systemd/system ]; then init=systemd
+elif command -v rc-update >/dev/null 2>&1; then init=openrc
+elif grep -q '^runit' /proc/1/comm; then init=runit
+elif [ -f /etc/inittab ] && [ -d /etc/rc2.d ]; then init=sysv
+else init=none
+fi
+
 # Before the package is there: it starts SSH at once.
 settings() {
   mkdir -p /etc/ssh/sshd_config.d /run/sshd &&
@@ -63,19 +72,20 @@ start() {
     grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
   fi
   ssh-keygen -A >/dev/null 2>&1
-  if command -v rc-update >/dev/null 2>&1; then
-    rc-update add sshd default 2>/dev/null
-    rc-service sshd restart
-    return
-  fi
-  if [ -d /etc/runit/runsvdir/default ]; then
-    ln -sfn /etc/sv/sshd /etc/runit/runsvdir/default/sshd
-    return
-  fi
-  if [ ! -d /run/systemd/system ] && [ -x /etc/init.d/ssh ]; then
-    /etc/init.d/ssh restart
-    return
-  fi
+  case $init in
+    openrc)
+      rc-update add sshd default 2>/dev/null
+      rc-service sshd restart
+      return ;;
+    runit)
+      ln -sfn /etc/sv/sshd /etc/runit/runsvdir/default/sshd
+      return ;;
+    sysv)
+      # By themselves some leave it switched off.
+      update-rc.d ssh enable 2>/dev/null
+      /etc/init.d/ssh restart
+      return ;;
+  esac
   # Where a socket waits for connections, as in Ubuntu 24.04, both work together.
   for unit in ssh sshd; do
     systemctl enable "$unit" 2>/dev/null
@@ -94,15 +104,14 @@ until settings && package && start; do
   echo "SSH is not there yet, next try in $pause seconds"
   sleep "$pause"
 done
+# The file is the last step: a container that is stopped before does this again.
+case $init in
+  openrc) rc-update del timely-ssh-setup default 2>/dev/null ;;
+  runit) rm -f /etc/runit/runsvdir/default/timely-ssh-setup ;;
+  sysv) sed -i '/timely-ssh-setup/d' /etc/inittab ;;
+  *)
+    rm -f /etc/systemd/system-preset/00-timelyve.preset
+    systemctl disable timely-ssh-setup.service 2>/dev/null ;;
+esac
 touch /etc/timely-ssh-ready
-if command -v rc-update >/dev/null 2>&1; then
-  rc-update del timely-ssh-setup default 2>/dev/null
-elif [ -d /etc/runit/runsvdir/default ]; then
-  rm -f /etc/runit/runsvdir/default/timely-ssh-setup
-elif [ ! -d /run/systemd/system ] && [ -d /etc/rc2.d ]; then
-  sed -i '/timely-ssh-setup/d' /etc/inittab
-else
-  rm -f /etc/systemd/system-preset/00-timelyve.preset
-  systemctl disable timely-ssh-setup.service 2>/dev/null
-fi
 exit 0
