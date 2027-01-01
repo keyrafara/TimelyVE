@@ -231,7 +231,7 @@ jobs:
           - group: like Red Hat
             images: almalinux/10 almalinux/9 almalinux/9+half fedora/45+half rockylinux/10 rockylinux/9 centos/10-Stream centos/9-Stream oracle/10 oracle/9 fedora/45 fedora/44 amazonlinux/2023
           - group: others
-            images: opensuse/16.1 opensuse/16.0 opensuse/16.1+half voidlinux/current voidlinux/current+half
+            images: opensuse/16.1 opensuse/16.0 opensuse/16.1+half voidlinux/current
           # Something of its own starts there together with our setup: once is not enough.
           - group: Arch
             images: archlinux/current*5 archlinux/current+empty archlinux/current+half

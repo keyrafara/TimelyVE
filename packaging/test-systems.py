@@ -74,6 +74,8 @@ def prepare(name, how):
             put("etc/pacman.d/gnupg")
         if how == "half":
             # It is there and belongs to no package. The link of /usr/sbin stays in root.
+            if os.path.exists(f"{root}/usr/sbin/sshd"):
+                sys.exit("FAIL  the image has SSH already: there is nothing that could be interrupted")
             put("usr/sbin/sshd", "#!/bin/sh\nexit 1\n", 0o755)
             if arch:
                 for file in ("pubring.gpg", "secring.gpg", "trustdb.gpg"): put(f"etc/pacman.d/gnupg/{file}", "")
