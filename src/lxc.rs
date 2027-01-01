@@ -5173,7 +5173,7 @@ mod tests {
         // What tells them apart, and what has to be there afterwards.
         for (name, dirs, files, want) in [
             ("debian", &["usr/lib/systemd/system", "etc/rc2.d", "etc/init.d", "etc/runit/runsvdir/default"][..], &["usr/lib/systemd/systemd"][..], "etc/systemd/system/multi-user.target.wants/timely-ssh-setup.service"),
-            ("fedora", &["usr/lib/systemd/system"], &["usr/lib/systemd/systemd"], "etc/systemd/system-preset/00-timelyve.preset"),
+            ("fedora", &["usr/lib/systemd/system", "etc/rc2.d"], &["usr/lib/systemd/systemd", "etc/inittab"], "etc/systemd/system-preset/00-timelyve.preset"),
             ("alpine", &["etc/runlevels/default", "etc/init.d"], &["etc/inittab"], "etc/runlevels/default/timely-ssh-setup"),
             ("devuan", &["etc/rc2.d", "etc/rc3.d", "etc/rc4.d", "etc/rc5.d", "etc/init.d", "usr/lib/systemd/system"], &["etc/inittab"], "etc/inittab"),
             ("void", &["etc/runit/runsvdir/default", "etc/sv", "usr/lib/systemd/system"], &[], "etc/runit/runsvdir/default/timely-ssh-setup"),
