@@ -38,6 +38,7 @@ pub mod new_guest;
 pub mod pools;
 pub mod private_net;
 pub mod quota;
+pub mod report;
 pub mod restore_test;
 pub mod roles;
 pub mod raid;

@@ -3,6 +3,8 @@ Description=TimelyVE: the network configuration from before a change that nobody
 DefaultDependencies=no
 ConditionPathExists=/var/lib/timely/network-undo/waiting.json
 RequiresMountsFor=/var/lib/timely /etc/network
+# Until then the disk of the system can only be read.
+After=systemd-remount-fs.service local-fs.target
 Before=network-pre.target networking.service systemd-networkd.service shutdown.target
 Wants=network-pre.target
 Conflicts=shutdown.target

@@ -753,6 +753,7 @@ async fn main() {
         .route("/api/v1/network/vlan", post(api_add_vlan))
         .route("/api/v1/network/apply", post(api_apply_network))
         .route("/api/v1/network/revert", post(api_revert_network))
+        .route("/api/v1/node/report", get(api_node_report))
         .route("/api/v1/network/waiting", get(api_network_waiting))
         .route("/api/v1/network/confirm", post(api_confirm_network))
         .route("/api/v1/network/undo", post(api_undo_network))
@@ -4758,6 +4759,29 @@ fn network_state() -> (serde_json::Value, serde_json::Value) {
     (waiting, network_undo::ended().map_or(serde_json::Value::Null, |e| json!(e)))
 }
 
+#[derive(Deserialize)]
+struct ReportQuery {
+    /// "1" to put numbers in place of names and addresses
+    #[serde(default)]
+    hide: String,
+}
+
+async fn api_node_report(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<ReportQuery>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let hide = q.hide == "1";
+    match tokio::task::spawn_blocking(move || timely_core::report::build(hide)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(r) => {
+            record_audit(&info.username, "report", "node", true, if hide { "without names" } else { "" });
+            ([
+                (header::CONTENT_TYPE, "application/gzip".to_string()),
+                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", r.name)),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ], r.bytes).into_response()
+        }
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn api_network_waiting(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
     let (waiting, ended) = network_state();
@@ -7446,6 +7470,17 @@ async fn api_delete_cpu_model(
     }
 }
 
+#[derive(Deserialize)]
+struct NextIdQuery {
+    /// ct or vm
+    kind: timely_core::kvm::GuestKind,
+}
+
+async fn api_next_id(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NextIdQuery>) -> impl IntoResponse {
+    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
+    Json(json!({ "id": timely_core::kvm::next_id(q.kind, &list_vms().unwrap_or_default(), &Default::default()) })).into_response()
+}
+
 async fn api_get_dc_options(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
     let mut opts = get_datacenter_options().whole();
@@ -7470,17 +7505,6 @@ async fn api_save_dc_options(
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
-#[derive(Deserialize)]
-struct NextIdQuery {
-    /// ct or vm
-    kind: timely_core::kvm::GuestKind,
-}
-
-async fn api_next_id(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NextIdQuery>) -> impl IntoResponse {
-    if let Err(e) = require_auth(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "id": timely_core::kvm::next_id(q.kind, &list_vms().unwrap_or_default(), &Default::default()) })).into_response()
-}
-
 
 async fn api_vm_rrd(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u32>) -> impl IntoResponse {
     let info = match require_auth(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };

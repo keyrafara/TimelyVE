@@ -69,7 +69,7 @@ impl Drop for RemoveOnDrop {
 const QUIET: std::time::Duration = std::time::Duration::from_secs(1800);
 
 fn is_ours(name: &str) -> bool {
-    ["timely-bak-vm-", "timely-ctbak-", "timely-vmrest-", "timely-vma-", "timely-dec-", ".timely-ctrest-"].iter().any(|p| name.starts_with(p))
+    ["timely-bak-vm-", "timely-ctbak-", "timely-vmrest-", "timely-vma-", "timely-dec-", "timely-report-", ".timely-ctrest-"].iter().any(|p| name.starts_with(p))
 }
 
 fn last_change(path: &Path) -> std::time::SystemTime {

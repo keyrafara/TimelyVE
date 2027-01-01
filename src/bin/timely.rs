@@ -124,6 +124,7 @@ async fn main() -> ExitCode {
             }
             _ => Err("Usage: timely nat bring vm:ID|ct:NAME PORTS".into()),
         },
+        "report" => make_report(&args[1..]),
         "network" => handle_network(args.get(1).map(String::as_str)),
         "ha" => {
             let list = list_ha_resources();
@@ -161,6 +162,23 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// For a host whose panel does not open. The same file as the panel gives.
+fn make_report(args: &[String]) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let hide = args.iter().any(|a| a == "--without-names");
+    let place = args.iter().find(|a| !a.starts_with("--"));
+    if args.iter().any(|a| a.starts_with("--") && a != "--without-names") {
+        return Err("Usage: timely report [--without-names] [FILE]".into());
+    }
+    let r = timely_core::report::build(hide)?;
+    let file = place.cloned().unwrap_or_else(|| format!("/root/{}", r.name));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).map_err(|e| format!("{file}: {e}"))?;
+    std::io::Write::write_all(&mut f, &r.bytes).map_err(|e| format!("{file}: {e}"))?;
+    println!("{file}");
+    println!("It has no passwords, keys or tokens. {} Look through it before you give it to somebody.", if hide { "Names and addresses are numbers." } else { "Names of guests and addresses are in it; --without-names replaces them." });
+    Ok(())
 }
 
 /// A change of the network that waits for somebody, at the console of the host.
@@ -818,6 +836,7 @@ fn print_help() {
          \x20 timely backup [list|verify <archive>|restore <archive> [--name N] [--id N]|schedules|run-schedule <id>]\n\
          \x20 timely cluster [status|apply-synced]\n\
          \x20 timely network [status|keep|undo]\n\
+         \x20 timely report [--without-names] [FILE]\n\
          \x20 timely ha status",
         env!("CARGO_PKG_VERSION")
     );
