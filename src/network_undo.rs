@@ -380,11 +380,33 @@ pub fn managed_elsewhere() -> Option<&'static str> {
     })
 }
 
+/// An address that this host has itself.
+pub fn of_this_host(ip: std::net::IpAddr) -> bool {
+    let out = std::process::Command::new("ip").args(["-o", "addr"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    is_among(ip, &out)
+}
+
+fn is_among(ip: std::net::IpAddr, listed: &str) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || listed.lines().filter_map(|l| l.split_whitespace().nth(3)).filter_map(|a| a.split('/').next()?.parse::<std::net::IpAddr>().ok()).any(|a| a == ip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const NOW: &str = "auto lo\niface lo inet loopback\n\nauto vmbr0\niface vmbr0 inet static\n    address 192.0.2.10/24\n    gateway 192.0.2.1\n    bridge-ports eth0\n\niface eth1 inet dhcp\n";
+
+    #[test]
+    fn the_host_knows_its_addresses() {
+        let listed = "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.5/24 brd 192.0.2.255 scope global eth0\n2: eth0    inet6 2001:db8::5/64 scope global\n3: ppp0    inet 198.51.100.2 peer 198.51.100.1/32 scope global ppp0\n";
+        for own in ["127.0.0.9", "::1", "192.0.2.5", "::ffff:192.0.2.5", "2001:db8::5", "198.51.100.2"] {
+            assert!(is_among(own.parse().unwrap(), listed), "{own}");
+        }
+        for other in ["192.0.2.6", "192.0.2.255", "198.51.100.1", "2001:db8::6"] {
+            assert!(!is_among(other.parse().unwrap(), listed), "{other}");
+        }
+    }
 
     #[test]
     fn says_which_address_changes() {

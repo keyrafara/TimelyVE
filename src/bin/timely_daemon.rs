@@ -4789,9 +4789,9 @@ async fn api_network_waiting(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 /// Whether the request came over the network. At the host itself everything works
-/// even when nobody reaches it any more.
+/// even when nobody reaches it any more, also at its own address.
 fn over_network(headers: &HeaderMap) -> bool {
-    headers.contains_key("x-timely-behind") || client_ip(headers).parse::<std::net::IpAddr>().is_ok_and(|ip| !ip.to_canonical().is_loopback())
+    headers.contains_key("x-timely-behind") || client_ip(headers).parse::<std::net::IpAddr>().is_ok_and(|ip| !network_undo::of_this_host(ip))
 }
 
 #[derive(Deserialize)]
