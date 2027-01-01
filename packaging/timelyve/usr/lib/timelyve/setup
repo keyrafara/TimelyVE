@@ -157,7 +157,7 @@ if command -v systemctl >/dev/null 2>&1; then
   printf 'USE_LXC_BRIDGE="false"\n' > /etc/default/lxc-net
   systemctl disable lxc-net.service 2>/dev/null || true
   systemctl enable lxcfs.service 2>/dev/null || true
-  for unit in timely-daemon timely-proxy timely-statd timely-ha timely-guests timely-dhcp; do
+  for unit in timely-daemon timely-proxy timely-statd timely-ha timely-guests timely-dhcp timely-network-before; do
     systemctl enable "$unit.service" || true
   done
   [ "$IS_UBUNTU" -eq 1 ] || systemctl enable timely-banner.service || true

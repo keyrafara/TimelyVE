@@ -11,15 +11,15 @@ use std::process::Command;
 use std::sync::Mutex;
 
 /// One entry of `bridge vlan show`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Vlan {
     ids: String,
     pvid: bool,
     untagged: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Port {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Port {
     bridge: String,
     vlans: Vec<Vlan>,
     disable_ipv6: String,
@@ -52,7 +52,7 @@ fn guest_interfaces(host_config: &str) -> Vec<String> {
         .collect()
 }
 
-fn host_config() -> String {
+pub(crate) fn host_config() -> String {
     let mut all = fs::read_to_string("/etc/network/interfaces").unwrap_or_default();
     for entry in fs::read_dir("/etc/network/interfaces.d").into_iter().flatten().flatten() {
         all.push('\n');
@@ -166,6 +166,21 @@ fn refresh(known: &mut BTreeMap<String, Port>, host_config: &str, read: ReadVlan
         }
     }
     lost
+}
+
+/// What is attached now, for a process that puts it back after this one.
+pub fn attached() -> BTreeMap<String, Port> {
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    refresh(&mut known, &host_config(), ReadVlans::Now);
+    known.clone()
+}
+
+/// What another process saw. What this one has seen itself counts more.
+pub fn remember(seen: BTreeMap<String, Port>) {
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    for (iface, port) in seen {
+        known.entry(iface).or_insert(port);
+    }
 }
 
 /// Called every few seconds, for an `ifreload` or `ifdown` run by hand.

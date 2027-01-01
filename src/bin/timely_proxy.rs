@@ -355,14 +355,20 @@ fn forward_head(head: &[u8], peer_ip: &str, proto: &str, upgrade: bool) -> Vec<u
     let mut lines = head.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     out.extend_from_slice(lines.next().unwrap_or_default());
     let connection = if upgrade { "Upgrade, close" } else { "close" };
+    // Another proxy on this host is in front, so the visitor is somewhere else.
+    let behind = peer_ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        && header_lines(head).any(|(name, _)| matches!(name.as_str(), "x-forwarded-for" | "forwarded" | "x-real-ip" | "cf-connecting-ip"));
     out.extend_from_slice(
         format!("\r\nX-Forwarded-For: {peer_ip}\r\nX-Forwarded-Proto: {proto}\r\nConnection: {connection}\r\n").as_bytes(),
     );
+    if behind {
+        out.extend_from_slice(b"X-Timely-Behind: proxy\r\n");
+    }
     for line in lines.filter(|l| !l.is_empty()) {
         let name = line.split(|b| *b == b':').next().unwrap_or_default().trim_ascii().to_ascii_lowercase();
         let dropped = matches!(
             name.as_slice(),
-            b"x-forwarded-for" | b"x-forwarded-proto" | b"x-real-ip" | b"connection" | b"keep-alive" | b"proxy-connection"
+            b"x-forwarded-for" | b"x-forwarded-proto" | b"x-real-ip" | b"x-timely-behind" | b"connection" | b"keep-alive" | b"proxy-connection"
         ) || (!upgrade && name == b"upgrade");
         if !dropped {
             out.extend_from_slice(line);
@@ -433,6 +439,16 @@ mod tests {
         for bad in ["", "a b", "a/b", "a@b", "a?b", "a#b", "a\\b", "a%2fb", "a\"b"] {
             assert_eq!(https_location(bad, "/"), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn says_when_another_proxy_is_in_front() {
+        let head = |more: &str, from: &str| String::from_utf8(forward_head(format!("GET / HTTP/1.1\r\nHost: x\r\n{more}\r\n").as_bytes(), from, "https", false)).unwrap();
+        assert!(head("X-Forwarded-For: 192.0.2.1\r\n", "127.0.0.1").contains("\r\nX-Timely-Behind: proxy\r\n"));
+        assert!(!head("", "127.0.0.1").contains("X-Timely"));
+        // Nobody else can say that, and from elsewhere it means nothing.
+        assert!(!head("X-Timely-Behind: me\r\n", "127.0.0.1").contains("X-Timely"));
+        assert!(!head("X-Forwarded-For: 192.0.2.1\r\n", "192.0.2.7").contains("X-Timely"));
     }
 
     fn forwarded(raw: &[u8]) -> String {

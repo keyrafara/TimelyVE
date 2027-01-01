@@ -103,6 +103,7 @@ use timely_core::login_limit::{ClientKey, Factor, LoginLimiter, MAX_USERNAME_LEN
 use timely_core::pools::Place;
 use timely_core::roles::{create_role, delete_role, update_role, CreateRoleRequest, UpdateRoleRequest};
 use timely_core::nat::{add_timely_port_bundle as nat_bundle, add_rule as nat_add_rule, apply_all as nat_apply_all, delete_guest_rules as nat_delete_guest, delete_rule as nat_delete_rule, overview as nat_overview, set_rule_enabled as nat_set_enabled, AddNatRuleRequest, NatGuest};
+use timely_core::network_undo;
 use timely_core::network::{
     add_bond, add_bridge, add_vlan, apply_network, delete_interface, get_network_pending_diff,
     ensure_guest_nat, list_interfaces, revert_network_pending, update_interface, CreateBondRequest,
@@ -645,6 +646,15 @@ async fn main() {
         timely_core::guest_dhcp::update_all();
     });
 
+    std::thread::spawn(network_undo::go_on);
+    let tasks = state.tasks.clone();
+    tokio::spawn(async move {
+        loop {
+            tell_network_end(&tasks).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    });
+
     let tasks = state.tasks.clone();
     tokio::spawn(timely_core::cert_renewal::watch(async move |res: &Result<String, String>| {
         tasks.record_instant("acme-renew", "tls", &res.as_ref().map(|_| ()).map_err(|e| e.clone())).await;
@@ -742,6 +752,9 @@ async fn main() {
         .route("/api/v1/network/vlan", post(api_add_vlan))
         .route("/api/v1/network/apply", post(api_apply_network))
         .route("/api/v1/network/revert", post(api_revert_network))
+        .route("/api/v1/network/waiting", get(api_network_waiting))
+        .route("/api/v1/network/confirm", post(api_confirm_network))
+        .route("/api/v1/network/undo", post(api_undo_network))
         .route("/api/v1/network/{name}", put(api_update_interface).delete(api_delete_interface))
         .route("/api/v1/tasks", get(api_list_tasks))
         .route("/api/v1/tasks/{id}", get(api_task_detail))
@@ -4728,7 +4741,90 @@ async fn api_history(
 
 async fn api_list_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
-    Json(json!({ "data": list_interfaces(), "pending_diff": get_network_pending_diff() })).into_response()
+    let (waiting, ended) = network_state();
+    let (managed_by, moves) = tokio::task::spawn_blocking(|| (network_undo::managed_elsewhere(), network_undo::moves())).await.unwrap_or_default();
+    Json(json!({
+        "data": list_interfaces(), "pending_diff": get_network_pending_diff(),
+        "waiting": waiting, "ended": ended, "moves": moves, "managed_by": managed_by,
+    })).into_response()
+}
+
+/// The change that waits for a confirmation, and what became of the last one.
+fn network_state() -> (serde_json::Value, serde_json::Value) {
+    let waiting = network_undo::waiting().map_or(serde_json::Value::Null, |w| json!({
+        "id": w.id, "phase": w.phase, "user": w.user, "seconds": w.seconds, "left": network_undo::left(&w).unwrap_or(0),
+    }));
+    (waiting, network_undo::ended().map_or(serde_json::Value::Null, |e| json!(e)))
+}
+
+async fn api_network_waiting(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_host_audit(&state, &headers).await { return e.into_response(); }
+    let (waiting, ended) = network_state();
+    Json(json!({ "waiting": waiting, "ended": ended })).into_response()
+}
+
+/// Whether the request came over the network. At the host itself everything works
+/// even when nobody reaches it any more.
+fn over_network(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-timely-behind") || client_ip(headers).parse::<std::net::IpAddr>().is_ok_and(|ip| !ip.to_canonical().is_loopback())
+}
+
+#[derive(Deserialize)]
+struct NetworkConfirmRequest {
+    /// The one that waits, from GET /network/waiting
+    id: String,
+}
+
+async fn api_confirm_network(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<NetworkConfirmRequest>) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    if !over_network(&headers) {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "This request came from the host itself, which does not show that it can be reached. Open the panel at its address, or run 'timely network keep' on its console." }))).into_response();
+    }
+    let by = format!("confirmed by {} from {}", info.username, client_ip(&headers));
+    match tokio::task::spawn_blocking(move || network_undo::confirm(&req.id, &by)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(()) => {
+            tell_network_end(&state.tasks).await;
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn api_undo_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
+    match tokio::task::spawn_blocking(network_undo::undo_now).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+/// A change was confirmed or taken back: once into the tasks and the audit log,
+/// and as a notification when it went back.
+async fn tell_network_end(tasks: &TaskStore) {
+    static ONE: Mutex<()> = Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let Some(e) = network_undo::news() else { return };
+    network_undo::told(e.clone());
+    let undone = e.outcome == network_undo::Outcome::Undone;
+    let mut text = if undone { format!("The network change was undone: {}", e.detail) } else { format!("The network change is kept, {}", e.detail) };
+    if !e.problem.is_empty() {
+        text.push_str(&format!(". On the way back: {}", e.problem));
+    }
+    let res = if undone { Err(text.clone()) } else { Ok(text.clone()) };
+    let (action, user) = (if undone { "network-undo" } else { "network-confirm" }, e.user.clone());
+    timely_core::tasks::on_behalf(&user, tasks.record_result(action, "interfaces", &res)).await;
+    record_audit(&user, action, "interfaces", !undone, &text);
+    if undone {
+        // The network may need a moment before anything gets out.
+        tokio::spawn(async move {
+            for wait in [3, 15, 60] {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                if timely_core::system::dispatch_alert("network-undo", "warning", &format!("network-undo:{}", e.id), "Network change undone", &text).await.is_ok() {
+                    return;
+                }
+            }
+        });
+    }
 }
 
 async fn api_revert_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -4750,20 +4846,38 @@ async fn api_add_bridge(State(state): State<AppState>, headers: HeaderMap, Json(
     }
 }
 
-async fn api_apply_network(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(e) = require_admin(&state, &headers).await { return e.into_response(); }
-    let res = tokio::task::spawn_blocking(apply_network)
+#[derive(Deserialize, Default)]
+struct NetworkApplyRequest {
+    /// Seconds for a confirmation; without them the change stays
+    undo_after: Option<u32>,
+}
+
+async fn api_apply_network(State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> impl IntoResponse {
+    let info = match require_admin(&state, &headers).await { Ok(i) => i, Err(e) => return e.into_response() };
+    let req: NetworkApplyRequest = if matches!(body.trim_ascii(), b"" | b"null") { Default::default() } else {
+        match serde_json::from_slice(&body) { Ok(r) => r, Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("This request cannot be read: {e}") }))).into_response() }
+    };
+    let undo = req.undo_after.map(|seconds| timely_core::network::Undo { user: info.username.clone(), seconds });
+    let res = tokio::task::spawn_blocking(move || apply_network(undo))
         .await
         .unwrap_or_else(|e| Err(format!("network-apply task failed: {e}")));
     let tid = state.tasks.start("network-apply", "ifreload").await;
     let note = match &res {
-        Ok(lost) if lost.is_empty() => "Network configuration applied".to_string(),
-        Ok(lost) => format!("Network configuration applied. These guests have no network, their bridge is gone: {}", lost.join(", ")),
+        Ok((lost, waiting)) => {
+            let mut note = "Network configuration applied".to_string();
+            if let Some(w) = waiting {
+                note.push_str(&format!(". It is undone if nobody confirms it within {} seconds", w.seconds));
+            }
+            if !lost.is_empty() {
+                note.push_str(&format!(". These guests have no network, their bridge is gone: {}", lost.join(", ")));
+            }
+            note
+        }
         Err(e) => e.clone(),
     };
     state.tasks.finish(&tid, res.is_ok(), note.clone()).await;
     match res {
-        Ok(lost) => Json(json!({ "ok": true, "message": note, "guests_without_network": lost })).into_response(),
+        Ok((lost, _)) => Json(json!({ "ok": true, "message": note, "guests_without_network": lost, "waiting": network_state().0 })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }

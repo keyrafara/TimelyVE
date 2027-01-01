@@ -1,0 +1,15 @@
+[Unit]
+Description=TimelyVE: the network configuration from before a change that nobody confirmed
+DefaultDependencies=no
+ConditionPathExists=/var/lib/timely/network-undo/waiting.json
+RequiresMountsFor=/var/lib/timely /etc/network
+Before=network-pre.target networking.service systemd-networkd.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/timely network before-boot
+
+[Install]
+WantedBy=multi-user.target networking.service

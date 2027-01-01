@@ -33,6 +33,7 @@ pub mod moving;
 pub mod nas_files;
 pub mod nat;
 pub mod network;
+pub mod network_undo;
 pub mod new_guest;
 pub mod pools;
 pub mod private_net;

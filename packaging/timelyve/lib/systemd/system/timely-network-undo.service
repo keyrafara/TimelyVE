@@ -1,0 +1,11 @@
+[Unit]
+Description=TimelyVE: takes a network change back that nobody confirms
+# Started by the panel before it changes anything.
+ConditionPathExists=/var/lib/timely/network-undo/waiting.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/timely network watch
+Restart=on-failure
+RestartSec=1

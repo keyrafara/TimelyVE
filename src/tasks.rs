@@ -41,6 +41,11 @@ pub async fn with_acting_user<F: std::future::Future>(request: F) -> F::Output {
     ACTING_USER.scope(Default::default(), request).await
 }
 
+/// Work that the panel does later, in the name of whoever asked for it.
+pub async fn on_behalf<T>(user: &str, work: impl std::future::Future<Output = T>) -> T {
+    ACTING_USER.scope(user.to_string().into(), work).await
+}
+
 /// Tasks started from here on in this request belong to `user`.
 pub fn set_acting_user(user: &str) {
     let _ = ACTING_USER.try_with(|u| *u.borrow_mut() = user.to_string());

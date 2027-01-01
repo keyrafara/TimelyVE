@@ -124,6 +124,7 @@ async fn main() -> ExitCode {
             }
             _ => Err("Usage: timely nat bring vm:ID|ct:NAME PORTS".into()),
         },
+        "network" => handle_network(args.get(1).map(String::as_str)),
         "ha" => {
             let list = list_ha_resources();
             if list.is_empty() {
@@ -159,6 +160,41 @@ async fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A change of the network that waits for somebody, at the console of the host.
+fn handle_network(what: Option<&str>) -> Result<(), String> {
+    use timely_core::network_undo as later;
+    match what {
+        Some("status") | None => {
+            match later::waiting() {
+                Some(w) => println!("A change by {} waits for its confirmation: {} s left. 'timely network keep' keeps it, 'timely network undo' takes it back.", w.user, later::left(&w).unwrap_or(0)),
+                None => println!("No change of the network waits for a confirmation"),
+            }
+            if let Some(e) = later::ended() {
+                println!("The last one, by {}: {}{}", e.user, if e.outcome == later::Outcome::Undone { "undone, " } else { "kept, " }, e.detail);
+                if !e.problem.is_empty() {
+                    println!("On the way back: {}", e.problem);
+                }
+            }
+            Ok(())
+        }
+        Some("keep") => {
+            let w = later::waiting().ok_or("No change of the network waits for a confirmation")?;
+            later::confirm(&w.id, "confirmed at the console of the host")?;
+            println!("The change is kept");
+            Ok(())
+        }
+        Some("undo") => {
+            later::undo_now()?;
+            println!("The configuration from before comes back");
+            Ok(())
+        }
+        // For timely-network-undo.service and timely-network-before.service.
+        Some("watch") => later::watch(),
+        Some("before-boot") => later::before_boot(),
+        _ => Err("Usage: timely network [status|keep|undo]".into()),
     }
 }
 
@@ -781,6 +817,7 @@ fn print_help() {
          \x20 timely storage [list|disks|sync-mounts]\n\
          \x20 timely backup [list|verify <archive>|restore <archive> [--name N] [--id N]|schedules|run-schedule <id>]\n\
          \x20 timely cluster [status|apply-synced]\n\
+         \x20 timely network [status|keep|undo]\n\
          \x20 timely ha status",
         env!("CARGO_PKG_VERSION")
     );

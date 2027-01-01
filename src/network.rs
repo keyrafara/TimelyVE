@@ -137,7 +137,7 @@ pub fn keep_nat_forwarding() {
     }
 }
 
-fn uplinks() -> Vec<String> {
+pub(crate) fn uplinks() -> Vec<String> {
     default_route_interfaces(&fs::read_to_string("/proc/net/route").unwrap_or_default())
 }
 
@@ -1013,14 +1013,28 @@ pub fn delete_interface(name: &str) -> Result<(), String> {
     crate::state::save_text(NET_STAGED, &format!("{}\n", out.join("\n"))).map_err(|e| e.to_string())
 }
 
-/// Returns the guests whose bridge the change took away.
-pub fn apply_network() -> Result<Vec<String>, String> {
+/// Somebody who has to confirm a change in time, or it goes back.
+pub struct Undo {
+    pub user: String,
+    pub seconds: u32,
+}
+
+/// Returns the guests whose bridge the change took away, and what waits for a
+/// confirmation.
+pub fn apply_network(undo: Option<Undo>) -> Result<(Vec<String>, Option<crate::network_undo::Waiting>), String> {
+    use crate::network_undo as later;
+    let _changing = later::Changing::begin()?;
+    later::refuse_while_waiting()?;
+    let waiting = undo.map(|u| later::begin(&u.user, u.seconds)).transpose()?;
     let (res, lost) = crate::guest_ports::across(reload_network);
-    match res {
-        Ok(()) => Ok(lost),
-        Err(e) if lost.is_empty() => Err(e),
-        Err(e) => Err(format!("{e}. These guests have lost their bridge: {}", lost.join(", "))),
+    if let Err(e) = res {
+        // The configuration from before is in use again.
+        if waiting.is_some() {
+            later::forget();
+        }
+        return Err(if lost.is_empty() { e } else { format!("{e}. These guests have lost their bridge: {}", lost.join(", ")) });
     }
+    Ok((lost, waiting.map(later::begin_to_wait).transpose()?))
 }
 
 fn reload_network() -> Result<(), String> {
@@ -1033,20 +1047,12 @@ fn reload_network() -> Result<(), String> {
     } else {
         false
     };
-    // ifupdown2 keeps a file in there and fails without the directory, which
-    // Debian 13 does not have.
-    let _ = fs::create_dir_all("/etc/iproute2/rt_tables.d");
-    let out = Command::new("ifreload")
-        .arg("-a")
-        .output()
-        .map_err(|e| format!("ifreload failed: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if let Err(e) = crate::network_undo::load_config() {
         if had_bak {
             let _ = fs::copy(bak_path, NET_ACTIVE);
-            let _ = Command::new("ifreload").arg("-a").output();
+            let _ = crate::network_undo::load_config();
         }
-        return Err(err);
+        return Err(e);
     }
     let _ = fs::remove_file(bak_path);
     let _ = Command::new("/usr/sbin/timely-banner").status();
