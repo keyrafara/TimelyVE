@@ -105,7 +105,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [debian-13, ubuntu-24.04]
-        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.5.0", "1.5.1"]') }}
+        before: ${{ fromJSON(inputs.before && format('["{0}"]', inputs.before) || '["1.2.0", "1.3.1", "1.5.0", "1.5.1", "1.6.0"]') }}
     env:
       BEFORE: ${{ matrix.before }}
     steps:
@@ -227,11 +227,14 @@ jobs:
       matrix:
         include:
           - group: Debian and its relatives, Alpine
-            images: debian/trixie debian/bookworm ubuntu/resolute ubuntu/noble ubuntu/jammy kali/current devuan/excalibur devuan/daedalus alpine/3.25 alpine/3.23
+            images: debian/trixie debian/bookworm ubuntu/resolute ubuntu/noble ubuntu/jammy kali/current devuan/excalibur devuan/daedalus alpine/3.25 alpine/3.23 alpine/3.25+half
           - group: like Red Hat
-            images: almalinux/10 almalinux/9 rockylinux/10 rockylinux/9 centos/10-Stream centos/9-Stream oracle/10 oracle/9 fedora/45 fedora/44 amazonlinux/2023
+            images: almalinux/10 almalinux/9 almalinux/9+half fedora/45+half rockylinux/10 rockylinux/9 centos/10-Stream centos/9-Stream oracle/10 oracle/9 fedora/45 fedora/44 amazonlinux/2023
           - group: others
-            images: opensuse/16.1 opensuse/16.0 archlinux/current voidlinux/current
+            images: opensuse/16.1 opensuse/16.0 opensuse/16.1+half voidlinux/current voidlinux/current+half
+          # Something of its own starts there together with our setup: once is not enough.
+          - group: Arch
+            images: archlinux/current*5 archlinux/current+empty archlinux/current+half
     steps:
       - uses: actions/checkout@v4
         with:
